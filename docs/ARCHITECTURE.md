@@ -244,9 +244,15 @@ realtime entry points with spies at link time).
   | meter ring | audio thread | server via `bm_app_read_meters` | `bm_meter_snapshot` |
 
 - **Full queues.** A push to a full control queue fails and is counted
-  (`ctl_dropped` in the status); `bm_app` retries for up to half a second
-  while the stream runs. The realtime thread never waits: a full event queue
-  loses the event and counts it, a full meter ring drops the snapshot.
+  (`ctl_dropped` in the status); while the stream runs `bm_app` first waits
+  up to half a second for room, so the counter means commands that were
+  lost. The realtime thread never waits. A full meter ring drops the
+  snapshot. A full event queue loses a `BM_EVT_PARAM` (a replayed fader
+  move the page will not show) and counts it in `evt_dropped`; the two
+  events the control side cannot do without, `BM_EVT_TRANSPORT` and
+  `BM_EVT_INSERT_RETIRED`, are held by the realtime thread and delivered
+  by a later block (or by `bm_engine_flush_events` once the stream has
+  stopped).
 - **The play epoch.** Every play and every seek gets a new number. Timed
   messages carry the epoch they were read for and the realtime thread drops
   the others, so automation queued for the old position is never applied
@@ -460,14 +466,17 @@ opened rate and block → `bm_engine_prepare` → queue the whole model
 **Record** (`bm_app_record`): needs a running engine, stopped transport, open
 session, at least one armed track. Build the take spec (armed tracks in
 ascending slot order, which is the order the engine uses) →
-`bm_recorder_start` (creates directory, marker, files) → `bm_automation_start`
-(key frame at 0) → push `BM_CTL_TRANSPORT_RECORD`. **(h)** save
+`bm_recorder_start` (creates directory, marker, `take.json`, files; syncs
+them, the directory and `takes/`) → `bm_automation_start` (given the same
+take uuid and start time; writes the log header and the key frame at 0;
+syncs the log and the take directory) → push `BM_CTL_TRANSPORT_RECORD`. **(h)** save
 `session.json` first, so a crash during the take still has the mixer state.
 
 **Stop after recording**: push `BM_CTL_TRANSPORT_STOP` → the engine answers
 with `BM_EVT_TRANSPORT` carrying the take length it counted →
 `bm_recorder_stop(length)` → `bm_automation_stop(length)` →
-`bm_automation_export_mid` → select the new take for playback. **(h)** run
+`bm_automation_export_mid` (given the model for names and bus order) →
+select the new take for playback → `BM_APP_EVT_TAKES`. **(h)** run
 the finalising off the server thread; save `session.json`; stop automatically
 when `bm_recorder_stats.error` is set or the disk is nearly full.
 
@@ -495,7 +504,7 @@ wildcard, so nobody needs to edit it.
 
 | Phase | Owns | Its stubs to replace |
 |---|---|---|
-| **1** (done) | `Makefile`, `README.md`, `docs/*.md`, `tests/bm_test.h`, `tests/bm_test_util.h`, the shared headers `bm_types.h bm_ring.h bm_ctl.h bm_platform.h bm_util.h bm_audio_backend.h bm_audio_dummy.h bm_midi_backend.h bm_insert.h bm_meters.h bm_model.h`, `src/core/`, `src/os/posix/`, `src/backend/`, tests `test_ring test_ctl test_platform test_dummy test_insert test_model` | — |
+| **1** (done) | `Makefile`, `.gitignore`, `README.md`, `docs/*.md`, `docs/notes/README.md`, `tests/bm_test.h`, `tests/bm_test_util.h`, the shared headers `bm_types.h bm_ring.h bm_ctl.h bm_platform.h bm_util.h bm_audio_backend.h bm_audio_dummy.h bm_midi_backend.h bm_insert.h bm_meters.h bm_model.h`, `src/core/`, `src/os/posix/`, `src/backend/`, tests `test_ring test_ctl test_platform test_dummy test_insert test_model` | — |
 | **a** Linux ALSA + drift | `include/breadmix/bm_resample.h`, `src/os/linux/audio/`, `src/resample/`, `tests/test_resample*.c`, `tests/os/linux/test_alsa*.c` | `src/os/linux/audio/alsa_stub.c`, `src/resample/resample_stub.c` |
 | **b** mixer | `include/breadmix/bm_mixer.h`, `src/mixer/`, `tests/test_mixer*.c` | `src/mixer/mixer_stub.c` |
 | **c** recorder, RF64, recovery | `include/breadmix/bm_recorder.h`, `bm_rf64.h`, `src/recorder/`, `tests/test_rf64*.c`, `tests/test_recorder*.c`, `tests/test_recover*.c` | `src/recorder/recorder_stub.c` |
@@ -563,7 +572,17 @@ already selects `src/os/<os>/` by `uname`.
 ## 15. The server (phase d)
 
 One thread, non-blocking sockets, `bm_socket_poll` with a short timeout as
-its clock. It is a client of `bm_app` and of nothing else.
+its clock. Everything that changes state goes through `bm_app`. Besides
+`bm_app` the server uses only: the read-only listings `bm_session_list` and
+`bm_session_list_takes` (its own module; no state involved), `bm_json`, the
+platform layer, and plain file reads under the web root and under the open
+session's directory (`/api/takes/<n>/automation.mid`). It never calls the
+engine, a backend, the mixer, the recorder, playback, MIDI or automation.
+
+What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
+`state`; `_PARAM` → `param`; `_TRANSPORT` → `transport`; `_MIDI` → `midi`;
+`_NOTICE` → `notice`; `_TAKES` → `takes` (list them again); `_DEVICES` →
+`devices` (enumerate again). Error codes come from `bm_err_code`.
 
 - Per tick: accept, read, parse; for each complete WebSocket message call the
   matching `bm_app_*` function; `bm_app_poll` → broadcasts;

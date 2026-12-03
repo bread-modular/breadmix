@@ -63,8 +63,17 @@ typedef struct bm_take_entry {
     bool        recovered;        /* RECOVERED marker */
 } bm_take_entry;
 
-/* GLUE.  The takes of a session in ascending number.  Returns the number
- * found (which may exceed max) or a negative bm_err. */
+/*
+ * GLUE.  The takes of a session in ascending number.  Returns the number
+ * found (which may exceed max) or a negative bm_err.
+ *
+ * A take's length is not in take.json (docs/SESSION_FORMAT.md): it is the
+ * frame count of its track files.  This function gets it by calling
+ * bm_rf64_open (bm_rf64.h, phase c) on the take's first track file and
+ * reports `length` 0 when that fails for any reason, including
+ * BM_ERR_NOT_IMPLEMENTED while phase c's reader is still a stub; this
+ * module's own tests must accept 0 until then.
+ */
 int bm_session_list_takes(const char *session_dir, bm_take_entry *out, int max);
 
 #ifdef __cplusplus

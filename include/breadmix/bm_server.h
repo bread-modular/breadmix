@@ -9,10 +9,14 @@
  * The signatures marked GLUE are called by src/daemon/main.c and must keep
  * their shape; anything else may be added.
  *
- * What it serves is fixed by docs/PROTOCOL.md.  It is a client of bm_app
- * (bm_app.h) and of nothing else: commands become bm_app_* calls, bm_app's
- * events become broadcasts, meter snapshots become binary frames.  One
- * thread, non-blocking sockets, bm_socket_poll.
+ * What it serves is fixed by docs/PROTOCOL.md.  Everything that changes
+ * state goes through bm_app (bm_app.h): commands become bm_app_* calls,
+ * bm_app's events become broadcasts, meter snapshots become binary frames.
+ * Besides bm_app it uses only the read-only listings bm_session_list and
+ * bm_session_list_takes, bm_json, bm_err_code, the platform layer, and file
+ * reads under the web root and the open session's directory
+ * (docs/ARCHITECTURE.md, section 15).  One thread, non-blocking sockets,
+ * bm_socket_poll.
  */
 #ifndef BREADMIX_BM_SERVER_H
 #define BREADMIX_BM_SERVER_H

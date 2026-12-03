@@ -43,10 +43,17 @@ directory that contains the file.
    `<name>.tmp`, sync it, rename over `<name>`, sync the directory. A reader
    sees the old content or the new, never a mixture.
 2. **A take directory is announced before it receives audio.** Order at take
-   start: create the directory; create `RECORDING`; write `take.json`;
-   create every track file with its header; create `automation.bmal` with
-   its header; sync all of them and the directory, then `takes/`. Only then
-   does recording start.
+   start, and who does it:
+   - the recorder (`bm_recorder_start`): create the directory; create
+     `RECORDING`; write `take.json`; create every track file with its
+     header; sync each file, then the take directory, then `takes/`;
+   - the automation module (`bm_automation_start`, called next with the same
+     take uuid and start time): create `automation.bmal` with its header
+     and the key frame at frame 0; sync the file, then the take directory.
+
+   Only then does recording start. A crash between the two steps leaves a
+   take with a `RECORDING` marker and no log, which recovery accepts (a take
+   without `automation.bmal` has no automation).
 3. **While recording**, every 2 seconds (the recorder's flush interval) each
    track file's header is rewritten with the sizes so far and the file is
    synced; the automation log is synced on the same schedule.
@@ -66,7 +73,7 @@ the server's code for them is shared.
 ```json
 {
   "format": 1,
-  "app": "breadmix 0.1.0",
+  "app": "breadmix 0.1.0-phase1",
   "name": "Friday rehearsal",
   "saved_ms": 1796262301000,
   "next_id": 21,
@@ -140,7 +147,7 @@ writer and escapes strings per RFC 8259).
 ```json
 {
   "format": 1,
-  "app": "breadmix 0.1.0",
+  "app": "breadmix 0.1.0-phase1",
   "take": 4,
   "uuid": "6f1c2a9e0b7d4c53a1e08f44d2b9c761",
   "start_ms": 1796259301000,
@@ -304,6 +311,11 @@ programs; BreadMix itself never reads it.
 - Then one MIDI track per strip that has events, in the order tracks, buses,
   master, each with a track name event (`FF 03`) carrying the strip's name.
   All events are on MIDI channel 1.
+- Names and the order of the buses are not in the log (it holds ids). They
+  come from the session model given to `bm_automation_export_mid`: at stop
+  that is the model the take was recorded with. A strip the model no longer
+  has is named `track <id>` / `bus <id>`; a send to a bus the model no
+  longer has is left out.
 
 | Parameter | Controller | Value |
 |---|---|---|
@@ -361,7 +373,9 @@ ends up with `L = 0` or with no readable track file is left in place (empty
 but valid) and reported.
 
 `automation.mid` is not written by recovery; `bm_automation_export_mid`
-can be run on a repaired take afterwards.
+can be run on a repaired take afterwards. The log holds ids, not names, so
+an export made later takes the strips' names and the order of the buses
+from the session as it is at that time (section 8).
 
 What is lost in a crash: the audio after the last sync (at most the flush
 interval of 2 s plus what was still in the recorder's ring), cut to a

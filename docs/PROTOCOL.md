@@ -33,7 +33,7 @@ on everything except the WebSocket upgrade.
 | `/` | `web/index.html`, `text/html; charset=utf-8`, `Cache-Control: no-cache` |
 | `/<file>` | a file under the web root. Path characters `A-Z a-z 0-9 . _ - /` only, no `..`, no leading dot in any segment; otherwise `404`. Content type by extension: `.html .css .js .json .svg .png .ico .woff2 .txt`; anything else `application/octet-stream`. `Cache-Control: no-cache`. |
 | `/ws` | WebSocket upgrade (section 2) |
-| `/api/version` | `{"name":"breadmix","version":"0.1.0","proto":1}` |
+| `/api/version` | `{"name":"breadmix","version":"0.1.0-phase1","proto":1}`. `version` is `BM_VERSION_STRING` verbatim and for display only; compatibility is decided by `proto`. |
 | `/api/state` | the `state` message of section 4.2, as `application/json` |
 | `/api/status` | the `status` message of section 4.7 |
 | `/api/takes/<n>/automation.mid` | the take's MIDI export, `audio/midi`, with `Content-Disposition: attachment`; `404` if there is none |
@@ -84,12 +84,16 @@ Every JSON message is an object with a string member `op`.
 
 `ack` carries extra members where a command says so (`id` of a new strip).
 
-Error codes (from `bm_err`): `bad_request` (not JSON, `op` missing, a member
-missing or of the wrong type), `unknown_op`, `invalid`, `not_found`, `state`
-(not allowed now, for example changing strips while recording), `busy`
-(device in use by another program), `unsupported`, `no_space`, `access`,
-`exists`, `io`, `full`, `not_implemented`, `internal`. `msg` is English text for a log
-or a toast.
+Error codes. Two are the server's own: `bad_request` (not JSON, `op`
+missing, a member missing or of the wrong type) and `unknown_op`. The rest
+are a `bm_err` turned into text by `bm_err_code` (`bm_types.h`), which is
+the one place that mapping lives: `invalid`, `not_found`, `state` (not
+allowed now, for example changing strips while recording), `busy` (device in
+use by another program), `unsupported`, `no_space`, `access`, `exists`,
+`io`, `full`, `format` (a session or take file that is malformed or of a
+newer format version), `not_implemented`, and `internal` for every other
+`bm_err`. A client treats a code it does not know like `internal`. `msg` is
+English text for a log or a toast.
 
 **Server → client** messages are pushed whenever something changes; several
 clients stay in step because each receives every change made by the others.
@@ -102,7 +106,7 @@ clients stay in step because each receives every change made by the others.
 ### 4.1 `hello`
 
 ```json
-{"op":"hello","proto":1,"version":"0.1.0","client":3,
+{"op":"hello","proto":1,"version":"0.1.0-phase1","client":3,
  "limits":{"tracks":64,"buses":8,"inserts":4,
            "gain_min_db":-60,"gain_max_db":12,"fader_taper":2,
            "meter_hz":30,"meter_floor_db":-120},
@@ -229,8 +233,12 @@ maps to at most one parameter.
 
 ### 4.6 `devices`
 
-Sent on connect, in answer to `devices.get`, and when a device or MIDI port
-appears or disappears.
+Sent on connect, in answer to `devices.get` (to the asking client), and to
+everyone on `BM_APP_EVT_DEVICES`. In v1 that event comes when a MIDI port
+appears or disappears; the audio backends have no hot-plug notification, so
+a sound card plugged in later is found when a client sends `devices.get`
+(the page does so when its device menu is opened). The server enumerates
+afresh each time; it keeps no device cache.
 
 ```json
 {"op":"devices",
@@ -285,8 +293,11 @@ Everything counts from the last engine start.
 
 ### 4.8 `sessions`, `takes`
 
-Answers to `session.list` and `takes.get`; `takes` is also sent after a take
-was recorded or repaired.
+Answers to `session.list` and `takes.get`; `takes` is also sent to everyone
+on `BM_APP_EVT_TAKES`: after a take was recorded and when a session was
+opened (which repairs unfinished takes), created or closed. With no session
+open the list is empty. A take's `length` is 0 when its track files cannot
+be read.
 
 ```json
 {"op":"sessions","root":"/home/user/BreadMix",
@@ -404,10 +415,10 @@ replaces the first.
 | Message | Members | Calls | Follows |
 |---|---|---|---|
 | `session.list` | — | `bm_session_list` | `sessions` (to the asking client) |
-| `session.new` | `name` (placed under the sessions root) or `dir` (absolute path), `sample_rate`?, `bit_depth`? | `bm_app_session_new` | `state` |
+| `session.new` | `name` (placed under the sessions root) or `dir` (absolute path), `sample_rate`?, `bit_depth`? | `bm_app_session_new` | `state`, `takes` |
 | `session.open` | `dir` | `bm_app_session_open` | `state`, `midi`, `transport`, `takes`; a `notice` if takes were repaired |
 | `session.save` | — | `bm_app_session_save` | — |
-| `session.close` | — | `bm_app_session_close` | `state` |
+| `session.close` | — | `bm_app_session_close` | `state`, `takes` |
 
 Errors: `state` (transport not stopped; `save` with no session open),
 `exists` (`new`: the directory already holds something), `not_found`,

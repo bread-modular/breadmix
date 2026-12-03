@@ -83,10 +83,15 @@ void bm_playback_close(bm_playback *pb);
 
 /*
  * GLUE, control thread, transport stopped.  Prepares to play from
- * `take_frame`: empties the ring, reads ahead, and queues the automation
- * state at that frame followed by the events after it, all tagged with
- * `epoch` (bm_ctl.h, BM_CTL_TRANSPORT_PLAY).  Returns when enough is
+ * `take_frame`: empties the ring, reads ahead, and has the automation
+ * state at that frame followed by the events after it queued, all tagged
+ * with `epoch` (bm_ctl.h, BM_CTL_TRANSPORT_PLAY).  Returns when enough is
  * buffered to start without an underrun.
+ *
+ * The timed queue has ONE producer, this module's reader thread
+ * (bm_engine.h).  So locate never pushes to it itself: it tells the reader
+ * thread where to go and waits until that thread has queued the state and
+ * the first events and filled the ring.
  */
 int bm_playback_locate(bm_playback *pb, bm_frames_t take_frame, uint32_t epoch,
                        bool replay_automation);
