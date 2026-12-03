@@ -323,7 +323,6 @@ Found while these documents were written. The code was not changed.
    `include/breadmix/bm_types.h`). It is shown in the page and written into sessions.
 5. **`breadmixd` without `--backend` uses the test signals,** also where a sound card is
    there. `make run` passes `--backend alsa`.
-
 6. **Space after a click on a transport button presses that button again** and does not play
    or stop. `web/js/main.js` handles Space only when the page itself has the focus, and
    nothing takes the focus off a clicked button. Seen in Firefox 161: click Stop, press
