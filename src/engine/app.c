@@ -788,7 +788,13 @@ static void transport_do_locked(bm_app *a)
 
         case BM_TP_WAIT: {
             bool ready = bm_playback_wait_ready(a->playback, 0);
-            if (!ready && bm_time_ns() - a->locate_ns > (uint64_t)LOCATE_PATIENCE_MS * 1000000u) {
+            /* Ready or not after a while, but never before the reader has
+             * taken the request up: until then it may still empty the
+             * ring, which it must not do under an audio thread that
+             * reads it.  (It is held up in a read for the place before;
+             * this side waits, the audio thread never does.) */
+            if (!ready && bm_time_ns() - a->locate_ns > (uint64_t)LOCATE_PATIENCE_MS * 1000000u &&
+                bm_playback_locate_taken(a->playback)) {
                 notice_locked(a, BM_LOG_WARN,
                               "Playback: the disk is slow; playing starts before it is ready");
                 ready = true;

@@ -325,7 +325,9 @@ static void reader_locate_locked(bm_playback *pb)
         pb->state_n = pb->state_i = 0;
         pb->auto_on = pb->req_replay && pb->log && pb->cfg.timed_queue;
 
-        /* The realtime thread is not reading: the transport is stopped. */
+        /* The realtime thread is not reading: the transport is stopped, and
+         * it is not told to play before this request has been taken up
+         * (bm_playback_locate_taken). */
         bm_ring_reset(pb->ring);
         atomic_store_explicit(&pb->rt_running, false, memory_order_release);
         atomic_store_explicit(&pb->rt_next, pb->pos, memory_order_release);
@@ -892,6 +894,15 @@ bool bm_playback_wait_ready(bm_playback *pb, uint32_t timeout_ms)
     const bool ready = pb->open && pb->ready && pb->done_seq == pb->req_seq;
     bm_mutex_unlock(pb->lock);
     return ready;
+}
+
+bool bm_playback_locate_taken(bm_playback *pb)
+{
+    if (!pb) return true;
+    bm_mutex_lock(pb->lock);
+    const bool taken = !pb->open || pb->done_seq == pb->req_seq;
+    bm_mutex_unlock(pb->lock);
+    return taken;
 }
 
 int bm_playback_locate(bm_playback *pb, bm_frames_t take_frame, uint32_t epoch,

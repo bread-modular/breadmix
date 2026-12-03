@@ -170,6 +170,17 @@ int bm_playback_locate_begin(bm_playback *pb, bm_frames_t take_frame, uint32_t e
 bool bm_playback_wait_ready(bm_playback *pb, uint32_t timeout_ms);
 
 /*
+ * Whether the reader thread has taken up the last request of
+ * bm_playback_locate_begin: it has emptied the ring for the new place and
+ * will not do so again until the next request.  Only then may the engine
+ * be told to play, ready or not: the ring is emptied by the reader thread,
+ * which must not happen under a realtime thread that reads it.  (A reader
+ * that is held up in a read for the place before comes to the request when
+ * that read returns.)  Also true when no take is open.
+ */
+bool bm_playback_locate_taken(bm_playback *pb);
+
+/*
  * GLUE, RT.  One block of take audio for every matched track.  Never
  * blocks: if the disk has not delivered, nothing is filled, the underrun is
  * counted and the transport keeps running (the position stays true).
