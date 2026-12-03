@@ -1,0 +1,626 @@
+# BreadMix architecture
+
+BreadMix is a multi-track audio recorder and live mixer with MIDI automation:
+a C daemon (`breadmixd`) and a web page it serves on `127.0.0.1`.
+
+This document is the contract between the phases that build it. Phase 1 (this
+repository as first committed) contains the shared interfaces, the lock-free
+primitives, a dummy backend, the realtime engine glue and stubs for everything
+else. The later phases replace the stubs. Read section 14 ("Module map")
+before touching a file.
+
+Companion documents: [PROTOCOL.md](PROTOCOL.md) (HTTP and WebSocket),
+[SESSION_FORMAT.md](SESSION_FORMAT.md) (files on disk),
+[UI_STYLE.md](UI_STYLE.md) (look of the web page), [HOST.md](HOST.md) (the
+development machine).
+
+## 1. What v1 does
+
+- **Tracks.** Each track takes one sound card input (mono) or two adjacent
+  inputs (stereo) and has a fader, pan, mute, solo, an arm switch and one send
+  per bus.
+- **Buses.** Sends feed virtual stereo buses (2 by default, up to 8); send *k*
+  of every track feeds bus *k*. Buses have a fader, balance, mute and solo and
+  feed the one **master**, which goes to two outputs of the clock-master card.
+- **Live mode.** The inputs are heard through the mixer in real time.
+- **Several sound cards for input.** One card is the clock master and drives
+  the outputs. Every other card's input goes through our drift-correcting
+  resampler so all tracks share one sample timeline.
+- **MIDI.** Any fader or send level can be bound to a MIDI controller with
+  "learn". Mappings are saved with the session.
+- **Recording.** Armed tracks only, pre-fader (the dry input), one file per
+  track, 48 kHz / 24-bit by default, hours long. Fader, pan, send, mute and
+  solo moves are recorded alongside, stamped with the same 64-bit sample
+  counter as the audio.
+- **Playback.** Play, stop and seek of a recorded take through the same
+  mixer, with the automation replayed onto the controls. Each track chooses
+  live input or recorded take as its source. No overdubbing: the transport is
+  either recording or playing, never both.
+- **No effects**, but every strip has an insert chain with a fixed
+  block-processing interface (section 12).
+
+## 2. Hard rules
+
+1. **C11, and only libc, libm, pthreads and OS/kernel headers.** No
+   third-party library of any kind. WAV/RF64, MIDI files, MIDI parsing, the
+   resampler, HTTP, WebSocket (with SHA-1 and base64) and JSON are ours.
+2. **The portable code never touches the OS.** Everything outside `src/os/`
+   reaches the OS only through three interfaces: `bm_platform.h` (threads,
+   time, files, sockets), `bm_audio_backend.h` and `bm_midi_backend.h`.
+   `make lint` (part of `make test`) fails the build when a portable file
+   includes an OS header. Linux is the focus, macOS is next, Windows later.
+3. **Realtime rules.** On the realtime audio thread: no locks, no `malloc` /
+   `free`, no system call that can block, no file or socket access, no
+   logging. Reading the monotonic clock is allowed. Everything it needs is
+   allocated, and its pages touched, before the stream starts. It talks to
+   the rest of the program through lock-free single-producer /
+   single-consumer queues only (`bm_ring.h`, `bm_ctl.h`).
+4. **Fixed block size.** The backend calls the engine with exactly
+   `block_frames` frames every time. A backend whose OS delivers varying
+   sizes adapts inside itself.
+5. **No warnings.** `-Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
+   -Wmissing-prototypes -Wvla -Werror`, GCC and Clang.
+6. **Stubs never pretend.** A stub returns `BM_ERR_NOT_IMPLEMENTED` (or
+   silence where a signal is expected). The recorder stub refuses to start;
+   it must never look as if it recorded.
+
+## 3. Threads
+
+| Thread | Priority | Created by | Does | Must not |
+|---|---|---|---|---|
+| **audio** (`bm-audio`) | realtime | audio backend | runs `bm_engine_process` once per block | block, lock, allocate, log |
+| **capture *n*** | realtime | audio backend (Linux, one per extra card) | reads a non-master card, pushes into its drift buffer | the same |
+| **disk writer** (`bm-rec`) | high | recorder (c) | ring → RF64 files, header flush, sync | hold anything the audio thread waits for (nothing can: the ring never blocks) |
+| **automation writer** (`bm-auto`) | normal | automation (f) | event queue → `automation.bmal` | |
+| **disk reader** (`bm-play`) | high | playback (g) | RF64 files → ring, automation log → timed queue | |
+| **MIDI** (`bm-midi`) | high | MIDI backend (f) | raw bytes → parser → `bm_app_set_param` | call into the audio thread |
+| **server** (`bm-http`) | normal | server (d) | HTTP, WebSocket, `bm_app_poll`, meters | block on a slow client |
+| **main** | normal | — | start-up, signals, shutdown | |
+
+"realtime" and "high" are requests (`bm_thread_create`); when the OS refuses
+(see HOST.md: no realtime permission on the development machine) the thread
+runs at normal priority and the status shows it.
+
+Who talks to whom:
+
+```
+   server thread ──┐                         ┌──> disk writer ──> track files
+   MIDI thread  ───┼─> bm_app (mutex) ──┐    │       (recorder ring)
+   main thread  ───┘        │           │    │
+                            │ control   │    │
+                            │ queue     ▼    │
+                            └────────> AUDIO THREAD <── capture threads
+                                        │  ▲  ▲          (drift buffers)
+                     event queue        │  │  │ timed queue + playback ring
+   bm_app_poll <────────────────────────┘  │  └──────────── disk reader
+   server      <── meter ring ─────────────┘
+   automation writer <── automation queue ─┘
+```
+
+Every arrow into or out of the audio thread is a lock-free SPSC queue. The
+control side (`bm_app`) uses one mutex; the audio thread never sees it.
+
+## 4. Data flow in one picture
+
+```
+ card A (clock master) in ─────────────────────────────┐
+ card B in ─> capture thread ─> drift resampler ───────┤  flat input channels,
+ card C in ─> capture thread ─> drift resampler ───────┘  one timeline
+                                                        │
+                    ┌───────────────────────────────────┤
+                    │ armed tracks, dry                 │ per track: live input
+                    ▼                                   ▼ or take or silence
+              recorder ring ─> disk writer        ┌───────────┐
+                                                  │   MIXER   │─> card A out
+   disk reader ─> playback ring ─────────────────>│           │
+                                                  └───────────┘
+```
+
+## 5. The mixer graph
+
+```
+ track:   source ─> [inserts] ─> mute/solo ─┬─> fader ─> pan ─┬─> master sum   (if to_master)
+                                            │                 └─> send k (post-fader) ─┐
+                                            └─> send k (pre-fader) ────────────────────┤
+                                                                                       ▼
+ bus k:   sum of sends k ─> [inserts] ─> mute/solo ─> fader ─> balance ─────────> master sum
+ master:  sum ─> [inserts] ─> mute ─> fader ─> out_left, out_right
+```
+
+Definitions the mixer phase (b) implements:
+
+- **Source**: what the engine hands the mixer for the track: the live input,
+  the take, or silence. The recorder taps the live input before the inserts.
+- **Channels**: a track is mono or stereo; buses and the master are stereo.
+- **Fader and send levels** are in dB, `BM_GAIN_MIN_DB` (−60) to
+  `BM_GAIN_MAX_DB` (+12). −60 is "off": the gain is exactly 0.
+  `bm_db_to_gain` is the one conversion.
+- **Pan**, −1..+1. Mono track: constant power, `L = cos(θ)`, `R = sin(θ)`,
+  `θ = (pan + 1)·π/4` (−3 dB at centre). Stereo track and bus: balance, the
+  channel on the far side is attenuated linearly to 0 at the extreme, centre
+  is unity on both.
+- **Sends** are post-fader, post-pan by default (stereo into the stereo bus).
+  A pre-fader send (`BM_PARAM_SEND_PRE`) takes the signal after the inserts
+  and the mute, before the fader, at centre pan.
+- **Mute** silences the track's output and all its sends.
+- **Solo** is solo-in-place: while any track is soloed, tracks that are not
+  soloed are silent (output and sends). Buses solo among themselves the same
+  way, independently of the tracks. The master has no solo.
+- **`to_master`** (default on): the track's own post-fader output feeds the
+  master. Switched off, the track reaches the master only through buses.
+- **Smoothing.** Every gain the audio passes through is a per-sample linear
+  ramp from the old to the new value over 20 ms (10 ms for mute and solo),
+  restarted when a new target arrives. No gain changes instantly: that is
+  what prevents zipper noise and clicks.
+- **Meters.** For every strip the peak absolute sample since the previous
+  snapshot: track input (pre-insert, the recorded level), track output
+  (post-fader, post-pan), bus output, master output (`bm_meters.h`).
+
+The mixer allocates all `BM_MAX_TRACKS` and `BM_MAX_BUSES` strips at creation.
+Adding a track is a `BM_CTL_TRACK_CONFIG` message that switches a slot on;
+nothing is allocated or freed while audio runs.
+
+## 6. The clock model
+
+There is one clock: the sample clock of the master card.
+
+- `bm_frames_t` is a 64-bit frame count. It never wraps.
+- **Engine frames** count frames since the stream started. The backend stamps
+  every block with the engine frame of its first sample
+  (`bm_audio_block.frame`); the counter is continuous even across an xrun.
+- **Take frames** count frames since the first recorded frame of a take. The
+  engine keeps one take-frame counter (`pos` in `engine.c`); it is 0 in the
+  block in which recording starts and advances by `block_frames` per block.
+- The recorder receives each block with its take frame. Automation events are
+  stamped with the take frame of the block in which the realtime thread
+  applied them. Both stamps come from the same variable in the same thread,
+  so audio and automation cannot drift, whatever the disk or the UI do.
+- Wall-clock time (`bm_wallclock_ms`) is used for file metadata only, the
+  monotonic clock (`bm_time_ns`) for pacing and for measuring drift. Neither
+  is ever used to place audio.
+- Control changes take effect at block boundaries; with the default block of
+  256 frames at 48 kHz that is a resolution of 5.3 ms, and the ramps of
+  section 5 are longer than that.
+
+## 7. One block
+
+`bm_engine_process` (`src/engine/engine.c`) does this, in this order, for
+every block. The order is part of the contract.
+
+1. Count an xrun if the backend flagged one.
+2. **Commands.** Pop every message from the control queue and apply it:
+   parameters and strip configuration go to the mixer
+   (`bm_mixer_rt_apply`); source, arm, routing and transport are the
+   engine's own state. While recording, every applied automatable parameter
+   change is handed to `bm_automation_rt_capture` with the current take
+   frame.
+3. **Replayed automation.** Take from the timed queue the messages whose take
+   frame lies before the end of this block and apply them as origin
+   `AUTOMATION`; report each to the control side (`BM_EVT_PARAM`).
+4. **Take audio.** If playing: `bm_playback_rt_read` fills one buffer per
+   matched track.
+5. **Sources.** For every track slot choose live input, take buffer or
+   silence (`NULL`).
+6. **Record.** If recording: gather the live inputs of the tracks that were
+   armed when recording started and call `bm_recorder_rt_write` with the take
+   frame. A refused block is counted.
+7. **Mix.** `bm_mixer_rt_process` with the sources and the two output
+   buffers.
+8. **Transport.** Advance the take-frame counter; stop by itself when the
+   take has ended.
+9. **Meters.** About 30 times a second collect the mixer's peaks into a
+   snapshot and push it into the meter ring.
+10. **Statistics** (atomics): frames, load, transport state and position.
+
+Any module pointer may be `NULL`; the step is skipped. That is how the engine
+is tested without the modules (`tests/test_engine.c` replaces the six
+realtime entry points with spies at link time).
+
+## 8. The control path
+
+```
+ UI click ─> WebSocket ─> server ─> bm_app_set_param(id ...) ─┐
+ MIDI CC ──> parser ──> mapping ──> bm_app_set_param(id ...) ─┤  under bm_app's mutex:
+                                                              ├─ model updated
+                                                              ├─ bm_ctl_msg pushed (slot ...)
+                                                              └─ bm_app_event queued
+ audio thread, next block:  pop ─> mixer ramps to the new value
+ server, next poll:         event ─> "param" message to the other clients
+```
+
+- **`bm_model`** (`bm_model.h`) is the control side's single source of truth:
+  strips, values, routing, MIDI mappings, settings. Plain data, copied whole
+  for the `state` message and for `session.json`.
+- **Ids and slots.** The protocol and all files address strips by an id that
+  is never reused within a session. The realtime tables are indexed by slot.
+  Only `bm_app` translates.
+- **Queues** (created by `bm_engine_create`):
+
+  | Queue | Producer | Consumer | Carries |
+  |---|---|---|---|
+  | control | `bm_app`, under its mutex (so one producer at a time) | audio thread | `BM_CTL_*`, applied at the next block |
+  | timed | disk reader thread | audio thread | `BM_CTL_PARAM` stamped with a take frame and a play epoch |
+  | event | audio thread | `bm_app` (in `bm_app_poll` and friends, under the mutex) | `BM_EVT_*` |
+  | meter ring | audio thread | server via `bm_app_read_meters` | `bm_meter_snapshot` |
+
+- **Full queues.** A push to a full control queue fails and is counted
+  (`ctl_dropped` in the status); `bm_app` retries for up to half a second
+  while the stream runs. The realtime thread never waits: a full event queue
+  loses the event and counts it, a full meter ring drops the snapshot.
+- **The play epoch.** Every play and every seek gets a new number. Timed
+  messages carry the epoch they were read for and the realtime thread drops
+  the others, so automation queued for the old position is never applied
+  after a seek (`rt_drain_timed` in `engine.c` has the exact rule).
+- **Handing objects to the realtime thread.** A processor for an insert slot
+  is prepared on the control side and travels as a pointer in
+  `BM_CTL_INSERT_SET`. The realtime thread swaps pointers and sends the old
+  one back in `BM_EVT_INSERT_RETIRED`; the control side destroys it. Nothing
+  is ever freed on the audio thread.
+
+## 9. Several sound cards: drift correction
+
+Two cards set to 48000 Hz differ by up to a few hundred parts per million. A
+second card left alone would gain or lose a sample every few seconds against
+the master and its tracks would slide.
+
+The backend hides this. The engine sees one stream; the extra cards' channels
+are already on the master's timeline. Per extra card (Linux; on macOS the
+Aggregate Device does it):
+
+```
+ card B ─> capture thread ─> SPSC ring (interleaved float) ─> resampler ─> block_frames frames
+              bm_drift_push()                                 bm_drift_pull()   per master block
+```
+
+`bm_resample.h` (phase a, portable, `src/resample/`):
+
+- **Resampler.** Windowed-sinc polyphase interpolator with a continuously
+  variable ratio near 1 (0.99..1.01): a table of filter phases, linear
+  interpolation between neighbouring phases, 32 to 64 taps. Because the
+  ratio is so close to 1 no change of cut-off is needed. Its group delay is
+  constant and reported.
+- **Controller.** The ratio is steered so that the ring stays at a target
+  fill (two capture periods plus a margin; a few milliseconds). The raw fill
+  jumps by a whole period whenever either side runs, so it is not used
+  directly: both sides note (frame count, `bm_time_ns()`) at every push and
+  pull, a delay-locked loop turns those into smooth estimates of both clocks,
+  and a slow PI controller on the smoothed fill error sets the ratio. The
+  ratio is limited to ±1000 ppm and its rate of change is limited so the
+  pitch modulation stays far below audibility.
+- **Loss of lock.** If the ring runs empty or full (the card stalled, was
+  unplugged, or the estimate was wrong) the pull delivers silence, counts a
+  `resync`, re-centres the ring and locks again. The master's timeline and
+  every other track are unaffected: the pull always returns exactly
+  `block_frames` frames.
+- **Latency.** Inputs of an extra card are later than the master's by the
+  target fill plus the resampler delay. It is reported per device
+  (`bm_audio_stream_info.in_latency_frames`); v1 does not compensate.
+- **Status.** Per device: present, drift in ppm, fill, resyncs
+  (`bm_audio_stats`), shown in the UI.
+
+Tested without hardware by pushing a signal at a simulated rate offset and
+checking that the output has the master's rate and no discontinuity.
+
+## 10. Audio and MIDI backends
+
+`bm_audio_backend.h` is the whole interface: enumerate, open, start, stop,
+close, statistics. `bm_audio_dummy.h` documents the dummy backend.
+
+**Linux (phase a)**, `src/os/linux/audio/`: the ALSA *kernel* interface, no
+alsa-lib. Notes for that phase (verify against `/usr/include/sound/asound.h`
+on the build machine):
+
+- Devices: `/proc/asound/cards` and the control device `/dev/snd/controlC<n>`
+  (`SNDRV_CTL_IOCTL_CARD_INFO`, `SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE`,
+  `SNDRV_CTL_IOCTL_PCM_INFO`). Device ids are built from the card's id string
+  ("PCH", "USB"), not its number, so they survive a reboot.
+- Streams: `/dev/snd/pcmC<c>D<d>c` and `...p`, `SNDRV_PCM_IOCTL_HW_REFINE` /
+  `HW_PARAMS` / `SW_PARAMS` / `PREPARE` / `START`, transfer with
+  `READI_FRAMES` / `WRITEI_FRAMES` or mmap, `poll` for wake-ups. Capture and
+  playback of the master card are linked (`SNDRV_PCM_IOCTL_LINK`) so they
+  start on the same sample. Sample formats are converted with the helpers in
+  `bm_types.h` (one scale, so 24-bit goes through float unchanged).
+- An xrun (`EPIPE`) is recovered with `PREPARE`; the next block carries
+  `BM_BLOCK_XRUN` and the frame counter stays continuous.
+- A device held by PipeWire or another program fails with `EBUSY` →
+  `BM_ERR_BUSY`, and is listed with `BM_AUDIO_DEV_BUSY`. BreadMix does not
+  talk to PipeWire (HOST.md).
+
+**MIDI (phase f)**, `src/os/linux/midi/`: raw `read` on
+`/dev/snd/midiC<c>D<d>` with `poll`; every input port is opened and the
+directory is re-scanned for hot-plug. The backend delivers raw bytes; the
+parser is portable (`bm_midi.h`).
+
+**The dummy backend (phase 1)**: test signals that are a pure function of
+(channel, frame) (`bm_dummy_sample`), so anything recorded or mixed can be
+checked sample for sample. Three paces: real time, *fast* (as fast as the CPU
+goes, with a `throttle` callback for back-pressure from the disk) and
+*manual* (the test steps blocks itself, exactly repeatable).
+
+## 11. Recording, recovery, automation, playback
+
+### 11.1 Recording (phase c)
+
+Requirements: many tracks for many hours with no glitch; a crash or power cut
+loses at most a few seconds; tracks stay aligned whatever the disk does.
+
+- **One ring, one record per block.** The audio thread writes each block as
+  one record into a single `bm_ring`, as a transaction
+  (`bm_ring_wtx_begin/put/commit`), so the disk thread sees whole blocks
+  only:
+
+  ```
+  record = { u64 take_frame, u32 nframes, u32 n_chans }  then  n_chans × nframes float32
+  ```
+
+  A channel without input is written as zeros. If the record does not fit,
+  nothing is written, `bm_recorder_rt_write` returns false and the block is
+  counted as dropped.
+- **The disk thread** wakes every 20 ms (it is never signalled from the audio
+  thread), takes records and appends the samples, converted to the session's
+  PCM format, to one RF64 writer per track. It writes in large chunks.
+- **Silence fill.** The disk thread knows the take frame it expects next. A
+  record with a later frame means blocks were dropped: it first writes that
+  many frames of silence to *every* file. Files therefore always have equal
+  length and every sample sits at its take frame. The dropped frames are
+  counted and shown.
+- **Sizing.** The ring holds 4 s of audio at the take's channel count by
+  default (16 mono tracks at 48 kHz: 3 MB/s as float, 12 MB). The disk needs
+  2.3 MB/s for the same take at 24 bits; 8 hours are 66 GB.
+- **Flushing.** Every 2 s (configurable) the thread rewrites each file's
+  header with the current sizes and syncs the file (`bm_file_sync`). After a
+  crash at most the flush interval plus the ring content is missing.
+- **RF64.** A file starts as RIFF/WAVE with a `JUNK` chunk where `ds64` will
+  be and is switched to RF64 in place when it passes 4 GiB (mono 24-bit at
+  48 kHz: after 8.3 hours; stereo: 4.1 hours). Layout in SESSION_FORMAT.md.
+- **Errors.** Disk full or an I/O error stops the disk thread's writing and
+  is reported in `bm_recorder_stats.error`; the transport is then stopped by
+  the control side and the take finalised at the length written.
+- **Stop.** `bm_recorder_stop(take_frames)` drains the ring, pads to exactly
+  the length the engine counted, finalises headers and removes the
+  `RECORDING` marker.
+
+### 11.2 Recovery (phase c)
+
+A take directory that still has its `RECORDING` marker was not closed. The
+recovery pass (`bm_recover_session`, run when a session is opened) needs no
+JSON and no other state: each track file names its take and track in its
+`bmix` chunk. It computes each file's frame count from its size, cuts all
+files of the take to the shortest, rewrites the headers, cuts the automation
+log at the same frame, and replaces the marker by `RECOVERED`. Exact steps in
+SESSION_FORMAT.md.
+
+### 11.3 Automation (phase f)
+
+- **Capture.** `bm_automation_rt_capture` (audio thread) pushes
+  (take frame, message) into a queue; a writer thread appends 24-byte records
+  to `automation.bmal`, by strip id. At take start the value of every
+  automatable parameter is written as a key frame at frame 0, and again once
+  a minute, so a seek never reads more than a minute of log.
+- **Sources.** UI and MIDI changes are captured alike (they arrive through
+  the same control queue). Replayed automation is never re-captured.
+- **`.mid` export** on stop: a Standard MIDI File made from the log
+  (SESSION_FORMAT.md). The log is the master copy; the `.mid` is for other
+  programs and has 7-bit values.
+
+### 11.4 Playback (phase g)
+
+- A disk reader thread streams the selected take's files (matched to the
+  current tracks by track id) into a ring, in block-sized records stamped
+  with their take frame; `bm_playback_rt_read` takes the record for the
+  current position. If it is not there the block is silent, an underrun is
+  counted and the position keeps moving; late records are skipped.
+- The same thread reads the automation log ahead and pushes each event into
+  the engine's timed queue, converted from ids to slots, stamped with its
+  take frame and the play epoch.
+- **Seek**: stop, `bm_playback_locate(frame, new epoch)` (which queues the
+  automation *state* at that frame, then what follows), play.
+- A track plays the take only if its source is `take` and the take has a
+  file for it; otherwise live input or silence, so inputs can be monitored
+  while a take plays.
+- A take whose sample rate differs from the engine's is refused
+  (`BM_ERR_UNSUPPORTED`).
+
+## 12. Insert slots
+
+`bm_insert.h` fixes the interface effects will use; there are none in v1.
+
+```c
+typedef struct bm_processor_vtbl {
+    const char *type;                                               /* "eq4" */
+    int      (*prepare)(bm_processor *, const bm_proc_setup *);     /* control */
+    void     (*reset)(bm_processor *);                              /* RT */
+    void     (*process)(bm_processor *, bm_sample_t *const *io,
+                        uint32_t channels, uint32_t nframes);       /* RT, in place */
+    void     (*set_param)(bm_processor *, uint32_t param, float v); /* RT */
+    uint32_t (*latency_frames)(bm_processor *);
+    void     (*destroy)(bm_processor *);                            /* control */
+} bm_processor_vtbl;
+```
+
+Every strip owns a `bm_insert_chain` of `BM_MAX_INSERTS` (4) slots, processed
+in order, in place, on the strip's channel count. Where the chain sits is
+shown in section 5. The mixer calls `bm_insert_chain_process` at that point
+for every strip from day one (an empty chain costs four pointer tests), so
+adding an effect later means writing a `bm_processor` and nothing else. The
+control messages (`BM_CTL_INSERT_SET`, `_BYPASS`, `_PARAM`) and the hand-over
+of retired processors already exist and are tested.
+
+## 13. Orchestration
+
+What `bm_app` (`src/engine/app.c`) does for the operations that span modules.
+The code is written against the modules' entry points; it starts to work as
+the stubs are replaced. Items marked **(h)** are not coded yet.
+
+**Engine start** (`bm_app_engine_start`): create engine → backend `open` with
+`bm_engine_process` → create mixer, recorder, automation, playback for the
+opened rate and block → `bm_engine_prepare` → queue the whole model
+(`sync_all_locked`) → backend `start`.
+
+**Record** (`bm_app_record`): needs a running engine, stopped transport, open
+session, at least one armed track. Build the take spec (armed tracks in
+ascending slot order, which is the order the engine uses) →
+`bm_recorder_start` (creates directory, marker, files) → `bm_automation_start`
+(key frame at 0) → push `BM_CTL_TRANSPORT_RECORD`. **(h)** save
+`session.json` first, so a crash during the take still has the mixer state.
+
+**Stop after recording**: push `BM_CTL_TRANSPORT_STOP` → the engine answers
+with `BM_EVT_TRANSPORT` carrying the take length it counted →
+`bm_recorder_stop(length)` → `bm_automation_stop(length)` →
+`bm_automation_export_mid` → select the new take for playback. **(h)** run
+the finalising off the server thread; save `session.json`; stop automatically
+when `bm_recorder_stats.error` is set or the disk is nearly full.
+
+**Play** (`bm_app_play`): `bm_playback_locate(from, ++epoch)` → push
+`BM_CTL_TRANSPORT_PLAY`. **Seek while playing**: stop, and when the engine
+confirms, locate and play.
+
+**Open session** (`bm_app_session_open`): `bm_recover_session` →
+`bm_session_load` → restart the engine with the loaded model → hand the MIDI
+mappings to `bm_midi_control`.
+
+**MIDI learn** (`bm_app_midi_learn`): arm `bm_midi_control_learn(target)`;
+the MIDI module reports the next controller through its sink; `bm_app`
+stores the mapping (one controller per parameter, one parameter per
+controller) and passes the table back with `bm_midi_control_set_mappings`.
+A mapped controller arrives through the sink as
+`bm_app_set_param(..., BM_ORIGIN_MIDI)`: same path as a UI change, so it is
+smoothed, broadcast and recorded as automation alike.
+
+## 14. Module map
+
+Phases a to e run in parallel in separate chats. **A phase creates and
+changes only the files in its row.** The Makefile finds sources and tests by
+wildcard, so nobody needs to edit it.
+
+| Phase | Owns | Its stubs to replace |
+|---|---|---|
+| **1** (done) | `Makefile`, `README.md`, `docs/*.md`, `tests/bm_test.h`, `tests/bm_test_util.h`, the shared headers `bm_types.h bm_ring.h bm_ctl.h bm_platform.h bm_util.h bm_audio_backend.h bm_audio_dummy.h bm_midi_backend.h bm_insert.h bm_meters.h bm_model.h`, `src/core/`, `src/os/posix/`, `src/backend/`, tests `test_ring test_ctl test_platform test_dummy test_insert test_model` | — |
+| **a** Linux ALSA + drift | `include/breadmix/bm_resample.h`, `src/os/linux/audio/`, `src/resample/`, `tests/test_resample*.c`, `tests/os/linux/test_alsa*.c` | `src/os/linux/audio/alsa_stub.c`, `src/resample/resample_stub.c` |
+| **b** mixer | `include/breadmix/bm_mixer.h`, `src/mixer/`, `tests/test_mixer*.c` | `src/mixer/mixer_stub.c` |
+| **c** recorder, RF64, recovery | `include/breadmix/bm_recorder.h`, `bm_rf64.h`, `src/recorder/`, `tests/test_rf64*.c`, `tests/test_recorder*.c`, `tests/test_recover*.c` | `src/recorder/recorder_stub.c` |
+| **d** server, JSON, sessions | `include/breadmix/bm_server.h`, `bm_json.h`, `bm_session.h`, `src/server/`, `src/json/`, `src/session/`, `tests/test_json*.c`, `test_session*.c`, `test_http*.c`, `test_ws*.c`, `test_sha1*.c`, `test_base64*.c`, `test_server*.c` | `src/server/server_stub.c`, `src/json/json_stub.c`, `src/session/session_stub.c` |
+| **e** web UI | `web/` | `web/index.html` (placeholder) |
+| **f** MIDI, learn, automation, `.mid` | `include/breadmix/bm_midi.h`, `bm_automation.h`, `src/midi/`, `src/automation/`, `src/os/linux/midi/`, `tests/test_midi*.c`, `tests/test_automation*.c`, `tests/os/linux/test_rawmidi*.c` | `src/midi/midi_stub.c`, `src/automation/automation_stub.c`, `src/os/linux/midi/rawmidi_stub.c` |
+| **g** playback | `include/breadmix/bm_playback.h`, `src/playback/`, `tests/test_playback*.c` | `src/playback/playback_stub.c` |
+| **h** integration, soak | `src/engine/`, `src/daemon/`, `include/breadmix/bm_engine.h`, `bm_app.h`, `tests/test_engine.c`, `tests/test_app.c`, `tests/test_integration*.c`, `tests/test_soak*.c`, `tools/`, and from then on the Makefile and the shared headers | — |
+
+Every phase may also write `docs/notes/<phase>-*.md` (its own notes; see
+`docs/notes/README.md`).
+
+Rules that keep parallel work from colliding:
+
+1. **Shared headers are frozen.** The headers in the phase 1 row, and
+   `bm_engine.h` / `bm_app.h`, are not edited by phases a to g.
+2. **A module's own header may grow, its GLUE may not change.** Functions
+   whose comment says `GLUE` are called by `src/engine/` or `src/daemon/`;
+   their names, parameters and meaning stay. Anything else in the header may
+   be added or reshaped by its owner (`bm_json.h` is explicitly a proposal).
+3. **Need a change outside your row?** Do not make it. Write it down in
+   `docs/notes/<phase>-interface-requests.md`: the file, the change, why.
+   Phase h (or the project owner) applies it. If you can work around it
+   inside your module meanwhile, do.
+4. **Replace your stub file, do not keep it.** Delete `<module>_stub.c` in
+   the same commit that adds the real implementation of its symbols,
+   otherwise the link has two definitions.
+5. **Tests.** One or more `tests/test_<module>*.c` files using
+   `tests/bm_test.h`; OS-specific tests under `tests/os/<os>/`. Tests that
+   need hardware must skip (and say so) when it is absent or busy, never
+   fail. Tests write only under `bm_test_tmpdir()`.
+6. **`tests/test_engine.c` defines the six realtime entry points itself**
+   (link-time spies). Do not call other functions of the mixer, recorder,
+   playback or automation modules from that file.
+7. **Done means** `make test`, `make san` and `make tsan` pass with no
+   warnings, with GCC and with Clang (`make CC=clang BUILD=build-clang test`).
+
+Directory layout:
+
+```
+Makefile  README.md
+docs/            ARCHITECTURE PROTOCOL SESSION_FORMAT UI_STYLE HOST, notes/
+include/breadmix/  every public header (bm_*.h)
+src/core/        ring, control queue, insert chain, model, utilities      [1]
+src/os/posix/    platform layer for Linux and macOS                       [1]
+src/os/linux/audio/   ALSA PCM backend                                    [a]
+src/os/linux/midi/    raw MIDI backend                                    [f]
+src/backend/     dummy audio + MIDI backends, backend registry            [1]
+src/resample/    resampler, drift corrector                               [a]
+src/mixer/       mixer                                                    [b]
+src/recorder/    recorder, RF64, recovery                                 [c]
+src/json/ src/session/ src/server/                                        [d]
+src/midi/ src/automation/                                                 [f]
+src/playback/                                                             [g]
+src/engine/      realtime engine (engine.c), controller (app.c)           [1 → h]
+src/daemon/      breadmixd main()                                         [1 → h]
+web/             the UI page                                              [e]
+tests/           bm_test.h, test_*.c, os/<os>/test_*.c
+tools/           soak and maintenance scripts                             [h]
+```
+
+`src/os/macos/` and `src/os/windows/` appear with those ports; the Makefile
+already selects `src/os/<os>/` by `uname`.
+
+## 15. The server (phase d)
+
+One thread, non-blocking sockets, `bm_socket_poll` with a short timeout as
+its clock. It is a client of `bm_app` and of nothing else.
+
+- Per tick: accept, read, parse; for each complete WebSocket message call the
+  matching `bm_app_*` function; `bm_app_poll` → broadcasts;
+  `bm_app_read_meters` → keep only the newest snapshot → one binary frame per
+  client at most 30 times a second; once a second a `status` message.
+- A slow client never blocks the others and never grows memory without
+  bound: meter frames are dropped, not queued, when its send buffer is not
+  empty; `param` messages waiting for the same parameter are replaced by the
+  newest; beyond a limit the client is closed.
+- Limits and security (PROTOCOL.md): binds `127.0.0.1` only, checks `Host`
+  and `Origin`, caps on header size, message size and client count.
+
+## 16. Testing and soak
+
+- `make test`: lint, every `tests/test_*.c` binary, then `breadmixd` for ten
+  minutes of 16-track audio in fast mode.
+- `make san` (AddressSanitizer + UBSan) and `make tsan` (ThreadSanitizer)
+  run the same. The two-thread tests of the ring, the control queue, the
+  engine and the controller exist for `tsan`.
+- `make soak`: eight hours of 16 tracks through the dummy backend in fast
+  mode. In phase 1 this exercises the engine, queues and controller (about
+  half a minute on the development machine). Phase h extends it to record to
+  disk with the `counter` signal, throttled by the recorder's ring, and to
+  verify the files sample for sample, past the 4 GiB RF64 switch.
+- Tests that write large files use `BM_TEST_TMPDIR` to choose the disk.
+
+## 17. Decisions taken in phase 1
+
+These go beyond, or interpret, the product brief. Change them deliberately,
+not by accident.
+
+1. **Tracks are mono or stereo.** The brief says "takes a sound card input";
+   stereo sources (keyboards, stereo pairs) need two. A stereo track uses two
+   adjacent channels of one device, records one 2-channel file, and its pan
+   is a balance.
+2. **A track also feeds the master directly** (`to_master`, default on), as on
+   any mixer. With it off the brief's literal routing (tracks → buses →
+   master only) is obtained.
+3. **Send *k* feeds bus *k*.** The number of sends per track is the number
+   of buses; adding a bus adds a send to every track.
+4. **Arm switch per track** (default on). "Records tracks only" is read as
+   "every armed track"; all are armed unless the user disarms one.
+5. **Pan is automated too**, besides the volume, send, mute and solo the
+   brief lists.
+6. **The record tap is before the inserts** as well as before the fader, so
+   takes are dry and play back through the same (future) effects.
+7. **Fader range −60..+12 dB**, −60 meaning off, with the taper
+   `position = ((dB + 60) / 72)²` shared by UI, MIDI and `.mid` export.
+8. **Files start as RIFF/WAVE and become RF64 at 4 GiB**, rather than being
+   RF64 from the first byte: short takes open in every program.
+9. **Recovery uses no JSON**: marker files plus a private chunk in each track
+   file. That keeps the recorder (c) independent of the JSON code (d).
+10. **Takes.** A session holds numbered takes; each record pass creates one.
+    Playback plays one selected take.
+11. **No take deletion, no rename and no file export in the protocol** of v1
+    (deleting hours of recordings should not be one WebSocket message away).
+12. **No lock file.** One daemon per machine is enforced by the listening
+    port.
+13. **PipeWire is not negotiated with** (that would need D-Bus). A device it
+    holds is reported busy; see HOST.md.
