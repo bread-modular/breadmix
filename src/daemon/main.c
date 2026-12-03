@@ -452,9 +452,20 @@ int main(int argc, char **argv)
             exit_code = 1;
         }
     }
-    if (st.engine.ctl_dropped || st.engine.evt_dropped || st.engine.rec_dropped_blocks) {
+    if (st.engine.ctl_dropped || st.engine.evt_dropped) {
         bm_log(BM_LOG_ERROR, "queues overflowed during the run");
         exit_code = 1;
+    }
+    if (st.engine.rec_dropped_blocks) {
+        /* The engine counts every block the recorder did not take: those a
+         * full ring refused, and those between the moment the recorder gave
+         * a take up (the disk full, a write error; the page was told) and
+         * the transport's stop.  A run with a server that ended a take that
+         * way has not failed; a timed run has nothing else to explain it. */
+        bm_log(total_frames ? BM_LOG_ERROR : BM_LOG_WARN,
+               "%llu blocks were not recorded: the disk was too slow, or a take was ended by an error",
+               (unsigned long long)st.engine.rec_dropped_blocks);
+        if (total_frames) exit_code = 1;
     }
     if (fast && st.audio.xruns) {
         bm_log(BM_LOG_ERROR, "xruns in fast mode");
