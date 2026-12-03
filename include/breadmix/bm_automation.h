@@ -28,21 +28,30 @@
 extern "C" {
 #endif
 
-/* One event, as stored (by strip id, not slot). */
+/*
+ * One event, as stored: by strip id and bus id, never by slot (slots are a
+ * run-time detail).  The members are in file order; the 24-byte record of
+ * docs/SESSION_FORMAT.md is this struct written little-endian.
+ */
 typedef struct bm_auto_event {
     bm_frames_t frame;        /* take frame */
     uint32_t    strip_id;     /* track / bus id; 0 for the master */
     uint8_t     strip_kind;   /* bm_strip_kind */
     uint8_t     param;        /* bm_param */
-    uint8_t     index;        /* bus slot for BM_PARAM_SEND */
     uint8_t     flags;        /* BM_AUTO_* */
+    uint8_t     reserved;     /* 0 */
     float       value;
+    uint32_t    bus_id;       /* for BM_PARAM_SEND: the bus; else 0 */
 } bm_auto_event;
 
 enum {
     /* Part of a full snapshot of every parameter (written at frame 0 and
      * then once a minute), so a seek never has to read from the start. */
-    BM_AUTO_KEYFRAME = 1u << 0
+    BM_AUTO_KEYFRAME = 1u << 0,
+    /* Set in every record that was really written: a record of zero bytes
+     * (a file that grew but whose data never reached the disk) is thereby
+     * recognisably not an event. */
+    BM_AUTO_VALID = 1u << 7
 };
 
 /* ---- capture (while recording) ----------------------------------------- */

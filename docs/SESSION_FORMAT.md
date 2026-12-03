@@ -1,0 +1,386 @@
+# BreadMix session format
+
+What a session looks like on disk. Format number: **1**.
+
+Written by: the session module (phase d: `session.json`), the recorder
+(phase c: take directories, track files, markers, `take.json`), the
+automation module (phase f: `automation.bmal`, `automation.mid`). Read by
+those and by playback (phase g).
+
+All multi-byte numbers in binary files are **little-endian**. All text files
+are UTF-8 without a byte-order mark. Paths inside files are relative to the
+directory that contains the file.
+
+## 1. Layout
+
+```
+<session>/                        e.g. ~/BreadMix/Friday rehearsal/
+  session.json                    the mixer: strips, values, routing, MIDI mappings, settings
+  session.json.bak                the previous session.json (kept on every save)
+  takes/
+    0001/                         one directory per take, numbered from 0001
+      take.json                   what the take contains; written once, at its start
+      track-0003.wav              one file per recorded track: track-<track id, 4 digits>.wav
+      track-0004.wav
+      automation.bmal             automation event log, append-only
+      automation.mid              the same as a Standard MIDI File, written at stop
+      RECORDING                   marker: present while the take is unfinished
+      RECOVERED                   marker: present if the take was repaired after a crash
+    0002/
+      ...
+```
+
+- A directory is a session if it contains `session.json`.
+- Take numbers only grow: the next take is the highest existing number plus
+  one, also after takes were deleted by hand. Four digits are a minimum
+  width (`10000` follows `9999`).
+- Track ids above 9999 simply use more digits (`track-12345.wav`).
+- Anything else in these directories is ignored and left alone.
+
+## 2. Durability rules
+
+1. **Small files are replaced atomically** (`bm_fs_write_atomic`): write
+   `<name>.tmp`, sync it, rename over `<name>`, sync the directory. A reader
+   sees the old content or the new, never a mixture.
+2. **A take directory is announced before it receives audio.** Order at take
+   start: create the directory; create `RECORDING`; write `take.json`;
+   create every track file with its header; create `automation.bmal` with
+   its header; sync all of them and the directory, then `takes/`. Only then
+   does recording start.
+3. **While recording**, every 2 seconds (the recorder's flush interval) each
+   track file's header is rewritten with the sizes so far and the file is
+   synced; the automation log is synced on the same schedule.
+4. **At a clean stop**: track files finalised (section 5.3), log closed,
+   `automation.mid` written, everything synced, and last of all `RECORDING`
+   removed and the directory synced.
+
+So a take without a `RECORDING` marker is complete and valid, and a take
+with one needs the recovery pass of section 8 before it is used.
+
+## 3. `session.json`
+
+One JSON object. The shapes of `tracks`, `buses`, `master` and of a MIDI
+mapping are the ones of the `state` and `midi` messages in PROTOCOL.md, so
+the server's code for them is shared.
+
+```json
+{
+  "format": 1,
+  "app": "breadmix 0.1.0",
+  "name": "Friday rehearsal",
+  "saved_ms": 1796262301000,
+  "next_id": 21,
+  "settings": {
+    "sample_rate": 48000,
+    "bit_depth": 24,
+    "block_frames": 256,
+    "master": {"device": "alsa:Scarlett18i20:0", "in_channels": 0},
+    "extra": [{"device": "alsa:UMC1820:0", "in_channels": 0}],
+    "out": [0, 1]
+  },
+  "tracks": [
+    {"id": 3, "name": "Kick", "channels": 1,
+     "input": {"device": "alsa:Scarlett18i20:0", "channel": 0},
+     "gain": -3.5, "pan": 0, "mute": false, "solo": false,
+     "arm": true, "to_master": true, "source": "live",
+     "sends": [{"bus": 1, "level": -60, "pre": false},
+               {"bus": 2, "level": -12, "pre": false}]}
+  ],
+  "buses": [
+    {"id": 1, "name": "Bus 1", "gain": 0, "pan": 0, "mute": false, "solo": false},
+    {"id": 2, "name": "Bus 2", "gain": 0, "pan": 0, "mute": false, "solo": false}
+  ],
+  "master": {"gain": 0, "mute": false},
+  "midi": {
+    "mappings": [
+      {"port": "alsa:nanoKONTROL2:0", "channel": 0, "cc": 0, "t": "track", "id": 3, "p": "gain"},
+      {"port": "alsa:nanoKONTROL2:0", "channel": 0, "cc": 16, "t": "track", "id": 3, "p": "send", "bus": 2}
+    ]
+  }
+}
+```
+
+Member by member (`bm_model.h` holds the same data):
+
+| Member | Meaning |
+|---|---|
+| `format` | 1. A reader refuses a larger number (`BM_ERR_FORMAT`). |
+| `app` | who wrote it; information only |
+| `name` | display name; by default the directory's name |
+| `saved_ms` | wall clock of the save, milliseconds since 1970 UTC |
+| `next_id` | the id the next new track or bus gets. Ids are never reused, so that take files and automation of a deleted track can never be taken for a new one. |
+| `settings.sample_rate` | of the session: recording and playback run at this rate |
+| `settings.bit_depth` | of recorded files: 16 or 24 |
+| `settings.block_frames` | engine block size |
+| `settings.master`, `extra` | clock-master device and further input devices; `device` `""` = backend default, `in_channels` 0 = all |
+| `settings.out` | output channels of the master device for master left, right |
+| `tracks[]`, `buses[]` | in display order; members as in PROTOCOL.md 4.2. Sends and mappings name a bus by its **id**. |
+| `midi.mappings[]` | as in PROTOCOL.md 4.5 |
+
+Rules:
+
+- Levels in dB, −60 = off. Values outside a parameter's range are clamped on
+  load. Unknown members are ignored and (in v1) not preserved on the next
+  save. A missing member takes its default (`bm_model_init`,
+  `bm_model_add_track`).
+- **Slots are not stored.** On load, tracks get slots 0, 1, 2, ... in file
+  order, and so do buses; a send's or mapping's bus id is translated to that
+  bus's slot (`bm_send_model` and `bm_midi_mapping.index` are indexed by
+  slot in memory).
+- A track whose `input.device` is not open keeps its setting and is silent.
+- On save, the existing `session.json` is first copied to
+  `session.json.bak`, then the new one replaces it atomically.
+
+## 4. `take.json`
+
+Written once by the recorder when the take starts and never changed (so the
+recorder needs to write JSON but never to read it: it uses its own small
+writer and escapes strings per RFC 8259).
+
+```json
+{
+  "format": 1,
+  "app": "breadmix 0.1.0",
+  "take": 4,
+  "uuid": "6f1c2a9e0b7d4c53a1e08f44d2b9c761",
+  "start_ms": 1796259301000,
+  "sample_rate": 48000,
+  "bit_depth": 24,
+  "tracks": [
+    {"id": 3, "name": "Kick", "channels": 1, "file": "track-0003.wav"},
+    {"id": 4, "name": "Overheads", "channels": 2, "file": "track-0004.wav"}
+  ]
+}
+```
+
+- `uuid`: 32 lower-case hex digits; the same 16 bytes are in every track
+  file's `bmix` chunk and in the automation log's header.
+- `tracks` is in take channel order (ascending slot at record time); `name`
+  is the track's name when the take started.
+- **The take's length is not stored here.** It is the frame count of its
+  track files, which are all equal once the take is complete or repaired.
+
+## 5. Track files
+
+One file per recorded track: PCM, interleaved, little-endian, 16 or 24 bits,
+1 or 2 channels, at the session's sample rate. 24-bit samples are 3 bytes
+(packed). Float to integer conversion is `bm_float_to_s24` /
+`bm_float_to_s16` (`bm_types.h`); no dither is applied (24-bit input from a
+card passes through unchanged).
+
+The file is a WAV file that can grow into an RF64 file (EBU Tech 3306)
+without moving a byte of audio.
+
+### 5.1 Header: always 128 bytes
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 4 | `"RIFF"`, or `"RF64"` once large |
+| 4 | 4 | u32 RIFF size = file size − 8; `0xFFFFFFFF` when RF64 |
+| 8 | 4 | `"WAVE"` |
+| 12 | 4 | `"JUNK"`, or `"ds64"` when RF64 |
+| 16 | 4 | u32 = 28 (size of the chunk body) |
+| 20 | 8 | u64 RIFF size (64-bit). Zero while the chunk is `JUNK`. |
+| 28 | 8 | u64 data size in bytes. Zero while `JUNK`. |
+| 36 | 8 | u64 sample count = frames. Zero while `JUNK`. |
+| 44 | 4 | u32 table length = 0 |
+| 48 | 4 | `"fmt "` |
+| 52 | 4 | u32 = 16 |
+| 56 | 2 | u16 format tag = 1 (PCM) |
+| 58 | 2 | u16 channels (1 or 2) |
+| 60 | 4 | u32 sample rate |
+| 64 | 4 | u32 byte rate = sample rate × block align |
+| 68 | 2 | u16 block align = channels × bits ÷ 8 |
+| 70 | 2 | u16 bits per sample (16 or 24) |
+| 72 | 4 | `"bmix"` (private chunk; other programs skip it) |
+| 76 | 4 | u32 = 40 |
+| 80 | 4 | u32 bmix version = 1 |
+| 84 | 4 | u32 track id |
+| 88 | 16 | take uuid |
+| 104 | 8 | i64 take start, wall clock, ms since 1970 UTC |
+| 112 | 4 | u32 flags = 0 |
+| 116 | 4 | u32 reserved = 0 |
+| 120 | 4 | `"data"` |
+| 124 | 4 | u32 data size in bytes; `0xFFFFFFFF` when RF64 |
+| 128 | … | the samples |
+
+Frame *n* of the take starts at byte `128 + n × block_align`: always.
+
+### 5.2 WAV or RF64
+
+Let `data_size` be the number of audio bytes and `riff_size = 120 +
+data_size` (plus 1 if `data_size` is odd, for the pad byte of 5.3).
+
+- While `riff_size ≤ 0xFFFFFFFF` the file is plain WAV: `"RIFF"` with the
+  real 32-bit sizes at offsets 4 and 124, and a `"JUNK"` chunk of zeros.
+- From the first header write at which `riff_size > 0xFFFFFFFF` it is RF64:
+  `"RF64"`, `0xFFFFFFFF` at offsets 4 and 124, `"ds64"` with the three
+  64-bit numbers. It is never switched back.
+
+Sizes for orientation: a 24-bit 48 kHz mono file reaches 4 GiB after 8 h
+17 min, a stereo one after 4 h 8 min.
+
+### 5.3 Header updates and the end of the file
+
+- The header is rewritten in place (`bm_file_pwrite` at offset 0, all 128
+  bytes at once) at every flush and at close, always describing all
+  complete frames written so far.
+- RIFF chunks have even length. At close, and after a repair, one zero byte
+  follows the audio if `data_size` is odd (24-bit mono with an odd frame
+  count); it is counted in the RIFF size, not in the data size. During
+  recording that byte is not there yet, which is harmless: the take still
+  has its `RECORDING` marker.
+- All track files of a complete take have the same number of frames.
+
+### 5.4 Reading
+
+A reader (`bm_rf64_open`) accepts exactly this layout: the three chunks in
+this order at these offsets, either `RIFF`/`JUNK` or `RF64`/`ds64`. It takes
+the frame count from the header when the take is complete. Importing foreign
+WAV files is not part of v1.
+
+## 6. Automation log: `automation.bmal`
+
+A header followed by fixed-size records, append-only.
+
+### 6.1 Header: 64 bytes
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 4 | `"BMAL"` |
+| 4 | 4 | u32 format = 1 |
+| 8 | 4 | u32 header size = 64 |
+| 12 | 4 | u32 record size = 24 |
+| 16 | 4 | u32 sample rate |
+| 20 | 4 | u32 key frame interval in frames (60 s × sample rate) |
+| 24 | 16 | take uuid |
+| 40 | 8 | i64 take start, wall clock, ms since 1970 UTC |
+| 48 | 16 | reserved, zero |
+
+A reader uses the header size and record size from the file, so later
+formats can extend both.
+
+### 6.2 Record: 24 bytes
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 8 | u64 take frame at which the change took effect |
+| 8 | 4 | u32 strip id (track or bus id; 0 for the master) |
+| 12 | 1 | u8 strip kind: 0 track, 1 bus, 2 master |
+| 13 | 1 | u8 parameter: 0 gain, 1 pan, 2 mute, 3 solo, 4 send (the numbers of `bm_param`) |
+| 14 | 1 | u8 flags: bit 7 always 1 (valid record); bit 0 = key frame |
+| 15 | 1 | u8 reserved = 0 |
+| 16 | 4 | f32 value: dB for gain and send, −1..1 for pan, 0.0 / 1.0 for mute and solo |
+| 20 | 4 | u32 bus id for a send, else 0 |
+
+This is `bm_auto_event` (`bm_automation.h`).
+
+Rules:
+
+- Records are in non-decreasing frame order.
+- **Key frames.** At frame 0, and then every key frame interval, the writer
+  emits the current value of *every* automatable parameter of every strip
+  that existed at take start, each flagged as key frame, all with the same
+  frame number. To find the state at frame *F* a reader goes to the last key
+  frame group at or before *F* and applies the records up to *F*. Because
+  records are fixed-size and ordered, the group is found by binary search.
+- Only changes made while recording are logged, as they are applied by the
+  realtime thread (PROTOCOL sources `ui`, `midi`); replayed automation is
+  not logged.
+- Strips are named by id. An event for a strip that no longer exists is
+  skipped on replay.
+- A record whose flags byte has bit 7 clear is not a record: the file ends
+  before it (section 8).
+
+## 7. MIDI export: `automation.mid`
+
+Written when a take stops, from the log. It is a convenience for other
+programs; BreadMix itself never reads it.
+
+- Standard MIDI File, format 1, division 960 ticks per quarter note.
+- Track 0: tempo 120 BPM (`FF 51 03 07 A1 20`), time signature 4/4, a text
+  event `BreadMix take <n>`. With that tempo one second is 1920 ticks:
+  `tick = round(frame × 1920 ÷ sample_rate)`.
+- Then one MIDI track per strip that has events, in the order tracks, buses,
+  master, each with a track name event (`FF 03`) carrying the strip's name.
+  All events are on MIDI channel 1.
+
+| Parameter | Controller | Value |
+|---|---|---|
+| gain | CC 7 | `bm_db_to_cc(dB)`: the fader taper, 0 = off, 127 = +12 dB |
+| pan | CC 10 | `round((pan + 1) × 63.5)`, 64 = centre |
+| mute | CC 12 | 0 / 127 |
+| solo | CC 13 | 0 / 127 |
+| send to the *k*-th bus (k from 0, session order) | CC 20 + k | as gain |
+
+- The key frame at frame 0 is exported (the starting values); later key
+  frames are not. Consecutive events that give the same 7-bit value are
+  written once.
+- Values are 7 bits, so the export is coarser than the log.
+
+## 8. Recovery
+
+When a session is opened, every take directory is checked
+(`bm_recover_session`). A take **with** a `RECORDING` marker was cut short
+and is repaired as follows (`bm_recover_take`); a take without it is not
+touched.
+
+1. For every `track-*.wav` in the directory: read the first 128 bytes. If
+   they are not a header as in 5.1 (wrong magic, impossible `fmt`), the file
+   is noted as unreadable and takes no further part. Otherwise
+   `frames = floor((file_size − 128) ÷ block_align)`. The header's own size
+   fields are ignored: they are up to one flush interval old.
+2. `L` = the smallest `frames` over the readable files. (After a crash the
+   files differ by at most what was written between two syncs.)
+3. For every readable file: cut it to `128 + L × block_align` bytes, append
+   the pad byte if needed, rewrite the header for `L` frames (as RF64 if
+   5.2 says so), sync.
+4. `automation.bmal`, if present and its header is valid: cut the file to
+   `64 + 24 × floor((size − 64) ÷ 24)` bytes; then, scanning from the end,
+   drop every record that is not valid (flags bit 7 clear), whose frame is
+   `≥ L`, or whose frame is smaller than its predecessor's; cut the file
+   there and sync. If the header is not valid the log is renamed
+   `automation.bmal.damaged` and the take has no automation.
+5. Write `RECOVERED` (atomically): a short text file, for people:
+
+   ```
+   breadmix recovery
+   take_frames=13824000
+   seconds=288.000
+   files_repaired=16
+   files_unreadable=0
+   automation_records=1042
+   recovered_ms=1796262301000
+   ```
+
+6. Sync the directory, remove `RECORDING`, sync the directory again.
+
+The pass can be interrupted and run again at any point: every step either
+has no effect when repeated or is completed by repeating it. A take that
+ends up with `L = 0` or with no readable track file is left in place (empty
+but valid) and reported.
+
+`automation.mid` is not written by recovery; `bm_automation_export_mid`
+can be run on a repaired take afterwards.
+
+What is lost in a crash: the audio after the last sync (at most the flush
+interval of 2 s plus what was still in the recorder's ring), cut to a
+common length. Nothing before it.
+
+## 9. Markers
+
+| File | Written | Removed | Meaning |
+|---|---|---|---|
+| `RECORDING` | by the recorder, before the first audio; content: the daemon's start time and take uuid as text | by a clean stop, or by recovery | the take is unfinished: do not play, repair first |
+| `RECOVERED` | by recovery | never (by BreadMix) | the take's end was lost; shown in the take list |
+
+Both are plain text and their content is informational: only their presence
+matters.
+
+## 10. Versions
+
+`format` in `session.json` and `take.json`, the format field of
+`automation.bmal` and the `bmix` version in track files are each 1. A reader
+that meets a larger number refuses that file with `BM_ERR_FORMAT` and a clear
+message rather than guessing. Additions that old readers can ignore (new
+JSON members, bytes in reserved fields) do not change the number.

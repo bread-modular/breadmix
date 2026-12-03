@@ -34,6 +34,7 @@ typedef struct bm_wav_format {
 typedef struct bm_wav_ident {
     uint32_t track_id;
     uint8_t  take_uuid[16];
+    int64_t  start_unix_ms;   /* wall clock at the take's first frame */
 } bm_wav_ident;
 
 /* ---- writer ------------------------------------------------------------- */
