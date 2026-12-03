@@ -294,8 +294,8 @@ static void flood_thread(void *arg)
     }
 }
 
-/* Events are lost on purpose now and then (bursts larger than bm_app's
- * queue): whatever happens, every page ends with the true values. */
+/* Changes from two threads at once, structure among them: every page ends
+ * with the true values. */
 BM_TEST(pages_converge_under_load)
 {
     fixture f;
@@ -315,7 +315,7 @@ BM_TEST(pages_converge_under_load)
     BM_REQUIRE(t);
     for (int round = 0; round < 30; round++) {
         for (int i = 0; i < 3; i++) BM_CHECK(view_sync(&f, w[i], &v[i]));
-        /* two bursts of 3000 changes nobody can have polled in between */
+        /* two bursts on top */
         if (round == 10 || round == 20)
             for (int k = 0; k < 3000; k++)
                 bm_app_set_param(f.app, BM_STRIP_TRACK, f.track[k % TRACKS], BM_PARAM_GAIN, 0,
@@ -340,28 +340,36 @@ BM_TEST(pages_converge_under_load)
     teardown(&f);
 }
 
-/* Lost events, for certain: more changes than bm_app can queue while the
- * server is not running to fetch them. */
+/*
+ * Lost events: with the engine stopped nothing slows bm_app_set_param down,
+ * and 2000 changes overrun its queue of 512 long before the server looks
+ * again.  The STATE that takes their place has an old revision; it must
+ * reach a page that is connected all the same.
+ */
 BM_TEST(lost_events_are_made_good)
 {
     fixture f;
     BM_REQUIRE(setup(&f, 0, 0, 0));
     bm_model *m = malloc(sizeof *m);
-    BM_REQUIRE(m);
-    bm_server_stop(f.server);
-    for (int k = 0; k < 2000; k++)
-        bm_app_set_param(f.app, BM_STRIP_TRACK, f.track[k % TRACKS], BM_PARAM_GAIN, 0,
-                         -(float)(k % 590) / 10.0f, BM_ORIGIN_MIDI, 0);
-    BM_REQUIRE(bm_server_start(f.server) == BM_OK);
-    tc_ws *w = tc_client(bm_server_port(f.server));
-    BM_REQUIRE(w);
+    tc_ws *w = tc_client(f.port);
+    BM_REQUIRE(m && w);
     view v;
     memset(&v, 0, sizeof v);
-    bm_json *s = tc_ask(w, "{\"op\":\"state.get\"");
-    bm_json_free(s);
+    BM_CHECK_STR(tc_result(w, "{\"op\":\"engine.stop\""), "ack");
     BM_CHECK(view_sync(&f, w, &v));
-    bm_app_get_model(f.app, m);
-    for (int k = 0; k < TRACKS; k++) BM_CHECK_NEAR(v.gain[k], m->tracks[k].gain_db, 1e-5);
+    const int rounds = 20, burst = 2000;
+    for (int r = 0; r < rounds; r++) {
+        /* Ends on values that no round before ended on. */
+        for (int k = 0; k < burst; k++)
+            bm_app_set_param(f.app, BM_STRIP_TRACK, f.track[k % TRACKS], BM_PARAM_GAIN, 0,
+                             -(float)((k + 13 * r) % 590) / 10.0f, BM_ORIGIN_MIDI, 0);
+        bm_sleep_ns(30000000);
+        BM_CHECK(view_sync(&f, w, &v));
+        bm_app_get_model(f.app, m);
+        for (int k = 0; k < TRACKS; k++) BM_CHECK_NEAR(v.gain[k], m->tracks[k].gain_db, 1e-5);
+    }
+    BM_CHECK(v.params < rounds * burst);   /* some were lost, or this tests nothing */
+    BM_CHECK(v.states > 1);
     free(m);
     tc_ws_free(w);
     teardown(&f);
