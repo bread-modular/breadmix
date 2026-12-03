@@ -936,7 +936,8 @@ BM_TEST(kernel_enumerate)
     fk_card_init(&cards[0], "Duo", "Fake Duo", 2, 2, FMT(S16_LE) | FMT(S32_LE));
     fk_card_init(&cards[1], "Eight", "Fake Eight", 8, 0, FMT(S24_3LE));
     fk_card_init(&cards[2], "Taken", "Fake Taken", 4, 4, FMT(S32_LE));
-    fk_card_init(&cards[3], "Shut", "Fake Shut", 2, 2, FMT(S32_LE));
+    /* its name fills the field: the remark must still be read */
+    fk_card_init(&cards[3], "Shut", "Fake Shut With A Long Name Indeed", 2, 2, FMT(S32_LE));
     cards[0].out_min = 2;
     cards[0].out_max = 6;
     cards[1].n_rates = 2;                        /* 44100 and 48000 only */

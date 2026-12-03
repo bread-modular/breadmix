@@ -825,8 +825,10 @@ static void probe_device(const alsa_io *io, const alsa_dev_desc *desc, bm_audio_
      * the name when another program is not the reason, as the MIDI ports
      * say it. */
     if (rc_c == BM_ERR_ACCESS || rc_p == BM_ERR_ACCESS) {
-        char full[BM_NAME_LEN + 20];
-        snprintf(full, sizeof full, "%s (no permission)", di->name);
+        static const char remark[] = " (no permission)";
+        char full[BM_NAME_LEN];
+        /* a long name is cut, not the remark */
+        snprintf(full, sizeof full, "%.*s%s", (int)(sizeof full - sizeof remark), di->name, remark);
         bm_strlcpy(di->name, full, sizeof di->name);
     }
 
