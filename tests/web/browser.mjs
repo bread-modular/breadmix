@@ -20,6 +20,13 @@ async function step(name, fn) {
 }
 const is = (a, b, what = "") => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: got ${JSON.stringify(a)}, wanted ${JSON.stringify(b)}`); };
 const ok = (v, what) => { if (!v) throw new Error(what); };
+// is(), for what the page shows only after the daemon's message and the next animation frame
+async function shows(code, want, what, ms = 2000) {
+  for (const end = Date.now() + ms; ; await sleep(20)) {
+    const got = await f.eval(code);
+    if (JSON.stringify(got) === JSON.stringify(want) || Date.now() > end) return is(got, want, what);
+  }
+}
 async function load(query, w, h) {
   await f.viewport(w, h);
   await f.open(`${site.url}/?mock=1&${query}`);
@@ -150,7 +157,7 @@ try {
     await f.click(".popover .btn.primary");
     await f.until(`breadmix.mock.state.tracks[8].channels === 2`);
     is(await daemon("tracks[8].input"), { device: "mock:UMC1820:0", channel: 4 }, "input");
-    is(await f.eval(`document.querySelector("#tracks .strip:nth-of-type(9) .ssub").textContent`), "5+6 UMC1820", "subtitle");
+    await shows(`document.querySelector("#tracks .strip:nth-of-type(9) .ssub").textContent`, "5+6 UMC1820", "subtitle");
     await f.drag("#tracks .strip:nth-of-type(9) .shead", -300, 0, { steps: 20 });
     await f.until(`breadmix.mock.state.tracks.findIndex((t) => t.name === "Cowbell") === 5`);
     is(await f.eval(`[...document.querySelectorAll("#tracks .sname")].map((n) => n.textContent).indexOf("Cowbell")`), 5, "on screen");
@@ -303,7 +310,7 @@ try {
     await f.shot(join(shots, "offline.png"));
     await f.eval(`breadmix.mock.state.tracks[0].name = "Changed meanwhile", breadmix.mock.state.tracks[0].gain = -33, breadmix.mock.state.rev++, breadmix.mock.down = false, 1`);
     await f.until(`document.getElementById("banner").hidden && !document.getElementById("mixer").inert`, "reconnected", 8000);
-    is(await f.eval(`[document.querySelector("#tracks .sname").textContent, document.querySelector("#tracks .fadfoot input").value]`), ["Changed meanwhile", "−33.0"], "resynchronised");
+    await shows(`[document.querySelector("#tracks .sname").textContent, document.querySelector("#tracks .fadfoot input").value]`, ["Changed meanwhile", "−33.0"], "resynchronised");
   });
 
   // ---- many strips, other sizes
@@ -367,8 +374,12 @@ try {
     await f.click("#stop", { type: "touch" });
   });
   await step("long press on a touch screen opens the MIDI menu", async () => {
-    await f.click(await ctl(0, "gain"), { type: "touch", hold: 800 });
-    ok(await f.eval(`document.querySelector(".popover .mitem")?.textContent === "Learn MIDI"`), "menu");
+    const menu = `document.querySelector(".popover .mitem")?.textContent === "Learn MIDI"`;
+    await f.drag(await ctl(0, "gain"), 0, 0, { type: "touch", steps: 0, release: false });
+    await f.until(menu, "the menu while the finger is down", 2000);
+    await f.release();
+    await sleep(100);
+    ok(await f.eval(menu), "the menu stays when the finger is lifted");
     await f.key("Escape");
   });
   await step("empty session: no tracks, stopped engine", async () => {
