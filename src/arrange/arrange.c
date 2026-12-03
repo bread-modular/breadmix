@@ -14,6 +14,7 @@
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_rf64.h"
 #include "breadmix/bm_session.h"
+#include "breadmix/bm_transport.h"
 #include "breadmix/bm_util.h"
 #include "peaks.h"
 
@@ -763,7 +764,9 @@ static void answer_layout(bm_arrange *a, bm_json_out *o, bm_arrange_reply *r)
                               : as == CACHE_READY ? "ready" : "building");
         put_lanes(o, t, ai);
         bm_json_end_object(o);
-        if (rate && c.rate) pos += c.rate == rate ? c.len : (uint64_t)((double)c.len * rate / c.rate + 0.5);
+        /* The transport's rule, not a second one (bm_transport.h). */
+        const bm_take_entry on_timeline = { .length = c.len, .sample_rate = c.rate };
+        pos += bm_timeline_length(&on_timeline, rate);
         free(tr);
     }
     bm_json_end_array(o);
