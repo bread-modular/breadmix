@@ -10,7 +10,8 @@
 #                   written to disk and verified (78 GB under LONG_TMP, removed
 #                   afterwards), hundreds of kill -9 runs, a real full disk;
 #                   and the automation log's: 8 h of constant controller
-#                   movement on 51 parameters (70 GB), kill -9
+#                   movement on 51 parameters (70 GB), kill -9;
+#                   and playback's: a take of that size played with seeks
 #   make clean      remove every build directory
 #
 # Sources are discovered with wildcards, so adding a .c file under src/ or a
@@ -125,7 +126,7 @@ soak: all
 # root.
 LONG_TMP   ?= $(abspath $(BUILD))/long-tmp
 LONG_TESTS := $(filter %/test_rf64 %/test_recover %/test_recover_crash %/test_recorder %/test_recorder_long \
-                       %/test_automation_kill %/test_automation_long,$(TEST_BINS))
+                       %/test_automation_kill %/test_automation_long %/test_playback_long,$(TEST_BINS))
 test-long: all
 	@mkdir -p $(LONG_TMP); fail=0; \
 	for t in $(LONG_TESTS); do \
