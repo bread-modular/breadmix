@@ -883,6 +883,38 @@ int bm_recorder_stop(bm_recorder *r, bm_frames_t take_frames)
     return stop_take(r, take_frames, false);
 }
 
+typedef struct cancel_names {
+    char     name[BM_MAX_TRACKS + 16][64];
+    uint32_t n;
+} cancel_names;
+
+static bool cancel_collect(void *user, const char *name, bool is_dir)
+{
+    cancel_names *c = user;
+    if (!is_dir && c->n < BM_ARRAY_LEN(c->name) && bm_strlcpy(c->name[c->n], name, sizeof c->name[0]))
+        c->n++;
+    return true;
+}
+
+int bm_recorder_cancel(bm_recorder *r)
+{
+    if (!r) return BM_ERR_INVALID;
+    if (!atomic_load(&r->active)) return BM_ERR_STATE;
+    (void)stop_take(r, 0, false);
+
+    /* The names first: a directory is not changed while it is being read. */
+    cancel_names *c = calloc(1, sizeof *c);
+    if (!c) return BM_ERR_NOMEM;
+    char path[BM_PATH_LEN], parent[BM_PATH_LEN];
+    bm_fs_list(r->dir, cancel_collect, c);
+    for (uint32_t i = 0; i < c->n; i++)
+        if (bm_path_join(path, sizeof path, r->dir, c->name[i])) bm_fs_remove(path);
+    free(c);
+    int rc = bm_fs_remove(r->dir);
+    if (rc == BM_OK && parent_of(parent, sizeof parent, r->dir)) rc = bm_fs_sync_dir(parent);
+    return rc;
+}
+
 void bm_recorder_get_stats(bm_recorder *r, bm_recorder_stats *out)
 {
     memset(out, 0, sizeof *out);

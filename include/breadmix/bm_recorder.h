@@ -132,6 +132,16 @@ bool bm_recorder_rt_write(bm_recorder *r, bm_frames_t take_frame, uint32_t nfram
  */
 int bm_recorder_stop(bm_recorder *r, bm_frames_t take_frames);
 
+/*
+ * Control thread.  For a take that bm_recorder_start made and that was then
+ * not recorded after all (the automation log could not be started, the
+ * engine could not be told): ends it and removes its directory with
+ * everything in it, so that no take of zero frames stays in the session.
+ * Only for a take that received no audio; bm_recorder_start made the
+ * directory, so nothing older can be in it.
+ */
+int bm_recorder_cancel(bm_recorder *r);
+
 /* GLUE, any thread. */
 void bm_recorder_get_stats(bm_recorder *r, bm_recorder_stats *out);
 
