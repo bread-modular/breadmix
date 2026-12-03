@@ -427,7 +427,8 @@ What a user has to be told, because the page does not say it by itself:
   session is opened ("Repaired").
 - The disk-time display, the load display, what an xrun is.
 - PipeWire holding the card: how to free it, or how to choose another.
-- Realtime priority: how to permit it (`limits.conf`, rtkit), and memory
+- Realtime priority: how to permit it (`limits.d`; rtkit does not help, see
+  hardware.md, section 2), and memory
   locking (`ulimit -l unlimited`), which the daemon uses only when the
   limit allows it.
 - `make test-long` needs 80 GB.

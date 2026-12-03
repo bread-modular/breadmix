@@ -307,6 +307,11 @@ Found while these documents were written. The code was not changed.
    takes every take with a `RECORDING` marker for unfinished
    (`bm_recover_session`, `src/recorder/recover.c`), also one that another `breadmixd` (on
    another port) is recording at that moment: it cuts its files and removes the marker.
+   Tried with two daemons on the dummy backend: the second one said "Repaired 1
+   unfinished take(s)", and at the stop the first one said "closing the audio files
+   failed: not found". The files had the full length; the samples were not compared,
+   so whether a piece was lost is not known. If the first daemon then crashes, the
+   take is never repaired, because the marker is gone.
    There is no lock file (ARCHITECTURE.md, section 17, decision 12 counts on the port, and
    `--port` gets round that).
 2. **Feedback at the first start.** `make run` starts with one track per input at 0 dB, heard at
@@ -318,6 +323,13 @@ Found while these documents were written. The code was not changed.
    `include/breadmix/bm_types.h`). It is shown in the page and written into sessions.
 5. **`breadmixd` without `--backend` uses the test signals,** also where a sound card is
    there. `make run` passes `--backend alsa`.
+
+6. **Space after a click on a transport button presses that button again** and does not play
+   or stop. `web/js/main.js` handles Space only when the page itself has the focus, and
+   nothing takes the focus off a clicked button. Seen in Firefox 161: click Stop, press
+   Space, no play.
+7. **In the arrangement view the S button of a bus is partly under the meters** at the
+   default lane height (Firefox, 1500 x 950).
 
 ## 7. Out of scope by decision
 
