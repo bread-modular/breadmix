@@ -106,15 +106,17 @@ the 24 bytes would be the part worth sharing in the integration phase.
 
 - No listening test and no sound card: "no click" is the shape of the
   fades, checked sample by sample, not an ear.
-- Recording through `bm_app` could not run on this branch (the automation
-  module was a stub: `bm_automation_start` says "not implemented"), so
-  record → play through the whole daemon is tested at engine level only
-  (`test_playback_roundtrip` takes what the engine hands to
-  `bm_automation_rt_capture` and writes the log with the test writer).
-  `test_playback_app` (`record_then_play`) and `tests/web/transport.mjs`
-  (its Record step) run that path by themselves as soon as the capture side
-  is there, and say so when they skip it.
-- The reader was not run against a log written by `phase3/midi`'s capture.
+- Record → play through the whole daemon was written while the automation
+  module was a stub (`bm_automation_start` said "not implemented"); the
+  round trip is therefore at engine level (`test_playback_roundtrip` takes
+  what the engine hands to `bm_automation_rt_capture` and writes the log
+  with the test writer). Since the rebase onto phase f's merge the two
+  tests that had to skip run for real: `record_then_play` in
+  `test_playback_app` (a take recorded through `bm_app`, its log written by
+  phase f's capture, played back through `replay_log.c`) and the Record
+  step of `tests/web/transport.mjs`. That is the only time the reader has
+  met a log of the real writer: a short take, no key frame but the one at
+  frame 0.
 - Clang, macOS: not built here.
 
 ## For the arrangement view (phase i)
@@ -140,16 +142,24 @@ the 24 bytes would be the part worth sharing in the integration phase.
 
 - Replayed changes reach the engine with `BM_ORIGIN_AUTOMATION` and are not
   handed to `bm_automation_rt_capture`. A controller move during a play
-  arrives as `BM_ORIGIN_MIDI` through `bm_app_set_param` and takes the
-  parameter out of the replay (see Decisions); if your branch sets
-  parameters from MIDI by another way than `bm_app_set_param`, it has to
-  set the `held_*` bit the same way, or reports of replayed changes can put
-  the model back (see `held_word_locked` in `app.c`).
-- `finish_take_locked` now calls `bm_automation_stop` before
-  `bm_recorder_stop` and gives it the shorter length when the recorder
-  ended the take by itself. Both branches changed that function: expect a
-  conflict there and in the transport functions of `app.c`, which no longer
-  keep a state of their own (`a->tp` is all there is).
+  (`midi_set_param` → `set_param_v`, `BM_ORIGIN_MIDI`) takes the parameter
+  out of the replay like a move from the page (see Decisions).
+- `app.c` after the rebase onto your merge: the transport functions no
+  longer keep a state of their own (`tstate`, `tframe`, `take`, `epoch`,
+  `seek_pending` are gone; `a->tp` is all there is). Your block in
+  `start_take_locked` that sends the order to record under `vlock`
+  (`sync_all_v`, `bm_automation_update_start`, push) is now the
+  `BM_TP_RECORD` step of `transport_do_locked`, unchanged in what it does.
+  `finish_take_locked` has both sides: your notices and the copy of the
+  model for the `.mid`, my "stopped early" sentence.
+- Your note that "a replayed move that was reported late can have put an
+  older value into the model than the mixer has" has a fix at the root now:
+  `held_*` (under `vlock`, set in `set_param_v`): a report of a replayed
+  change is dropped once the user has moved that parameter. `sync_all_v`
+  before a recording is still there.
+- `replayed_param_locked` and `strips_changed_locked` read and write strip
+  values: the first takes `vlock` for its look-and-write, the second is
+  only called between `structure_begin` and `structure_end`.
 - Soft takeover of a controller after a replay moved its fader is yours;
   the model has the replayed value, so it should work as it does after a
   move from the page.
