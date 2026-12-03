@@ -1,0 +1,382 @@
+// The page in a real headless Firefox, in mock mode, driven by real input events.
+//
+//   node tests/web/browser.mjs [directory for the screenshots]
+//
+// Exit status 0 only if every check passed and the console stayed free of errors and warnings.
+import { mkdir } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Firefox, serve } from "./bidi.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url)), shots = resolve(process.argv[2] || "/tmp/breadmix-shots");
+await mkdir(shots, { recursive: true });
+const site = await serve(join(here, "../../web")), f = await Firefox.start({ bin: process.env.FIREFOX || "firefox" });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let passed = 0, failed = 0;
+
+async function step(name, fn) {
+  try { await fn(); passed++; console.log(`ok    ${name}`); }
+  catch (e) { failed++; console.log(`FAIL  ${name}\n      ${e.message.split("\n").join("\n      ")}`); await f.shot(join(shots, `fail-${failed}.png`)).catch(() => {}); }
+}
+const is = (a, b, what = "") => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: got ${JSON.stringify(a)}, wanted ${JSON.stringify(b)}`); };
+const ok = (v, what) => { if (!v) throw new Error(what); };
+async function load(query, w, h) {
+  await f.viewport(w, h);
+  await f.open(`${site.url}/?mock=1&${query}`);
+  await f.until("window.breadmix?.client.link === 'synced' && breadmix.store.status !== null && document.querySelectorAll('.strip').length > 0", "the page to connect");
+}
+// track n (from 0) as the mock daemon has it / a selector for one of its controls
+const daemon = (expr) => f.eval(`breadmix.mock.state.${expr}`);
+const id = (n) => daemon(`tracks[${n}].id`);
+const ctl = async (n, p) => `[data-map="track:${await id(n)}:${p}"]`;
+
+console.log(`${f.info.browserName} ${f.info.browserVersion}, screenshots in ${shots}`);
+try {
+  await load("tracks=8", 1920, 1080);
+  await f.eval("localStorage.clear()");
+  await load("tracks=8", 1920, 1080);
+  await sleep(800);
+
+  await step("layout: the page fills the window, strips in order, master at the right edge", async () => {
+    const r = await f.eval(`({ bar: document.getElementById("bar").getBoundingClientRect(), strips: [...document.querySelectorAll(".strip .sname")].map((n) => n.textContent), m: document.querySelector(".strip.master").getBoundingClientRect(), side: document.getElementById("side").getBoundingClientRect(), scroll: [document.documentElement.scrollHeight, document.documentElement.scrollWidth] })`);
+    is([r.bar.x, r.bar.y], [0, 0], "bar");
+    is(r.strips, ["Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room", "Bus 1", "Bus 2", "Master"], "strips");
+    ok(r.m.right <= r.side.left && r.side.left - r.m.right < 20, "master beside the panel");
+    is(r.scroll, [1080, 1920], "page size");
+    const fad = await f.eval(`[...document.querySelectorAll(".fader")].map((n) => Math.round(n.getBoundingClientRect().top))`);
+    is([...new Set(fad)].length, 1, `faders line up ${fad}`);
+  });
+  await step("meters move and the clock of the page is driven by frames", async () => {
+    const sum = `(() => { const c = document.querySelector(".strip.track .vmeter:last-child"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; return s; })()`;
+    const a = await f.eval(sum); await sleep(400); const b = await f.eval(sum);
+    ok(a !== b, "canvas did not change");
+  });
+  await f.shot(join(shots, "desktop-08-tracks.png"));
+
+  await step("fader: drag, Shift = fine, double-click = 0 dB", async () => {
+    const sel = await ctl(1, "gain"), before = await daemon("tracks[1].gain"), n0 = ((before + 60) / 72) ** 2;
+    await f.eval("breadmix.mock.received.length = 0");
+    await f.drag(sel, 0, -30, { steps: 15 });
+    await sleep(80);
+    const after = await daemon("tracks[1].gain"), want = -60 + 72 * Math.sqrt(n0 + 30 / 150);
+    ok(Math.abs(after - want) < 0.05, `${before} -> ${after}, wanted ${want}`);
+    const sent = await f.eval(`breadmix.mock.received.filter((m) => m.op === "param").map((m) => m.v)`);
+    ok(sent.length >= 2 && sent.length <= 15 && sent.at(-1) === after, `sent ${sent}`);
+    await f.drag(sel, 0, 30, { steps: 10, shift: true });
+    await sleep(80);
+    const fine = await daemon("tracks[1].gain"), wantFine = -60 + 72 * Math.sqrt(n0 + 30 / 150 - (0.2 * 30) / 150);
+    ok(Math.abs(fine - wantFine) < 0.05, `fine: ${fine}, wanted ${wantFine}`);
+    await sleep(400);
+    await f.click(sel, { count: 2 });
+    await sleep(80);
+    is(await daemon("tracks[1].gain"), 0, "double-click");
+  });
+  await step("fader: wheel, keyboard, typed value", async () => {
+    const sel = await ctl(1, "gain");
+    await f.wheel(sel, 100);
+    await sleep(80);
+    const w = await daemon("tracks[1].gain");
+    ok(w < 0 && w > -3, `wheel: ${w}`);
+    await f.eval(`document.querySelector('${sel}').focus()`);
+    await f.key("ArrowUp"); await sleep(60);
+    ok(await daemon("tracks[1].gain") > w, "ArrowUp");
+    await f.key("Home"); await sleep(60);
+    is(await daemon("tracks[1].gain"), -60, "Home");
+    await f.key("ArrowUp"); await sleep(60);
+    ok(await daemon("tracks[1].gain") > -60, "leaves the bottom");
+    const box = `#tracks .strip:nth-of-type(2) .fadfoot input`;
+    await f.click(box); await f.type("-7.5"); await f.key("Enter"); await sleep(80);
+    is(await daemon("tracks[1].gain"), -7.5, "typed");
+    await f.click(box); await f.type("off"); await f.key("Enter"); await sleep(80);
+    is([await daemon("tracks[1].gain"), await f.eval(`document.querySelector("${box}").value`)], [-60, "−∞"], "off");
+  });
+  await step("touch: a small move does nothing, a longer one sets the value", async () => {
+    const sel = await ctl(2, "gain"), v = await daemon("tracks[2].gain");
+    await f.drag(sel, 0, -6, { type: "touch", steps: 3 }); await sleep(60);
+    is(await daemon("tracks[2].gain"), v, "under the slop");
+    await f.drag(sel, 0, -40, { type: "touch", steps: 10 }); await sleep(60);
+    ok(await daemon("tracks[2].gain") > v + 2, "dragged");
+  });
+  await step("switches, pan and sends", async () => {
+    for (const p of ["mute", "solo"]) { await f.click(await ctl(0, p)); await sleep(60); is(await daemon(`tracks[0].${p}`), true, p); }
+    is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 8, "dimmed by solo and mute");
+    await f.click("#soloOff"); await f.click(await ctl(0, "mute")); await sleep(60);
+    is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 0, "nothing dimmed");
+    await f.click("#tracks .strip .mb.arm"); await sleep(60);
+    is(await daemon("tracks[0].arm"), false, "arm");
+    await f.click("#tracks .strip .mb.arm");
+    await f.click("#tracks .strip .srcrow button:last-child"); await sleep(60);
+    is(await daemon("tracks[0].source"), "take", "source");
+    await f.click("#tracks .strip .mb.mst"); await sleep(60);
+    is(await daemon("tracks[0].to_master"), false, "to master");
+    await f.click("#tracks .strip .mb.mst");
+    await f.drag(await ctl(0, "pan"), 0, -45); await sleep(60);
+    is(await daemon("tracks[0].pan"), 0.5, "pan");
+    const bus = await daemon("buses[0].id");
+    await f.drag(await ctl(0, `send:${bus}`), 0, -90); await sleep(60);
+    ok(Math.abs(await daemon("tracks[0].sends[0].level") - (-60 + 72 * Math.SQRT1_2)) < 0.1, "send");
+    await f.click("#tracks .strip .mb.pre"); await sleep(60);
+    is([await daemon("tracks[0].sends[0].pre"), await f.eval(`document.querySelector("#tracks .strip .mb.pre").textContent`)], [true, "PRE"], "pre");
+  });
+  await step("a controller moves the fader smoothly; a held fader is left alone", async () => {
+    const tid = await id(0), sel = await ctl(0, "gain");
+    const trace = await f.eval(`(async () => { const t = document.querySelector('${sel} .fthumb'), y = () => +/-?[\\d.]+/.exec(t.style.transform.split("(")[1])[0], out = [y()]; breadmix.mock.change({ t: "track", id: ${tid}, p: "gain" }, 6); for (let i = 0; i < 30; i++) { await new Promise(requestAnimationFrame); out.push(y()); } return out; })()`);
+    const steps = new Set(trace).size;
+    ok(steps > 4, `only ${steps} positions: ${trace}`);
+    ok(trace.every((v, i) => i === 0 || v <= trace[i - 1] + 0.01), `not monotonic: ${trace}`);
+    await f.drag(sel, 0, 20, { release: false });
+    const held = await f.eval(`document.querySelector('${sel} .fthumb').style.transform`);
+    await f.eval(`breadmix.mock.change({ t: "track", id: ${tid}, p: "gain" }, -50)`);
+    await sleep(150);
+    is(await f.eval(`document.querySelector('${sel} .fthumb').style.transform`), held, "thumb while held");
+    await f.release();
+    await f.until(`breadmix.store.value("track:${tid}:gain") === -50`, "the daemon's value after letting go");
+  });
+
+  await step("tracks: add, rename, input, reorder, remove", async () => {
+    await f.click("#addTrack");
+    await f.until(`document.querySelectorAll("#tracks .strip").length === 9`);
+    await f.eval(`document.querySelector("#tracks .strip:nth-of-type(9)").scrollIntoView()`);
+    await f.click("#tracks .strip:nth-of-type(9) .shead");
+    await f.click(".popover .mitem:nth-of-type(1)");
+    await f.type("Cowbell"); await f.key("Enter");
+    await f.until(`breadmix.mock.state.tracks[8].name === "Cowbell"`);
+    await f.click("#tracks .strip:nth-of-type(9) .sinput");
+    await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[0].value = "mock:UMC1820:0"; s[0].dispatchEvent(new Event("change")); })()`);
+    await f.click(".popover .seg button:last-child");
+    await f.eval(`document.querySelectorAll(".popover select")[1].value = "4"`);
+    await f.shot(join(shots, "input-menu.png"));
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.tracks[8].channels === 2`);
+    is(await daemon("tracks[8].input"), { device: "mock:UMC1820:0", channel: 4 }, "input");
+    is(await f.eval(`document.querySelector("#tracks .strip:nth-of-type(9) .ssub").textContent`), "5+6 UMC1820", "subtitle");
+    await f.drag("#tracks .strip:nth-of-type(9) .shead", -300, 0, { steps: 20 });
+    await f.until(`breadmix.mock.state.tracks.findIndex((t) => t.name === "Cowbell") === 5`);
+    is(await f.eval(`[...document.querySelectorAll("#tracks .sname")].map((n) => n.textContent).indexOf("Cowbell")`), 5, "on screen");
+    ok(await f.eval(`!document.querySelector(".popover")`), "the drag must not open the menu");
+    await f.click("#tracks .strip:nth-of-type(6) .shead");
+    await f.click(".popover .mitem.danger");
+    await f.click("dialog .btn.active");
+    await f.until(`document.querySelectorAll("#tracks .strip").length === 8`);
+  });
+  await step("buses: adding one adds a send to every track", async () => {
+    await f.click("#tracks .addsend");
+    await f.click("dialog .btn.primary");
+    await f.until(`document.querySelectorAll("#buses .strip").length === 3 && document.querySelectorAll("#tracks .strip:first-of-type .send").length === 3`);
+    await f.click("#buses .strip:nth-of-type(3) .shead");
+    await f.click(".popover .mitem.danger");
+    await f.click("dialog .btn.active");
+    await f.until(`document.querySelectorAll("#buses .strip").length === 2 && document.querySelectorAll("#tracks .strip:first-of-type .send").length === 2`);
+  });
+
+  await step("MIDI learn: click, wait, bind, badge, list, clear", async () => {
+    await f.click('.tab[data-tab="midi"]');
+    await f.click("#learnBtn");
+    const sel = await ctl(3, "pan"), tag = `[data-tag="track:${await id(3)}:pan"]`;
+    await f.click(sel);
+    await f.until(`document.querySelector('${sel}').classList.contains("learning")`);
+    ok(await f.eval(`!document.getElementById("learnBadge").hidden && document.getElementById("learnBarText").textContent.includes("move a controller")`), "waiting is shown");
+    await f.shot(join(shots, "midi-learn.png"));
+    await f.until(`!!document.querySelector('${tag}').dataset.maps`, "the badge");
+    is(await f.eval(`document.querySelector('${tag}').dataset.maps`), "CC1", "badge");
+    for (const [n, p] of [[4, "mute"], [4, "solo"], [4, "gain"], [4, `send:${await daemon("buses[1].id")}`]]) {
+      const s = await ctl(n, p);
+      await f.click(s);
+      await f.until(`!!document.querySelector('[data-tag="track:${await id(n)}:${p}"]').dataset.maps`, `badge on ${p}`);
+    }
+    is(await daemon("tracks[4].mute"), false, "the click on M in learn mode must not mute");
+    is(await f.eval(`document.querySelectorAll("#mapList .prow").length`), 7, "mappings listed");
+    await f.click("#learnBtn");
+    await sleep(100);
+    await f.shot(join(shots, "midi-mapped.png"));
+    await f.eval("breadmix.mock.autoMidi = false");
+    await f.click(sel, { button: 2 });
+    await f.click(".popover .mitem:nth-of-type(1)");                                // Learn MIDI from the menu
+    await f.until(`document.querySelector('${sel}').classList.contains("learning")`);
+    await f.key("Escape");
+    await f.until(`breadmix.mock.learn === null && !document.querySelector(".learning")`, "Escape cancels");
+    await f.click(sel, { button: 2 });
+    await f.click(".popover .mitem:nth-of-type(2)");                                // Remove mapping
+    await f.until(`!document.querySelector('${tag}').dataset.maps`, "badge gone");
+    await f.eval(`breadmix.mock.controller("mock:nanoKONTROL2:0", 0, 0, 127)`);
+    await f.until(`breadmix.store.value("track:${await id(0)}:gain") === 12`, "a mapped controller moves its fader");
+  });
+
+  await step("record: unmistakable, the clock runs, strips are locked, errors are shown", async () => {
+    await f.click("#rec");
+    await f.until(`document.body.classList.contains("recording")`);
+    await sleep(1300);
+    ok(/^0:00:01\.\d$/.test(await f.eval(`document.getElementById("time").textContent`)), "clock");
+    ok((await f.eval("document.title")).startsWith("● REC 0:00:01"), "title");
+    is(await f.eval(`document.getElementById("recTag").textContent`), "RECORDING TAKE 4", "tag");
+    await f.click("#addTrack");
+    await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("not while recording"))`, "the error toast");
+    await f.shot(join(shots, "recording.png"));
+    await f.eval(`breadmix.mock.tr.frame = 48000 * (27 * 3600 + 59 * 60 + 58)`);
+    await sleep(120);
+    ok((await f.eval(`document.getElementById("time").textContent`)).startsWith("27:59:58"), "a long take");
+    await f.shot(join(shots, "recording-28h.png"));
+    await f.click("#stop");
+    await f.until(`!document.body.classList.contains("recording") && breadmix.store.takes.length === 4`);
+    is(await f.eval(`document.getElementById("take").value`), "4", "the new take is selected");
+  });
+  await step("play: take list, seek line, typed position, automation on the faders, stop", async () => {
+    await f.click('.tab[data-tab="session"]');
+    await f.click("#takeList .take:nth-child(3) .slotrow");                        // newest first: take 2
+    await f.until("breadmix.store.transport.take === 2");
+    const len = await f.eval("breadmix.store.transport.length"), r = await f.eval(`document.getElementById("seek").getBoundingClientRect()`);
+    await f.click([Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]);
+    await f.until(`Math.abs(breadmix.mock.tr.frame / ${len} - 0.5) < 0.002`, "seek by click");
+    await f.click("#time"); await f.type("1:02:03"); await f.key("Enter");
+    await f.until("breadmix.mock.tr.frame === 48000 * 3723", "seek by typing");
+    await f.click("#play");
+    await f.until(`document.body.classList.contains("playing")`);
+    const a = await f.eval(`breadmix.store.value("track:${await id(0)}:gain")`);
+    await sleep(700);
+    ok(a !== await f.eval(`breadmix.store.value("track:${await id(0)}:gain")`), "faders follow the automation");
+    ok((await f.eval(`document.getElementById("time").textContent`)).startsWith("1:02:0"), "clock");
+    await f.shot(join(shots, "playing.png"));
+    await f.click("#auto"); await f.until("breadmix.mock.tr.automation === false");
+    await f.click("#stop"); await f.until("breadmix.store.transport.state === 'stopped'");
+    await f.eval(`(() => { const t = document.getElementById("take"); t.value = "3"; t.dispatchEvent(new Event("change")); })()`);
+    await f.until("breadmix.store.transport.take === 3");
+    await f.click("#play");
+    await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("44100"))`, "a take of another rate is refused");
+  });
+
+  await step("audio panel: cards, clock master, rate, block; a refused change keeps the draft", async () => {
+    await f.click('.tab[data-tab="audio"]');
+    await sleep(150);
+    await f.shot(join(shots, "audio-panel.png"));
+    is(await f.eval(`[...document.querySelectorAll(".devcard")].map((c) => c.querySelector(".seg .sel").textContent)`), ["Clock master", "Input", "Off"], "roles");
+    await f.click(".devcard:nth-child(2) .seg button:nth-child(3)");
+    await f.eval(`(() => { const s = document.querySelectorAll("#aFormat select"); s[0].value = "96000"; s[0].dispatchEvent(new Event("change")); s[2].value = "128"; s[2].dispatchEvent(new Event("change")); })()`);
+    ok(await f.eval(`!document.getElementById("aDirty").hidden`), "marked as not applied");
+    await f.eval(`document.getElementById("aApply").click()`);
+    await f.until("breadmix.mock.state.engine.sample_rate === 96000");
+    is(await daemon("engine.master.device"), "mock:UMC1820:0", "clock master");
+    is(await daemon("engine.extra.map((x) => x.device)"), ["mock:Scarlett18i20:0"], "the old master goes on as an input");
+    await f.until(`document.getElementById("aDirty").hidden`);
+    await f.eval(`document.querySelector(".devcard:nth-child(3) .seg button:nth-child(2)").click()`);
+    await f.eval(`document.getElementById("aApply").click()`);
+    await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("in use by another program"))`, "busy device");
+    ok(await f.eval(`!document.getElementById("aDirty").hidden`), "draft kept");
+    await f.eval(`document.getElementById("aRevert").click()`);
+    await f.click("#engToggle"); await f.until("!breadmix.store.state.engine.running");
+    await f.until(`document.querySelector("#sEngine b").textContent === "Stopped"`);
+    await f.click("#rec");
+    await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("engine is not running"))`);
+    await f.click("#engToggle"); await f.until("breadmix.store.state.engine.running");
+  });
+  await step("sessions: new (with an error first), open, save, close", async () => {
+    await f.click('.tab[data-tab="session"]');
+    await f.click("#sNew");
+    await sleep(60);
+    await f.type("Album sketches"); await f.key("Enter");
+    await f.until(`document.querySelector("dialog .derr").textContent.includes("already holds")`, "exists");
+    await f.shot(join(shots, "session-new.png"));
+    await f.eval(`document.querySelector("dialog input").select()`);
+    await f.type("Test session"); await f.key("Enter");
+    await f.until(`breadmix.store.state.session.name === "Test session" && !document.querySelector("dialog")`);
+    await f.click("#sSave");
+    await f.until(`[...document.querySelectorAll(".toast")].some((t) => t.textContent === "Session saved")`);
+    await f.click("#sOpen");
+    await f.until(`document.querySelectorAll(".sesslist .slotrow").length === 4`);
+    await f.shot(join(shots, "session-open.png"));
+    await f.click(".sesslist .slotrow:nth-child(4)");
+    await f.until(`breadmix.store.state.session.name === "Live at the bakery"`);
+    await f.until(`[...document.querySelectorAll(".toast.warning")].some((t) => t.textContent.includes("repaired"))`, "the notice");
+    await f.click("#sClose");
+    await f.until(`!breadmix.store.state.session.open && document.getElementById("sessionName").textContent === "No session open"`);
+  });
+  await step("status panel", async () => {
+    await f.eval("breadmix.mock.xruns = 3; breadmix.mock.dropped = 512; breadmix.mock.freeBytes = 4e8; 1");
+    await f.click("#sCpu");
+    await f.until(`document.querySelector("#sXrun b").textContent === "3" && document.getElementById("sXrun").classList.contains("warn") && document.getElementById("sDrop").classList.contains("warn")`);
+    await f.shot(join(shots, "status-panel.png"));
+  });
+
+  await step("connection lost: banner, controls off, automatic reconnect with a full resync", async () => {
+    await f.eval("breadmix.mock.down = true, breadmix.mock.drop(), 1");
+    await f.until(`!document.getElementById("banner").hidden && document.getElementById("mixer").inert`);
+    await f.shot(join(shots, "offline.png"));
+    await f.eval(`breadmix.mock.state.tracks[0].name = "Changed meanwhile", breadmix.mock.state.tracks[0].gain = -33, breadmix.mock.state.rev++, breadmix.mock.down = false, 1`);
+    await f.until(`document.getElementById("banner").hidden && !document.getElementById("mixer").inert`, "reconnected", 8000);
+    is(await f.eval(`[document.querySelector("#tracks .sname").textContent, document.querySelector("#tracks .fadfoot input").value]`), ["Changed meanwhile", "−33.0"], "resynchronised");
+  });
+
+  // ---- many strips, other sizes
+  await load("tracks=32", 1920, 1080);
+  await sleep(600);
+  await f.shot(join(shots, "desktop-32-tracks.png"));
+  await step("32 tracks: the mixer scrolls, buses and master stay", async () => {
+    const at = `[document.querySelector(".strip.master").getBoundingClientRect().right, document.querySelector("#buses .strip").getBoundingClientRect().left]`, a = await f.eval(at);
+    await f.eval(`document.getElementById("mixer").scrollLeft = 900`);
+    await sleep(100);
+    is(await f.eval(at), a, "pinned");
+    ok(await f.eval(`document.getElementById("mixer").scrollLeft`) === 900, "scrolled");
+  });
+  await step("32 tracks with automation: frame rate, no DOM nodes added or removed by meter frames", async () => {
+    await f.eval(`document.getElementById("mixer").scrollLeft = 0`);
+    await f.click("#play");
+    await f.until("breadmix.store.transport.state === 'playing'");
+    const r = await f.eval(`(async () => {
+      let dom = 0; const mo = new MutationObserver((l) => { for (const m of l) dom += [...m.addedNodes, ...m.removedNodes].filter((n) => n.nodeType === 1).length; });
+      mo.observe(document.getElementById("mixer"), { childList: true, subtree: true });
+      const gaps = []; let work = 0, last = performance.now(), ticks = 0;
+      const raf = breadmix.mixer.tick.bind(breadmix.mixer), fr = breadmix.mixer.frame.bind(breadmix.mixer);
+      breadmix.mixer.tick = (n, d) => { const t = performance.now(); raf(n, d); work += performance.now() - t; ticks++; };
+      breadmix.mixer.frame = (x) => { const t = performance.now(); fr(x); work += performance.now() - t; };
+      const end = last + 3000;
+      while (last < end) { await new Promise(requestAnimationFrame); const n = performance.now(); gaps.push(n - last); last = n; }
+      mo.disconnect(); gaps.sort((a, b) => a - b);
+      return { fps: gaps.length / 3, p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], max: gaps.at(-1), workPerFrame: work / ticks, dom };
+    })()`);
+    console.log(`      ${r.fps.toFixed(1)} fps, gap median ${r.p50.toFixed(1)} / 99 % ${r.p99.toFixed(1)} / max ${r.max.toFixed(1)} ms, meters ${r.workPerFrame.toFixed(2)} ms per frame`);
+    is(r.dom, 0, "DOM nodes touched");
+    ok(r.fps > 50, `${r.fps} fps`);
+    await f.click("#stop");
+  });
+  for (const [name, w, h] of [["laptop", 1366, 700], ["tablet-landscape", 1024, 768], ["tablet-portrait", 768, 1024]]) {
+    for (const n of [8, 32]) {
+      await load(`tracks=${n}`, w, h);
+      await sleep(500);
+      await f.shot(join(shots, `${name}-${String(n).padStart(2, "0")}-tracks.png`));
+      await step(`${name} ${w}x${h}, ${n} tracks: nothing runs out of the page`, async () => {
+        const r = await f.eval(`({ bar: [...document.querySelectorAll("#bar > *, #controlsBox > *")].filter((n) => n.offsetWidth).map((n) => [n.id, Math.round(n.getBoundingClientRect().left), Math.round(n.getBoundingClientRect().right)]), side: document.body.classList.contains("side-open") && !document.body.classList.contains("drawer") ? 252 : 0, master: document.querySelector(".strip.master").getBoundingClientRect().right, fad: document.querySelector("#tracks .fader").offsetHeight, doc: document.documentElement.scrollWidth })`);
+        is(r.doc, w, "page width");
+        ok(r.master <= w - r.side, `master ends at ${r.master}`);
+        ok(r.fad >= 120, `fader only ${r.fad} px high`);
+        for (const [a, left, right] of r.bar) ok(left >= 0 && right <= w - r.side + 1, `${a} ${left}..${right} outside the bar`);
+        const ends = r.bar.filter(([a]) => a && a !== "controlsBox").sort((a, b) => a[1] - b[1]);
+        for (let i = 1; i < ends.length; i++) ok(ends[i][1] >= ends[i - 1][2] - 1, `${ends[i - 1][0]} and ${ends[i][0]} overlap`);
+      });
+    }
+  }
+  await step("tablet: the panel is a drawer; recording at tablet size", async () => {
+    await f.click("#menu", { type: "touch" });
+    await sleep(350);
+    await f.shot(join(shots, "tablet-drawer.png"));
+    await f.click("#scrim", { type: "touch" });
+    await sleep(250);
+    await f.click("#rec", { type: "touch" });
+    await f.until(`document.body.classList.contains("recording")`);
+    await sleep(300);
+    await f.shot(join(shots, "tablet-recording.png"));
+    await f.click("#stop", { type: "touch" });
+  });
+  await step("long press on a touch screen opens the MIDI menu", async () => {
+    await f.click(await ctl(0, "gain"), { type: "touch", hold: 800 });
+    ok(await f.eval(`document.querySelector(".popover .mitem")?.textContent === "Learn MIDI"`), "menu");
+    await f.key("Escape");
+  });
+  await step("empty session: no tracks, stopped engine", async () => {
+    await load("tracks=0&session=0&engine=0", 1366, 768);
+    await sleep(300);
+    await f.shot(join(shots, "empty.png"));
+    ok(await f.eval(`!document.getElementById("empty").hidden`), "the hint");
+  });
+  await step("the console is free of errors and warnings", async () => is(f.console.filter((m) => m.level !== "info" && m.level !== "debug"), [], "console"));
+} finally { await f.stop(); site.close(); }
+console.log(`${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

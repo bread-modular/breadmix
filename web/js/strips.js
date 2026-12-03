@@ -21,7 +21,7 @@ export class Mixer {
       for (const e of list) if (e.target.strip) e.target.strip.meters.visible = e.isIntersecting;
     }, { root: this.root, rootMargin: "60px" });
     new ResizeObserver(() => this.layout()).observe(this.root);
-    document.body.classList.toggle("inserts", this.insertsOpen);
+    document.body.classList.toggle("fx-open", this.insertsOpen);
     this.tracks.addEventListener("scroll", (e) => this.#syncSends(e), true);
   }
 
@@ -60,6 +60,9 @@ export class Mixer {
 
   // Buses stay beside the master at the right edge while there is room for both.
   layout() {
+    // buses and the master have fewer sections: their faders get the height of the tracks', so all scales line up
+    const fad = this.order.tracks[0]?.root.querySelector(".sec.fad").offsetHeight;
+    if (fad) this.root.style.setProperty("--fad-h", `${fad}px`); else this.root.style.removeProperty("--fad-h");
     const pinned = this.buses.offsetWidth + this.masterBox.offsetWidth;
     this.root.style.setProperty("--master-w", `${this.masterBox.offsetWidth}px`);
     document.body.classList.toggle("pinbuses", pinned < this.root.clientWidth * 0.48);
@@ -94,7 +97,8 @@ export class Mixer {
 
   toggleInserts() {
     this.insertsOpen = !this.insertsOpen;
-    document.body.classList.toggle("inserts", this.insertsOpen);
+    document.body.classList.toggle("fx-open", this.insertsOpen);
+    this.layout();
   }
 
   // ---- meters

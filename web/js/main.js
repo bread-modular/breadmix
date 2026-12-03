@@ -129,11 +129,15 @@ document.addEventListener("keydown", (e) => {
 
 // ---- the connection
 
+let linkBefore = "";
 const LINK = {
   connecting: ["Connecting…", "warn"], synced: ["Connected", "on"], quiet: ["Daemon not answering", "warn"],
   lost: ["Not connected", "warn"], incompatible: ["Other version", "warn"],
 };
 function showLink(link) {
+  // the take list is not among the messages sent on connect (PROTOCOL.md 3): ask for it
+  if (link === "synced" && linkBefore !== "quiet") app.client.call("takes.get").catch(() => {});
+  linkBefore = link;
   const [text, cls] = LINK[link], rec = app.store.transport.state === "recording";
   for (const id of ["link", "barLink"]) $(id).className = `badge ${cls}`;
   setText($("linkText"), text);

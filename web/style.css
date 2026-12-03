@@ -174,12 +174,13 @@ svg.knob { width: 34px; height: 34px; flex: 0 0 34px; cursor: ns-resize; touch-a
 .inserts { padding: 4px 10px; }
 .cap.fold { border: 0; background: none; padding: 0; width: 100%; margin: 0; cursor: pointer; color: var(--text-muted); font-size: 10px; min-height: 14px; }
 .cap.fold::after { content: "\25b8"; }
-body.inserts .cap.fold::after { content: "\25be"; }
+body.fx-open .cap.fold::after { content: "\25be"; }
 .slots { display: none; gap: 3px; opacity: 0.35; padding: 3px 0; }
-body.inserts .slots { display: grid; }
+body.fx-open .slots { display: grid; }
 .slot { border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); height: 12px; }
 
 .strip > .sec.fad { flex: 1 1 0; display: flex; flex-direction: column; min-height: 100px; }
+.strip.bus > .sec.fad, .strip.master > .sec.fad { flex: 0 1 var(--fad-h, 100%); margin-top: auto; }
 .fadrow { flex: 1; display: flex; justify-content: center; align-items: stretch; gap: 10px; min-height: 50px; margin: 2px 0 6px; }
 .fader { position: relative; width: 66px; flex: 0 0 auto; cursor: ns-resize; touch-action: pan-x; border-radius: 6px; }
 .fader::before { content: ""; position: absolute; left: 43px; top: 6px; bottom: 6px; width: 4px; background: var(--track); border-radius: 2px; }
