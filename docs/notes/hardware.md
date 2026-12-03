@@ -321,6 +321,54 @@ WirePlumber close the card and keep away while the name is held); it needs
 a D-Bus client, which is a library or a few hundred lines of protocol.
 Until then the daemon says what is in the way and what to do, as above.
 
+## 5. Two clocks
+
+Only one device here has inputs, so "several input cards beside a master"
+cannot be had. What can: the graphics card's HDMI output (`alsa:NVidia:3`,
+a controller and a crystal of its own, no inputs) as the **clock master**,
+and the codec's two inputs (`alsa:PCH:0`) as a **further card through the
+drift corrector**. Engine, recorder and files then run on the graphics
+card's clock, and the microphones are resampled onto it.
+
+Run C, 1926 s (32 minutes), a take of 2 tracks, with the fix of 3.3:
+
+| | |
+|---|---|
+| Drift the corrector reports (`drift_ppm`, one reading a second, after the first minute) | mean **−2.24 ppm**, standard deviation of a reading 1.7 ppm, all readings within −9.8 … +3.9 ppm; by five-minute stretches: −2.43, −2.57, −2.27, −1.89, −2.10, −2.18 ppm |
+| The same, measured without the corrector | `clockwatch.py` on this run and on a run of `alsa:PCH:3` (the codec's controller) at the same time: the graphics card runs **+2.35 ppm** against `CLOCK_MONOTONIC_RAW`, the Intel controller **−0.15 ppm**. Difference **−2.50 ppm**; each figure is good to about 0.3 ppm over half an hour. |
+| Resyncs (buffer ran dry or over) | **0**, including the last four minutes with every processor busy |
+| xruns on the master | 0 |
+| Drift buffer (frames in the ring when the engine takes its block) | between 576 and 1026, target 1088. It climbs by 0.105 frames a second: that is the 2.2 ppm, as the place of the codec's period border slides through the master's block. The ring's content is by design the target less what the card has captured but not yet handed over (0 to 256 frames) and less the block being taken; it wraps every 256 frames (about 40 minutes at this drift), it does not run away. Run B shows the same from 119…388 to 177…446 with the old target of 640. |
+| Latency of those inputs, reported | 1112 frames (23.2 ms); 664 with realtime priority |
+| The files | both 92159488 frames (1919.99 s), no silent or repeated block, no run of zeros, no step at block borders (0.9995, 1.0017) |
+
+So the measured drift is right to the accuracy this machine can check it
+with (0.3 ppm), the ratio follows it without wandering (the corrector's
+integral term *is* the reported figure), and nothing over- or underflowed in
+32 minutes. Run B before the fix: 13 minutes idle with −2.12 ppm and no
+resync, then 184 resyncs in 8 minutes of compiling (3.3).
+
+What a hand-made check adds: `hw_two_cards` in `test_alsa.c` runs this pair
+for 10 s in every `make test` on a machine that has the cards.
+
+**Not verified here:**
+
+- **Alignment of tracks from two cards against each other by signal.** It
+  needs one sound in the inputs of both cards, and only one card has
+  inputs. What is verified is each half: the corrector's delay is constant
+  and reported (its buffer is steered on time stamps, not on its content),
+  and on the simulated cards a tone through a card 400 ppm off arrives
+  whole and at the reported latency (`sim_two_cards`, and phase a's
+  measurements in `a-alsa.md`).
+- **Drift of the size USB cards have.** These two crystals are 2.5 ppm
+  apart; 20 to 100 ppm is common between USB interfaces. Larger drifts run
+  on simulated cards only (±400 ppm) and in `test_resample_drift.c`.
+- **More than one further card, a further card with more than 2 inputs, a
+  further card on USB** (whose time stamps come in bursts of a microframe
+  and are noisier than HDA's).
+- **Hours.** 32 minutes is what was run with two clocks. The buffer's
+  slow sawtooth above did not complete one turn in that time.
+
 ## 6. A card that goes away
 
 A cable cannot be pulled from here, the machine has no card that can be
