@@ -5,5 +5,9 @@
   named and stops it again, `hwrun.mjs` (Node 22 or later) drives it over the
   WebSocket with everything muted, records a take and logs every `status`
   message, `wavstat.py` (Python 3 with numpy) looks at the track files.
+- `test/`: `make check`, `make smoke` and `make check-plan` (bash, git, make
+  only; see `docs/TESTING.md`). `check.sh` finds what changed, routes it to
+  tests, builds and runs them; `smoke.list` is the smoke suite;
+  `selftest.sh` tests the routing and that failures reach the exit status.
 
 `make soak` runs the phase 1 soak directly through `breadmixd`.

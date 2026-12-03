@@ -925,6 +925,10 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
 
 ## 16. Testing and soak
 
+- `make check` (after every fix): lint, the smoke suite of
+  `tools/test/smoke.list` and the tests of the modules the working tree
+  changed; `make smoke` only the suite. Which command when, the workflows
+  covered and the routing: [TESTING.md](TESTING.md).
 - `make test`: lint, every `tests/test_*.c` and `tests/os/<os>/test_*.c`
   binary, then `breadmixd` for ten minutes of 16-track audio in fast mode.
   The tests that open a real sound card (`tests/os/linux/test_alsa.c`) skip,

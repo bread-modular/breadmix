@@ -1,0 +1,75 @@
+# The smoke suite of `make smoke` and `make check` (tools/test/check.sh).
+#
+# Common things a user does with BreadMix, each checked through the code that
+# does it, without a browser and without a sound card (dummy backend).
+# Chosen to take seconds, not to cover lines: docs/TESTING.md has the list of
+# workflows and what is left out.
+#
+# Format: a "## " line names a workflow; the lines under it are what checks
+# it, one of
+#   <test program under build/tests/> [case ...]   (no case: the whole program)
+#   @node <file under tests/web/> ...               (skipped without Node)
+#   @run <command>                                  ($BUILD is replaced)
+# A case is a substring of a test's name (tests/bm_test.h).  A case that
+# matches no test fails the run, so a renamed test cannot drop out unseen.
+# The same program named under several workflows runs once, with all cases.
+
+## Start breadmixd and open its page (only this machine unless told otherwise)
+os/posix/test_breadmixd static_files the_page_in_the_repository nothing_outside_the_web_root
+test_server who_may_connect open_to_the_network
+
+## Build a mix from the page: tracks, inputs, buses, fader, pan, mute, solo, sends
+os/posix/test_breadmixd message_basics parameters_and_strips
+test_app app_create app_params_and_events app_strips app_settings
+
+## The mix is what the controls say: gains, pan law, sends, solo rules, ramps
+test_mixer
+
+## Two pages open at once stay in step
+test_server changes_reach_the_others
+test_playback_server two_pages_edit_the_take
+
+## Sessions: new, list, open, save, saved without being asked, damaged files
+os/posix/test_breadmixd sessions
+test_session
+test_integration the_session_is_saved_without_being_asked
+
+## Record a take: one file per armed track, sample-exact start and stop
+test_recorder take_layout_and_content stop_is_sample_accurate sixteen_bit_take engine_fast_mode_takes_are_sample_exact
+test_integration a_take_that_cannot_start_leaves_nothing
+
+## The first session: tracks, learn, record, play, quit, start again, open, play
+test_integration record_play_quit_open_play
+
+## Play a take with its moves; Play, Stop, seek; LIVE / TAKE
+os/posix/test_breadmixd engine_transport_midi
+test_playback_app play_stop_seek record_then_play the_take_is_heard_and_the_mixer_stays
+test_playback_roundtrip playback_is_the_live_mix_again
+test_transport
+
+## Mix a take afterwards (mute, solo, level in TAKE), kept with the take
+test_playback_app the_mix_of_the_take_is_edited the_mix_goes_with_the_take
+test_take_mix
+
+## Delete a clip, a track or a range, undo and redo; delete a whole take
+test_edits
+test_playback_app deleted_parts_are_silent deleting_takes
+test_playback_server deleting
+
+## MIDI learn; controller moves recorded with the take; the .mid export
+test_midi_e2e learn_over_the_protocol a_take_logs_every_move
+test_midi_control
+test_automation_mid by_example times_and_values_48000
+
+## The arrangement view's data: takes, waveforms and automation lanes
+test_arrange_server routes
+test_arrange follows_a_recording
+
+## A take cut short is repaired when its session is opened
+test_recover
+
+## 16 tracks for ten minutes of audio, nothing dropped (dummy card, fast mode)
+@run $BUILD/breadmixd --backend dummy --mode fast --duration 600 --tracks 16 --exercise --no-server
+
+## The page's own logic: levels and fader taper, meter frames, messages, the client, the timeline, dragging
+@node logic.test.js timeline.test.js drag.test.js

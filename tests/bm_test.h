@@ -15,13 +15,17 @@
  *
  * A failed check prints file:line and the test goes on (BM_REQUIRE returns
  * from the test instead).  The binary exits 1 if any check failed, which is
- * what `make test` looks at.  An optional argument runs only the tests whose
- * name contains it:  build/tests/test_ring wraps
+ * what `make test` looks at.  Arguments run only the tests whose name
+ * contains one of them:  build/tests/test_ring wraps
+ *                        build/tests/test_ring wraps two_threads
+ * A filter that matches no test is an error (exit 2), so a renamed test
+ * cannot silently drop out of a list that names it (tools/test/check.sh).
  */
 #ifndef BM_TEST_H
 #define BM_TEST_H
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -95,11 +99,12 @@ static int bm_test_checks_;
 static int bm_test_run(const char *suite, const bm_test_case *cases, size_t n,
                        int argc, char **argv)
 {
-    const char *filter = argc > 1 ? argv[1] : NULL;
-    int ran = 0, failed_tests = 0;
+    int ran = 0, failed_tests = 0, unmatched = 0;
 
     for (size_t i = 0; i < n; i++) {
-        if (filter && !strstr(cases[i].name, filter)) continue;
+        bool wanted = argc < 2;
+        for (int a = 1; a < argc && !wanted; a++) wanted = strstr(cases[i].name, argv[a]) != NULL;
+        if (!wanted) continue;
         int before = bm_test_failures_;
         cases[i].fn();
         ran++;
@@ -108,9 +113,17 @@ static int bm_test_run(const char *suite, const bm_test_case *cases, size_t n,
             fprintf(stderr, "  [%s] %s: FAILED\n", suite, cases[i].name);
         }
     }
+    for (int a = 1; a < argc; a++) {
+        bool found = false;
+        for (size_t i = 0; i < n && !found; i++) found = strstr(cases[i].name, argv[a]) != NULL;
+        if (!found) {
+            unmatched++;
+            fprintf(stderr, "  [%s] no test matches \"%s\"\n", suite, argv[a]);
+        }
+    }
     printf("== %-10s %2d tests, %6d checks: %s\n", suite, ran, bm_test_checks_,
-           failed_tests ? "FAILED" : "ok");
-    return failed_tests ? 1 : 0;
+           failed_tests ? "FAILED" : unmatched ? "NO SUCH TEST" : "ok");
+    return failed_tests ? 1 : unmatched ? 2 : 0;
 }
 
 #define BM_TEST_MAIN(suite, ...)                                        \
