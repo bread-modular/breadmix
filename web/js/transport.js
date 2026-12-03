@@ -93,7 +93,8 @@ export class Transport {
       const title = t.state === "recording" ? `● REC ${sec}` : t.state === "playing" ? `▶ ${sec}` : name || "";
       if (title !== this.title) { this.title = title; document.title = title ? `${title} – BreadMix` : "BreadMix"; }
     }
-    const n = t.state === "recording" ? 1 : t.length > 0 ? clamp01(at / t.length) : 0;
+    // in steps of half a pixel of a wide window: a long take would else repaint the line for nothing
+    const n = t.state === "recording" ? 1 : t.length > 0 ? Math.round(clamp01(at / t.length) * 4000) / 4000 : 0;
     if (n !== this.n) { this.n = n; this.fill.style.transform = `scaleX(${n.toFixed(5)})`; }
   }
 

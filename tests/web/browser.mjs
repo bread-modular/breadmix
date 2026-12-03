@@ -47,9 +47,9 @@ try {
     is([...new Set(fad)].length, 1, `faders line up ${fad}`);
   });
   await step("meters move and the clock of the page is driven by frames", async () => {
-    const sum = `(() => { const c = document.querySelector(".strip.track .vmeter:last-child"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i]; return s; })()`;
-    const a = await f.eval(sum); await sleep(400); const b = await f.eval(sum);
-    ok(a !== b, "canvas did not change");
+    const pos = `[...document.querySelectorAll(".vmeter .fill")].map((n) => n.style.transform).join()`;
+    const a = await f.eval(pos); await sleep(400); const b = await f.eval(pos);
+    ok(a !== b, "the bars did not move");
   });
   await f.shot(join(shots, "desktop-08-tracks.png"));
 
@@ -125,6 +125,7 @@ try {
     ok(steps > 4, `only ${steps} positions: ${trace}`);
     ok(trace.every((v, i) => i === 0 || v <= trace[i - 1] + 0.01), `not monotonic: ${trace}`);
     await f.drag(sel, 0, 20, { release: false });
+    await sleep(80);                                                                // the last value of the drag is on its way for up to 30 ms
     const held = await f.eval(`document.querySelector('${sel} .fthumb').style.transform`);
     await f.eval(`breadmix.mock.change({ t: "track", id: ${tid}, p: "gain" }, -50)`);
     await sleep(150);
@@ -290,7 +291,7 @@ try {
     await f.until(`!breadmix.store.state.session.open && document.getElementById("sessionName").textContent === "No session open"`);
   });
   await step("status panel", async () => {
-    await f.eval("breadmix.mock.xruns = 3; breadmix.mock.dropped = 512; breadmix.mock.freeBytes = 4e8; 1");
+    await f.eval("breadmix.mock.xruns = 3, breadmix.mock.dropped = 512, breadmix.mock.freeBytes = 4e8, 1");
     await f.click("#sCpu");
     await f.until(`document.querySelector("#sXrun b").textContent === "3" && document.getElementById("sXrun").classList.contains("warn") && document.getElementById("sDrop").classList.contains("warn")`);
     await f.shot(join(shots, "status-panel.png"));

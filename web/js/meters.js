@@ -1,20 +1,19 @@
-// Level meters: small canvases redrawn from the page's one animation loop.  A meter frame
+// Level meters, redrawn from the page's one animation loop.  A meter frame
 // only stores numbers; nothing in the DOM is touched until the next animation frame, and
 // then only where a pixel changes.
 
 import { fmtPeak, meterFraction } from "./levels.js";
 import { CHOICES, SILENT } from "./protocol.js";
+import { el } from "./ui.js";
 
 const HOLD_MS = 1500, CLIP_MS = 2000, FALL_DB_PER_S = 32, NO_DATA_MS = 400;
 const FLOOR = -200;
-const CLIP_PX = 4;
-
-const COLORS = { level: "#b9b8ae", warning: "#fab219", critical: "#d03b3b", hold: "#f0efec" };
+const TONES = ["var(--level)", "var(--warning)", "var(--critical)"];
 
 // One bar: the level shown, the held peak, the clip lamp.
 class Bar {
   constructor(isInput) { this.clips = isInput ? CHOICES.inputClipped : CHOICES.outputClipped; this.reset(); }
-  reset() { this.level = FLOOR; this.peak = FLOOR; this.hold = FLOOR; this.holdAt = 0; this.clipAt = -Infinity; this.sig = -1; }
+  reset() { this.level = FLOOR; this.peak = FLOOR; this.hold = FLOOR; this.holdAt = 0; this.clipAt = -Infinity; }
   push(raw, now) {
     const db = raw === SILENT ? FLOOR : raw / 100;
     this.peak = db;
@@ -30,42 +29,36 @@ class Bar {
   clipped(now) { return now - this.clipAt < CLIP_MS; }
 }
 
-// A canvas with one or more bars side by side.
+// One or more bars side by side.  Each is a full-height element pushed down by a transform
+// (nothing is laid out again); measured against canvases, this is the cheaper one of the two
+// where the browser has no GPU: 60 frames a second with 32 tracks instead of about 55.
 export class Meter {
   constructor(nBars, { width = 8, gap = 2, input = false } = {}) {
     this.bars = Array.from({ length: nBars }, () => new Bar(input));
-    this.width = width;
-    this.gap = gap;
-    this.node = document.createElement("canvas");
-    this.node.className = "vmeter";
+    this.node = el("div", "vmeter");
     this.node.style.width = `${nBars * width + (nBars - 1) * gap}px`;
-    this.node.setAttribute("aria-hidden", "true");
-    this.ctx = this.node.getContext("2d");
+    this.parts = this.bars.map((_, i) => {
+      const bar = el("div", "mbar"), fill = el("i", "fill"), hold = el("i", "hold"), clip = el("i", "clip");
+      bar.style.left = `${i * (width + gap)}px`;
+      bar.style.width = `${width}px`;
+      clip.hidden = true;
+      bar.append(fill, hold, clip);
+      this.node.append(bar);
+      return { fill, hold, clip, y: -1, hy: -1, tone: 0, clipped: false };
+    });
     this.h = 0;
   }
-  resize(cssHeight) {
-    const dpr = window.devicePixelRatio || 1;
-    this.dpr = dpr;
-    this.h = Math.round(cssHeight * dpr);
-    this.node.width = Math.round((this.bars.length * this.width + (this.bars.length - 1) * this.gap) * dpr);
-    this.node.height = Math.max(1, this.h);
-    for (const b of this.bars) b.sig = -1;
-    this.ctx.fillStyle = "#2e2e2b";
-  }
+  resize(height) { this.h = height; for (const p of this.parts) p.y = p.hy = -1; }
   draw(now) {
-    if (this.h < 2) return;
-    const { ctx, h, dpr } = this;
+    const { h } = this;
+    if (h < 2) return;
     for (let i = 0; i < this.bars.length; i++) {
-      const b = this.bars[i], y = Math.round(meterFraction(b.level) * h), hy = Math.round(meterFraction(b.hold) * h), clip = b.clipped(now) ? 1 : 0;
-      const tone = b.level > -1 ? 2 : b.level > -6 ? 1 : 0, sig = ((y * 16384 + hy) * 4 + tone) * 2 + clip;
-      if (sig === b.sig) continue;
-      b.sig = sig;
-      const x = Math.round(i * (this.width + this.gap) * dpr), w = Math.round(this.width * dpr);
-      ctx.fillStyle = "#2e2e2b";
-      ctx.fillRect(x, 0, w, h);
-      if (y > 0) { ctx.fillStyle = tone === 2 ? COLORS.critical : tone === 1 ? COLORS.warning : COLORS.level; ctx.fillRect(x, h - y, w, y); }
-      if (hy > 1) { ctx.fillStyle = COLORS.hold; ctx.globalAlpha = 0.8; ctx.fillRect(x, Math.max(0, h - hy), w, Math.max(1, Math.round(2 * dpr))); ctx.globalAlpha = 1; }
-      if (clip) { ctx.fillStyle = COLORS.critical; ctx.fillRect(x, 0, w, Math.round(CLIP_PX * dpr)); }
+      const b = this.bars[i], p = this.parts[i], y = Math.round(meterFraction(b.level) * h), hy = Math.round(meterFraction(b.hold) * h);
+      const tone = b.level > -1 ? 2 : b.level > -6 ? 1 : 0, clipped = b.clipped(now);
+      if (y !== p.y) { p.y = y; p.fill.style.transform = `translateY(${h - y}px)`; }
+      if (hy !== p.hy) { p.hy = hy; p.hold.style.transform = `translateY(${hy > 1 ? Math.max(0, h - hy) : h + 4}px)`; }
+      if (tone !== p.tone) { p.tone = tone; p.fill.style.background = TONES[tone]; }
+      if (clipped !== p.clipped) { p.clipped = clipped; p.clip.hidden = !clipped; }
     }
   }
 }

@@ -224,7 +224,7 @@ class Strip {
     const input = track ? new Meter(channels, { width: channels === 2 ? 3 : 5, gap: 1, input: true }) : null;
     const out = new Meter(channels, { width: track ? (channels === 2 ? 5 : 8) : 8, gap: 2 });
     this.meters = new StripMeters({ out, input, peak: this.peak, clip: this.clip });
-    if (input) { input.node.title = "Input level: what is recorded"; input.node.removeAttribute("aria-hidden"); input.node.setAttribute("role", "img"); input.node.setAttribute("aria-label", "input level"); }
+    if (input) input.node.title = "Input level: what is recorded";
     out.node.title = "Output level, after the fader";
     this.fadrow.replaceChildren(...(input ? [input.node] : []), this.fader, out.node);
     if (this.fadrow.isConnected) this.meters.resize();

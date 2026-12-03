@@ -279,6 +279,8 @@ export class Controls {
     input.setAttribute("aria-label", `${label}, value`);
     let typing = false;
     const view = { plain: true, show: (v) => { if (!typing) { const t = s.text(v); if (input.value !== t) input.value = t; } } };
+    // the press itself must not place the caret: what is typed replaces the old value
+    input.addEventListener("mousedown", (e) => { if (document.activeElement !== input && e.button === 0) { e.preventDefault(); input.focus(); } });
     input.addEventListener("focus", () => { typing = true; input.select(); });
     const finish = (apply) => {
       if (!typing) return;
