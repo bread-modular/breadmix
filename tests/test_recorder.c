@@ -705,7 +705,10 @@ static uint32_t feed_until_error(fix *f, uint32_t max_blocks)
             bm_sleep_ns(200 * 1000);
             bm_recorder_get_stats(f->r, &st);
         }
-        fix_block(f, 0);
+        /* A recorder that stops refuses blocks from then on, but reports the
+         * error only after it has closed the files, which takes as long as the
+         * disk likes: do not use up `max_blocks` in that time. */
+        if (!fix_block(f, 0)) bm_sleep_ns(200 * 1000);
     }
     /* Whatever is still on its way through the disk thread. */
     for (int w = 0; w < 5000; w++) {
