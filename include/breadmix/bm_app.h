@@ -1,0 +1,285 @@
+/*
+ * bm_app.h - the controller: everything the daemon does, minus the web
+ * server and main().
+ *
+ * GLUE (phase 1; phase h owns it afterwards).  Implementation in
+ * src/engine/app.c, tests in tests/test_app.c.
+ *
+ * bm_app owns the session model (bm_model.h), the engine and the modules,
+ * and is the ONLY way the control side changes anything:
+ *
+ *   server (phase d) ---+
+ *   MIDI   (phase f) ---+--> bm_app_* --> model  (under one mutex)
+ *                                    \--> control queue --> realtime thread
+ *
+ * Every function here may be called from any control thread (never from the
+ * realtime audio thread); bm_app serialises them.  Changes are reported
+ * back as events, which ONE consumer (the server) collects with
+ * bm_app_poll and turns into protocol messages.
+ *
+ * Strips are addressed by id (bm_model.h); bm_app translates to slots.
+ *
+ * Phase 1 status: the model, parameters, strips, the engine life cycle,
+ * events and status work and are tested.  Transport, sessions and MIDI
+ * learn are wired to the modules' entry points and so return
+ * BM_ERR_NOT_IMPLEMENTED until phases c, d, f and g replace the stubs; the
+ * sequences they run are written down in docs/ARCHITECTURE.md
+ * ("Orchestration").
+ */
+#ifndef BREADMIX_BM_APP_H
+#define BREADMIX_BM_APP_H
+
+#include "bm_audio_backend.h"
+#include "bm_engine.h"
+#include "bm_meters.h"
+#include "bm_midi_backend.h"
+#include "bm_model.h"
+#include "bm_playback.h"
+#include "bm_recorder.h"
+#include "bm_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct bm_app bm_app;
+
+typedef struct bm_app_config {
+    bm_audio_backend *audio;         /* required; not owned */
+    bm_midi_backend  *midi;          /* may be NULL; not owned */
+    const char       *sessions_root; /* where sessions live by default; */
+                                     /* NULL = "<home>/BreadMix" */
+} bm_app_config;
+
+/* Creates the controller with an empty default model (bm_model_init) and
+ * the engine stopped.  NULL when out of memory or `audio` is NULL. */
+bm_app *bm_app_create(const bm_app_config *cfg);
+
+/* Stops the engine (finishing a take in progress) and frees everything.
+ * NULL is allowed. */
+void bm_app_destroy(bm_app *app);
+
+/* ---- devices and the engine -------------------------------------------- */
+
+/* Like the backends' enumerate: fills up to max, returns the count. */
+int bm_app_list_audio_devices(bm_app *app, bm_audio_device_info *out, int max);
+int bm_app_list_midi_ports(bm_app *app, bm_midi_port_info *out, int max);
+
+/*
+ * Opens the devices named in the model's settings, creates the mixer,
+ * recorder, playback and automation modules for the stream that was
+ * opened, sends the whole model to the realtime side and starts the
+ * stream.  Errors are the backend's (BM_ERR_BUSY, BM_ERR_NOT_FOUND,
+ * BM_ERR_UNSUPPORTED); BM_ERR_STATE if it is running.
+ */
+int bm_app_engine_start(bm_app *app);
+
+/* Stops the stream and releases the devices.  A take being recorded is
+ * finished first.  OK if it was not running. */
+int bm_app_engine_stop(bm_app *app);
+
+bool bm_app_engine_running(bm_app *app);
+
+/* What the backend opened (valid while the engine runs; else zeroed). */
+void bm_app_get_stream_info(bm_app *app, bm_audio_stream_info *out);
+
+/*
+ * Replaces the audio settings.  Transport must be stopped (BM_ERR_STATE).
+ * If the engine runs it is restarted with the new settings; if that fails
+ * the old settings are restored and restarted, and the error returned.
+ */
+int bm_app_set_settings(bm_app *app, const bm_settings *settings);
+
+/* ---- the model ---------------------------------------------------------- */
+
+/* A copy of the whole model, consistent at one moment. */
+void bm_app_get_model(bm_app *app, bm_model *out);
+
+/* ---- strips ---------------------------------------------------------------
+ * Not while recording (BM_ERR_STATE).  Each success raises the model's
+ * revision and queues a BM_APP_EVT_STATE.
+ */
+
+/* name NULL = "Track <n>"; input NULL = not connected. */
+int bm_app_track_add(bm_app *app, const char *name, uint8_t channels,
+                     const bm_input_ref *input, uint32_t *id_out);
+int bm_app_track_remove(bm_app *app, uint32_t id);
+/* Changes any of name (NULL = keep), channels (0 = keep), input (NULL =
+ * keep). */
+int bm_app_track_configure(bm_app *app, uint32_t id, const char *name,
+                           uint8_t channels, const bm_input_ref *input);
+/* Moves a track to position new_index in the display order. */
+int bm_app_track_move(bm_app *app, uint32_t id, uint32_t new_index);
+
+int bm_app_bus_add(bm_app *app, const char *name, uint32_t *id_out);
+int bm_app_bus_remove(bm_app *app, uint32_t id);
+int bm_app_bus_rename(bm_app *app, uint32_t id, const char *name);
+
+/* ---- parameters ----------------------------------------------------------- */
+
+/*
+ * Sets one parameter of a strip.
+ *   kind, strip_id   which strip (strip_id is ignored for the master)
+ *   bus_id           for BM_PARAM_SEND / BM_PARAM_SEND_PRE: the bus the
+ *                    send feeds; otherwise ignored
+ *   value            clamped to the parameter's range
+ *   origin           who is asking (BM_ORIGIN_UI, BM_ORIGIN_MIDI)
+ *   client           any number; it comes back in the event, so the server
+ *                    can skip the connection that made the change
+ * Updates the model, sends the change to the realtime thread and queues a
+ * BM_APP_EVT_PARAM.  A value equal to the current one does nothing.
+ * BM_ERR_NOT_FOUND for an unknown strip or bus, BM_ERR_INVALID when the
+ * strip has no such parameter.
+ */
+int bm_app_set_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
+                     bm_param param, uint32_t bus_id, float value,
+                     bm_origin origin, uint32_t client);
+
+/* ---- transport ------------------------------------------------------------ */
+
+typedef struct bm_transport_info {
+    bm_transport_state state;
+    bm_frames_t frame;          /* take frame: position while playing or    */
+                                /* recording; where play would start when   */
+                                /* stopped                                  */
+    uint32_t    take;           /* selected take number; 0 = none */
+    bm_frames_t take_length;    /* frames of the selected take */
+    uint32_t    recording_take; /* number of the take being recorded, or 0 */
+    uint32_t    sample_rate;
+    bool        automation_replay;
+} bm_transport_info;
+
+void bm_app_get_transport(bm_app *app, bm_transport_info *out);
+
+/*
+ * Starts a new take with every armed track.  Needs a running engine, a
+ * stopped transport, an open session and at least one armed track
+ * (BM_ERR_STATE / BM_ERR_INVALID); passes on the recorder's errors
+ * (BM_ERR_NO_SPACE ...).
+ */
+int bm_app_record(bm_app *app);
+
+/* Plays the selected take from `from` (BM_FRAME_NOW = from where it last
+ * stopped).  BM_ERR_NOT_FOUND when no take is selected. */
+int bm_app_play(bm_app *app, bm_frames_t from);
+
+/* Stops recording or playing.  OK if already stopped.  The stop is
+ * confirmed by a BM_APP_EVT_TRANSPORT. */
+int bm_app_stop(bm_app *app);
+
+/* Moves the play position; while playing, playback continues from there.
+ * Not while recording. */
+int bm_app_seek(bm_app *app, bm_frames_t frame);
+
+/* Chooses the take to play (transport stopped). */
+int bm_app_take_select(bm_app *app, uint32_t take_number);
+
+/* Whether a take's automation moves the faders during playback
+ * (default on). */
+int bm_app_set_automation_replay(bm_app *app, bool on);
+
+/* ---- sessions -------------------------------------------------------------
+ * Transport must be stopped.  Each success queues a BM_APP_EVT_STATE.
+ */
+
+/* The default directory for sessions (config or "<home>/BreadMix"). */
+const char *bm_app_sessions_root(bm_app *app);
+
+/* Creates a session directory from the current model with the given format
+ * and makes it the open session.  `dir` absolute, or a bare name that is
+ * placed under the sessions root.  sample_rate / bit_depth 0 = keep. */
+int bm_app_session_new(bm_app *app, const char *dir, uint32_t sample_rate,
+                       uint8_t bit_depth);
+
+/* Runs the recovery pass on the session, loads its model and restarts the
+ * engine with it (if the engine was running). */
+int bm_app_session_open(bm_app *app, const char *dir);
+
+/* Writes the model to the open session's session.json. */
+int bm_app_session_save(bm_app *app);
+
+/* Forgets the open session (the model stays as it is). */
+int bm_app_session_close(bm_app *app);
+
+/* ---- MIDI mappings -------------------------------------------------------- */
+
+/* Arms "learn" for a parameter: the next controller that moves is bound to
+ * it.  Queues BM_APP_EVT_MIDI now and again when the controller arrived. */
+int bm_app_midi_learn(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
+                      bm_param param, uint32_t bus_id);
+int bm_app_midi_learn_cancel(bm_app *app);
+/* Whether learn is armed, and for which target. */
+bool bm_app_midi_learning(bm_app *app, bm_midi_mapping *target);
+/* Removes the mapping of a parameter.  BM_ERR_NOT_FOUND if it has none. */
+int bm_app_midi_unmap(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
+                      bm_param param, uint32_t bus_id);
+
+/* ---- events, meters, status (for the server) --------------------------- */
+
+typedef enum bm_app_event_type {
+    /* Structure or many values changed (strip added / removed / renamed,
+     * session opened, engine restarted): read the model again. */
+    BM_APP_EVT_STATE = 1,
+    /* One parameter changed: strip_kind, strip_id, param, bus_id, value,
+     * origin, client. */
+    BM_APP_EVT_PARAM = 2,
+    /* The transport changed: call bm_app_get_transport. */
+    BM_APP_EVT_TRANSPORT = 3,
+    /* MIDI mappings or the learn state changed: read the model's mappings
+     * and bm_app_midi_learning. */
+    BM_APP_EVT_MIDI = 4,
+    /* Something the user should read: `level` (bm_log_level), `text`. */
+    BM_APP_EVT_NOTICE = 5
+} bm_app_event_type;
+
+typedef struct bm_app_event {
+    bm_app_event_type type;
+    uint8_t  strip_kind;
+    uint8_t  param;
+    uint8_t  origin;
+    uint8_t  level;
+    uint32_t strip_id;
+    uint32_t bus_id;
+    float    value;
+    uint32_t client;
+    char     text[120];
+} bm_app_event;
+
+/*
+ * Collects up to `max` events, oldest first; returns how many.  Also
+ * processes what the realtime thread reported (replayed automation,
+ * transport changes), so call it regularly, about 30 times a second.  ONE
+ * consumer.  If the consumer falls so far behind that events were lost, it
+ * gets a single BM_APP_EVT_STATE instead, which covers everything.
+ */
+int bm_app_poll(bm_app *app, bm_app_event *out, int max);
+
+/* The next meter snapshot, if any (see bm_engine_read_meters).  ONE
+ * consumer. */
+bool bm_app_read_meters(bm_app *app, bm_meter_snapshot *out);
+
+typedef struct bm_status {
+    bool     engine_running;
+    char     backend[16];
+    uint32_t sample_rate;
+    uint32_t block_frames;
+    bool     realtime;               /* the audio thread has RT priority */
+    bm_engine_stats   engine;
+    bm_audio_stats    audio;         /* xruns, per-device drift */
+    bm_recorder_stats rec;
+    bm_playback_stats play;
+    uint64_t automation_dropped;
+    uint32_t armed_channels;         /* channels the next take would have */
+    bool     disk_known;             /* a session is open and its disk answers */
+    uint64_t disk_free_bytes;
+    double   disk_seconds_left;      /* at armed_channels and the session's */
+                                     /* format; -1 = unknown or nothing armed */
+} bm_status;
+
+void bm_app_get_status(bm_app *app, bm_status *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BREADMIX_BM_APP_H */
