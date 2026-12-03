@@ -11,7 +11,7 @@ import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, levelFor, sampleLine, tak
 import { Raster, mix, pixel } from "./raster.js";
 import { $, btn, el, menu, setText, setTitle, toast } from "./ui.js";
 
-const LANE = { def: 66, min: 28, max: 260 };        // height of a strip's own lane
+const LANE = { def: 66, min: 28, max: 260, plain: 32 };   // height of a strip's own lane
 const AUTO_H = 42;                                   // of an automation lane
 const TITLE_H = 13;                                  // of a clip's title
 const LOW = 50;                                      // below this a header has one row
@@ -312,7 +312,8 @@ export class Arrange {
     this.app.controls.tagAll();
   }
 
-  laneHeight(key) { return clamp(this.saved.heights[key] ?? this.saved.lane, LANE.min, LANE.max); }
+  // buses and the master have no clips: a low lane is enough until somebody wants more
+  laneHeight(key) { return clamp(this.saved.heights[key] ?? (key.startsWith("track") ? this.saved.lane : Math.min(this.saved.lane, LANE.plain)), LANE.min, LANE.max); }
   setHeight(key, h) {
     if (h === null) delete this.saved.heights[key]; else this.saved.heights[key] = clamp(Math.round(h), LANE.min, LANE.max);
     this.#rows();

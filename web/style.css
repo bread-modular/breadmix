@@ -396,8 +396,9 @@ dialog::backdrop { background: #0009; }
 /* ---- less room: the bar sheds words before numbers */
 @media (max-width: 1500px) { #take { flex-basis: 150px; width: 150px; } }
 @media (max-width: 1240px) { #sEngine { display: none; } }
+@media (max-width: 1080px) { #viewSeg button { font-size: 0; padding: 0 6px; } #viewSeg button::after { font-size: 11px; } #viewMixer::after { content: "MIX"; } #viewArrange::after { content: "ARR"; } #auto { font-size: 0; } #auto::after { content: "AUTO"; font-size: 11px; } }
 @media (max-width: 1000px) { #take { flex-basis: 120px; width: 120px; } .tg { padding: 0 7px; } .stat { padding: 2px 3px; } }
-@media (max-width: 860px) { #auto { font-size: 0; } #auto::after { content: "AUTO"; font-size: 11px; } #toStart { display: none; } #recTag { font-size: 0; padding: 0; } #take { flex-basis: 96px; width: 96px; } }
+@media (max-width: 860px) { #sCpu, #sXrun { display: none; } #auto { font-size: 0; } #auto::after { content: "AUTO"; font-size: 11px; } #toStart { display: none; } #recTag { font-size: 0; padding: 0; } #take { flex-basis: 96px; width: 96px; } }
 @media (max-width: 700px) { #sXrun, #sDrop, #sCpu { display: none; } }
 @media (max-width: 560px) { #sDisk, #take, #mockTag { display: none; } }
 @media (max-height: 640px) { .strip { min-height: 300px; } #mixer { overflow-y: auto; } }

@@ -114,7 +114,7 @@ try {
       await f.eval("breadmix.arrange.fit()");
       await settled(60000);
       const c = await measure("zoom in and out", ZOOM);
-      await f.eval("breadmix.arrange.win.zoom(500, 1e-6, breadmix.arrange.total()); breadmix.arrange.moved()");
+      await f.eval("(breadmix.arrange.win.zoom(500, 1e-6, breadmix.arrange.total()), breadmix.arrange.moved(), 1)");
       await settled(60000);
       await shot("long-deep");
       const d = await measure("scroll, milliseconds in sight", SCROLL);
@@ -232,8 +232,8 @@ try {
       return `${(span * 1000).toFixed(2)} ms across the screen`;
     });
     await step("scrolling, lane height, dragging, the map", async () => {
-      const [x, y, w] = await view();
-      await f.eval("breadmix.arrange.win.zoom(0, 0.2, breadmix.arrange.total()); breadmix.arrange.moved()");
+      const [x, y] = await view();
+      await f.eval("(breadmix.arrange.win.zoom(0, 0.2, breadmix.arrange.total()), breadmix.arrange.moved(), 1)");
       await wheel([x + 300, y + 100], 0, 300, "shift");
       const t1 = await arr("w.t0");
       ok(t1 > 0, "Shift + wheel goes along the timeline");
@@ -253,7 +253,6 @@ try {
       const r = await f.eval(`(() => { const b = document.getElementById("arrOver").getBoundingClientRect(); return [b.x, b.y + b.height / 2, b.width]; })()`);
       await f.click([Math.round(r[0] + r[2] * 0.1), Math.round(r[1])]);
       ok(await arr("w.t0") < t1, "the map at the bottom");
-      void w;
     });
     await step("the ruler moves the transport; playing moves the playhead", async () => {
       await f.eval("breadmix.arrange.fit()");
@@ -263,10 +262,11 @@ try {
       const ry = await f.eval(`document.getElementById("arrRuler").getBoundingClientRect().y`);
       await f.click([Math.round(x + rx), Math.round(ry + 12)]);
       await f.until(`Math.abs(breadmix.store.transport.frame - ${want}) < ${await arr("w.fpp * 1.5")}`, "the seek");
+      await sleep(100);
       const at = await f.eval(`document.getElementById("arrLine").getBoundingClientRect().x`);
       near(at, x + rx, 1.6, "the playhead");
       // zoomed in, the picture follows
-      await f.eval("breadmix.arrange.win.zoom(breadmix.arrange.win.x(breadmix.arrange.playhead().frame), 0.1, breadmix.arrange.total()); breadmix.arrange.moved()");
+      await f.eval("(breadmix.arrange.win.zoom(breadmix.arrange.win.x(breadmix.arrange.playhead().frame), 0.1, breadmix.arrange.total()), breadmix.arrange.moved(), 1)");
       const t0 = await arr("w.t0");
       await f.click("#play");
       await sleep(1600);
@@ -300,7 +300,7 @@ try {
       is(await f.eval(`document.querySelector('#tracks [data-tag="track:${id}:gain"]').dataset.maps`), "CC21", "the mixer has the same");
     });
     await step("a reload brings back the view, the zoom and the place", async () => {
-      await f.eval("breadmix.arrange.win.zoom(400, 0.3, breadmix.arrange.total()); breadmix.arrange.scrollY(150); breadmix.arrange.moved()");
+      await f.eval("(breadmix.arrange.win.zoom(400, 0.3, breadmix.arrange.total()), breadmix.arrange.scrollY(150), breadmix.arrange.moved(), 1)");
       await settled();
       const before = await arr("[w.t0, w.fpp, a.y, a.saved.open.length]");
       await sleep(400);
