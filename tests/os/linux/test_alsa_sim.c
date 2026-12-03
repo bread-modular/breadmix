@@ -63,6 +63,8 @@ typedef struct sim_card {
     atomic_bool   busy;                /* another program has it */
     atomic_bool   unplugged;
     atomic_int    xrun_capture;        /* > 0: the next read finds an xrun */
+    atomic_int    late_us;             /* > 0: every late_every-th wait returns this late */
+    int           late_every;
     atomic_int    opens;               /* streams open now */
 
     /* what its playback side has seen (written by the audio thread) */
@@ -80,6 +82,7 @@ struct alsa_pcm {
     bool      configured, prepared, running, xrun;
     uint64_t  start_frame;             /* the card's frame counter at start */
     uint64_t  appl;                    /* frames read / written since start */
+    unsigned  waits;                   /* waits that found a block ready */
     alsa_pcm *partner;                 /* linked stream */
 };
 
@@ -296,6 +299,13 @@ static int sim_wait(alsa_pcm *p, int timeout_ms)
         bm_sleep_until_ns(limit);
         return 0;
     }
+    /* a thread that the scheduler lets wait: it wakes up after the card
+     * was ready */
+    const int late_us = atomic_load(&c->late_us);
+    if (late_us > 0 && c->late_every > 0 && ++p->waits % (unsigned)c->late_every == 0) {
+        bm_sleep_until_ns(ready + (uint64_t)late_us * 1000ull);
+        return 1;
+    }
     bm_sleep_until_ns(ready);
     return 1;
 }
@@ -428,6 +438,7 @@ static void card_init(sim_card *c, const char *id, const char *name, uint32_t in
     atomic_init(&c->busy, false);
     atomic_init(&c->unplugged, false);
     atomic_init(&c->xrun_capture, 0);
+    atomic_init(&c->late_us, 0);
     atomic_init(&c->opens, 0);
     atomic_init(&c->play_frames, 0);
     atomic_init(&c->play_breaks, 0);
@@ -582,6 +593,22 @@ static void add_extra(bm_audio_config *cfg, const char *id, uint16_t in_channels
     snprintf(cfg->extra[cfg->n_extra].id, BM_ID_LEN, "%s", id);
     cfg->extra[cfg->n_extra].in_channels = in_channels;
     cfg->n_extra++;
+}
+
+static void no_work(void *arg)
+{
+    (void)arg;
+}
+
+/* Whether a thread of this process gets realtime priority (the backend
+ * asks the same way). */
+static bool realtime_here(void)
+{
+    bm_thread *t = bm_thread_create("rt?", BM_PRIO_REALTIME, no_work, NULL);
+    if (!t) return false;
+    const bool rt = bm_thread_priority(t) == BM_PRIO_REALTIME;
+    bm_thread_join(t);
+    return rt;
 }
 
 static void run_ms(uint32_t ms)
@@ -746,9 +773,12 @@ BM_TEST(sim_open_errors)
     BM_CHECK_EQ_U(info.in_map[2].channel, 0);
     BM_CHECK_EQ_U(info.in_map[5].channel, 3);
     BM_CHECK_EQ_U(info.in_latency_frames[0], 256);
-    /* the other card: its buffer (256 + 256 + 128) and the filter (24) */
-    BM_CHECK_EQ_U(info.in_latency_frames[1], 664);
-    BM_CHECK_EQ_U(info.out_latency_frames, 512);
+    /* the other card: its buffer (256 + 256 + 128, or + 576 for the 12 ms
+     * without realtime priority) and the filter (24) */
+    BM_CHECK_EQ_U(info.in_latency_frames[1], realtime_here() ? 664 : 1112);
+    /* the prefill: a block and 4 ms, or 12 ms where this process gets no
+     * realtime priority, in whole blocks */
+    BM_CHECK_EQ_U(info.out_latency_frames, realtime_here() ? 512 : 1024);
 
     /* while we hold them they are listed as ours, not as busy */
     bm_audio_device_info dev[8];
@@ -928,6 +958,64 @@ BM_TEST(sim_master_xrun_recovers)
     BM_CHECK_EQ_U(atomic_load(&p.count_breaks), 0);           /* in order between xruns */
     BM_CHECK_EQ_U(st.frames, atomic_load(&p.blocks) * 256);
     BM_CHECK(st.dev[0].present);
+    b->vt->destroy(b);
+}
+
+/*
+ * Threads that come late.  Without realtime priority the audio thread and
+ * the capture thread of a further card wait their turn like any other
+ * thread; on the development machine, with a compiler running, that was
+ * 4 ms and more several times in half an hour for the one (and the
+ * loudspeakers' buffer ran empty each time) and every few seconds for the
+ * other (and its drift corrector started again each time).  So the backend
+ * keeps 12 ms in hand when it gets no realtime priority, and 4 ms when it
+ * does.  Here both threads come two thirds of that late, every 17th and
+ * every 23rd block: nothing may run empty.
+ */
+BM_TEST(sim_late_threads)
+{
+    sim_card cards[2];
+    card_init(&cards[0], "alsa:Main:0", "Main", 2, 2, BM_PCM_S32_LE, 0.0, SIG_COUNTER);
+    card_init(&cards[1], "alsa:Second:0", "Second", 2, 0, BM_PCM_S32_LE, 60.0, SIG_SINE);
+    cards[0].late_every = 17;
+    cards[1].late_every = 23;
+    sim_world w = { cards, 2 };
+    alsa_io io = sim_io(&w);
+    bm_audio_backend *b = bm_audio_alsa_create_io(&io);
+    BM_REQUIRE(b != NULL);
+    probe p;
+    probe_init(&p, 256, 2, false, 3);
+    bm_audio_config cfg = make_cfg(&p, 256, "alsa:Main:0");
+    add_extra(&cfg, "alsa:Second:0", 2);
+    BM_REQUIRE(b->vt->open(b, &cfg, NULL) == BM_OK);
+    BM_REQUIRE(b->vt->start(b) == BM_OK);
+    run_ms(1500);                                     /* the corrector has locked */
+    bm_audio_stats st;
+    b->vt->get_stats(b, &st);
+    const uint64_t xruns0 = st.xruns, resyncs0 = st.dev[1].resyncs;
+    const uint64_t breaks0 = atomic_load(&p.sine_breaks);
+    const uint64_t play_breaks0 = atomic_load(&cards[0].play_breaks);
+
+    const int late_us = realtime_here() ? 2700 : 8000;
+    atomic_store(&cards[0].late_us, late_us);
+    atomic_store(&cards[1].late_us, late_us);
+    run_ms(2500);
+    atomic_store(&cards[0].late_us, 0);
+    atomic_store(&cards[1].late_us, 0);
+    run_ms(200);
+    b->vt->stop(b);
+    b->vt->get_stats(b, &st);
+    printf("   both threads %.1f ms late every 17th and 23rd block for 2.5 s: xruns %llu, "
+           "resyncs %llu, breaks in the second card's tone %llu\n", late_us / 1000.0,
+           (unsigned long long)(st.xruns - xruns0),
+           (unsigned long long)(st.dev[1].resyncs - resyncs0),
+           (unsigned long long)(atomic_load(&p.sine_breaks) - breaks0));
+    BM_CHECK_EQ_U(st.xruns, xruns0);
+    BM_CHECK_EQ_U(st.dev[1].resyncs, resyncs0);
+    BM_CHECK_EQ_U(atomic_load(&p.sine_breaks), breaks0);
+    BM_CHECK_EQ_U(atomic_load(&cards[0].play_breaks), play_breaks0);
+    BM_CHECK_EQ_U(atomic_load(&p.count_breaks), 0);
+    BM_CHECK_EQ_U(atomic_load(&p.bad_frame), 0);
     b->vt->destroy(b);
 }
 
@@ -1149,6 +1237,7 @@ BM_TEST_MAIN("alsa-sim",
              BM_CASE(sim_duplex_s16),
              BM_CASE(sim_one_direction_masters),
              BM_CASE(sim_master_xrun_recovers),
+             BM_CASE(sim_late_threads),
              BM_CASE(sim_two_cards),
              BM_CASE(sim_master_unplug_replug),
              BM_CASE(sim_start_without_a_card))

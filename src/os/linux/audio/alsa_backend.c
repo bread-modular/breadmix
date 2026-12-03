@@ -64,7 +64,20 @@
  * development machine's HDA codec.
  */
 #define PREFILL_MIN_BLOCKS 2
+#ifndef PREFILL_SLACK_US
 #define PREFILL_SLACK_US   4000
+#endif
+/*
+ * Without realtime priority the audio thread waits its turn like any other:
+ * on the development machine, with a compiler running beside it, it came
+ * 4 ms and more late several times in half an hour, and each time the
+ * playback buffer ran empty (docs/notes/hardware.md).  So the slack is
+ * larger then; the price is output latency, and the status says that the
+ * thread is not realtime.
+ */
+#ifndef PREFILL_SLACK_NORT_US
+#define PREFILL_SLACK_NORT_US 12000
+#endif
 #define WAIT_MS         200    /* realtime threads look at `run` this often */
 #define STALL_WAITS     5      /* this many empty waits: restart the stream */
 #define STALL_RESTARTS  2      /* master: restarts without a block before it */
@@ -197,6 +210,7 @@ struct alsa_backend {
     alsa_dev             dev[BM_MAX_DEVICES];
 
     uint32_t           prefill_blocks;            /* see PREFILL_MIN_BLOCKS */
+    uint32_t           late_frames;               /* how late a thread may come: the slack */
     bm_sample_t       *in_buf, *out_buf;          /* planar, one block */
     bm_sample_t       *in_w[BM_MAX_INPUTS];
     const bm_sample_t *in_ptrs[BM_MAX_INPUTS];
@@ -955,6 +969,22 @@ static void free_stream(alsa_backend *b)
     memset(&b->info, 0, sizeof b->info);
 }
 
+/* Whether a thread of this process gets realtime priority when it asks:
+ * tried with a thread that does nothing. */
+static void no_work(void *arg)
+{
+    (void)arg;
+}
+
+static bool realtime_available(void)
+{
+    bm_thread *t = bm_thread_create("bm-rtprobe", BM_PRIO_REALTIME, no_work, NULL);
+    if (!t) return false;
+    const bool rt = bm_thread_priority(t) == BM_PRIO_REALTIME;
+    bm_thread_join(t);
+    return rt;
+}
+
 /* Writes to every page of a buffer the realtime threads will use, so that
  * none of them is first mapped while audio runs. */
 static void touch_pages(void *mem, size_t bytes)
@@ -975,6 +1005,13 @@ static bm_drift *make_drift(const alsa_backend *b, const alsa_dev *d)
      * card at a time when that is longer */
     dc.capture_period = b->info.block_frames;
     if (d->cap_hw.period > dc.capture_period) dc.capture_period = d->cap_hw.period;
+    /* The corrector keeps half a period (2 ms at least) for a capture
+     * thread that comes late.  Without realtime priority that is not
+     * enough: with a compiler running beside it the card's buffer ran dry
+     * every few seconds on the development machine.  The same slack as the
+     * playback prefill has then; it is latency of this card's inputs. */
+    if (b->late_frames > dc.capture_period / 2u)
+        dc.target_fill = b->info.block_frames + dc.capture_period + b->late_frames;
     return bm_drift_create(&dc);
 }
 
@@ -1069,7 +1106,10 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
     b->cfg = *cfg;
     b->info.sample_rate = rate;
     b->info.block_frames = block;
-    const uint32_t slack = (uint32_t)((uint64_t)rate * PREFILL_SLACK_US / 1000000u);
+    const bool rt = realtime_available();
+    const uint32_t slack =
+        (uint32_t)((uint64_t)rate * (rt ? PREFILL_SLACK_US : PREFILL_SLACK_NORT_US) / 1000000u);
+    b->late_frames = rt ? 0 : slack;
     b->prefill_blocks = (block + slack + block - 1) / block;
     if (b->prefill_blocks < PREFILL_MIN_BLOCKS) b->prefill_blocks = PREFILL_MIN_BLOCKS;
 
