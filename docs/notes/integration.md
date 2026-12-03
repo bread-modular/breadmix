@@ -195,20 +195,24 @@ faster than real time with the disk setting the pace):
   split (below).
 - **run 2**: without a browser.
 - **run 3**: `make test-long` in a clean clone of the branch, with the
-  browser.
+  browser, while `make san` ran on the same machine. Everything in the
+  tables below passed; its last step, the frame rate of the page on the
+  finished session, did not (37 to 57 frames a second with the CPUs busy,
+  against the 60 of run 1) and was repeated alone: section 5, last
+  paragraph.
 
 | | run 1 | run 2 | run 3 |
 |---|---|---|---|
 | Recorded in | 293.7 s (102 x) | 274.8 s (109 x) | 343.6 s (87 x) |
 | Blocks / controller moves dropped | 0 / 0 | 0 / 0 | 0 / 0 |
 | Recorder ring, log queue at most | 50 %, 50 % | 50 %, 50 % | 50 %, 50 % |
-| Files past 4 GiB and valid RF64 | 16 of 16 | 16 of 16 | RUN3_FILES |
-| Samples read back and compared | 25 920 000 000, all equal | the same | RUN3_SAMPLES |
-| Log records on their frame | 147 656 400 + 500 key frames, all | the same | RUN3_LOG |
-| `.mid` events on their tick | 147 656 526, all | the same | RUN3_MID |
-| Played back whole, blocks compared with the mix heard | 5 624 868, 0 differ (132 x) | 0 differ (271 x) | RUN3_PLAY |
-| Played from 6 other places (both 4 GiB borders, the very end, the start) | 3333 blocks, 0 differ; 0 underruns | the same | RUN3_PLACES |
-| A new daemon opens the session, plays its end and its start | 3741 blocks, 0 differ | the same | RUN3_AGAIN |
+| Files past 4 GiB and valid RF64 | 16 of 16 | 16 of 16 | 16 of 16 |
+| Samples read back and compared | 25 920 000 000, all equal | the same | the same |
+| Log records on their frame | 147 656 400 + 500 key frames, all | the same | the same |
+| `.mid` events on their tick | 147 656 526, all | the same | the same |
+| Played back whole, blocks compared with the mix heard | 5 624 868, 0 differ (132 x) | 0 differ (271 x) | 0 differ (174 x) |
+| Played from 6 other places (both 4 GiB borders, the very end, the start) | 3333 blocks, 0 differ; 0 underruns | the same | the same |
+| A new daemon opens the session, plays its end and its start | 3741 blocks, 0 differ | the same | the same |
 | Open files, at 5 % and at the end | 88, 88 | 87, 87 | 88, 88 |
 
 "Aligned at the end as at the start" is the same check as "every sample"
@@ -263,8 +267,9 @@ drawing, 20 strips, 68 lanes unfolded): 60.0 frames a second scrolling and
 zooming at every zoom, frame gap p95 17.2 ms, drawing median 3 ms (10 ms at
 2560 x 1440); first whole picture 105 ms after the page loads. While the
 take was recorded at 102 times real time the page drew 15.7 frames a
-second (it is sent the whole mixer state many times a second then, in
-place of single moves: not what a sound card's pace does to it).
+second in run 1 and 28.5 in run 3 (it is sent the whole mixer state many
+times a second then, in place of single moves: not what a sound card's
+pace does to it); the growing waveform was seen live up to 8.30 h.
 
 **`.mid` export**: ready 5.8 s (run 1) and 2.5 s (run 2) after the stop was
 answered, on its own thread.
@@ -294,6 +299,8 @@ full", 4 valid files of equal length, and Record refused afterwards
 1.5 s into a take: the same sentence, 1.50 s of audio in 4 valid, equal
 files; the session file could not be saved and the view had no waveform
 for it, both said in the log, nothing else failed.
+
+**Run 4, the repeat with nothing else running.** RUN4_PENDING
 
 ## 6. Not verified
 
