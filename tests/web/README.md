@@ -21,3 +21,9 @@ The arrangement view:
   server), recording a take and looking at the painted pixels. Screenshots
   `arrange-*.png`. With `ARR_SESSION=<session>` it measures frame times on
   that session instead; `make test-long` does so with an 8 h take.
+
+The transport:
+
+- `make && node tests/web/transport.mjs [directory]`: the top bar on a real
+  daemon (`BREADMIXD=...`, default `build/breadmixd`) with two takes the test
+  writes itself.

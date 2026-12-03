@@ -15,7 +15,7 @@ neighbours have to deliver.
 | `web/js/timeline.js` `tiles.js` `raster.js` `arrange.js` | arithmetic, tile cache, painting, the view |
 | `web/js/mock_arrange.js` | the routes for `?mock=1` |
 | `tests/test_arrange_peaks.c` `_auto.c` `_server.c`, `test_arrange.c` | unit tests |
-| `tests/test_arrange_rig.c` | the whole daemon with a stand-in for playback; `--serve` for the browser tests |
+| `tests/test_arrange_rig.c` | the whole daemon on the dummy backend; `--serve` for the browser tests |
 | `tests/test_arrange_long.c` | 8 h × 16 tracks (`make test-long`) |
 | `tests/web/arrange.mjs` `timeline.test.js` | browser and Node tests |
 
@@ -99,26 +99,27 @@ Delivered; listed so that it stays so.
 
 `test_arrange_rig` and `tests/web/arrange.mjs` run on the real capture.
 
-## What playback (phase g) has to deliver
+## What the view needs from playback (phase g, on `main`)
 
-1. `bm_playback_open` with the take's length, so that `take.select` works;
-   `transport.take`, `.frame` and `.length` as PROTOCOL.md 4.4 says.
+Delivered; listed so that it stays so.
+
+1. `take.select` works; `transport.take`, `.frame` and `.length` are as
+   PROTOCOL.md 4.4 says.
 2. `transport_frame` in the meter frames while playing: the playhead.
 3. `transport.seek` stopped and playing (5.4). The page sends
    `transport.stop` (if playing), `take.select`, `transport.seek` for a click
-   in another take; no new command.
-4. The view throttles its background work while `transport.state` is
+   in another take. Phase g's `transport.seek {"timeline": f}` would do the
+   three in one; the page does not use it yet.
+4. The timeline has one rule and two implementations: `answer_layout` here and
+   `bm_timeline_layout` (`bm_transport.h`). Same order, same rounding, a take
+   without a length takes no room in both. A take being recorded is the last
+   one, so its room matters to nobody. Sharing one function is for the
+   integration phase.
+5. The view throttles its background work while `transport.state` is
    `playing` (200 ms pause per 8 MB read).
-5. Then delete the playback stand-in in `test_arrange_rig.c`.
 
-## Tried with the branch of phase g
-
-On 2026-12-03, in a throw-away merge of this branch (before phase f was on
-`main`) with `phase3/playback` (990d8d5, work in progress): the stand-in yields
-to the real code (`nm` shows the strong symbols), `test_arrange*` pass, and so
-do all 17 steps of `tests/web/arrange.mjs`, with the playhead and the ruler on
-the real transport. Capture and playback together with the view were not
-tried. The only conflict was the list of long tests in the Makefile.
+`test_arrange_rig` and `tests/web/arrange.mjs` run on the real capture and the
+real playback, without stand-ins.
 
 ## Not done, not verified
 

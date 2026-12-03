@@ -6,11 +6,6 @@
  *                                bm_app and checks what /api/arrange says
  *   test_arrange_rig --serve ..  a daemon on the dummy backend for the
  *                                browser tests (tests/web/arrange.mjs)
- *
- * The automation capture is the real one.  On `main` the playback module is
- * still a stub, so no take could be selected: this file brings a STAND-IN for
- * it, as WEAK definitions.  When the real module is there and linked, its
- * functions are used, and the stand-in is to be deleted.
  */
 #include "bm_test.h"
 #include "bm_test_util.h"
@@ -25,83 +20,6 @@
 #include "breadmix/bm_server.h"
 
 #include <stdatomic.h>
-
-#define STAND_IN __attribute__((weak))
-
-/* ------------------------------------------------------------------------
- * Playback: a position and an end, no sound
- * --------------------------------------------------------------------- */
-
-struct bm_playback {
-    atomic_uint_fast64_t length;
-};
-
-STAND_IN bm_playback *bm_playback_create(const bm_playback_config *cfg)
-{
-    (void)cfg;
-    return calloc(1, sizeof(bm_playback));
-}
-
-STAND_IN void bm_playback_destroy(bm_playback *pb)
-{
-    free(pb);
-}
-
-static bool first_file(void *user, const char *name, bool is_dir)
-{
-    char *out = user;
-    if (!is_dir && strncmp(name, "track-", 6) == 0 && strstr(name, ".wav")) {
-        bm_strlcpy(out, name, 64);
-        return false;
-    }
-    return true;
-}
-
-STAND_IN int bm_playback_open(bm_playback *pb, const char *take_dir, const bm_model *model, bm_take_info *info)
-{
-    char name[64] = "", path[BM_PATH_LEN];
-    uint64_t frames = 0;
-    bm_wav_format fmt = { 48000, 1, 24 };
-    bm_rf64_reader *r = NULL;
-    (void)model;
-    memset(info, 0, sizeof *info);
-    bm_fs_list(take_dir, first_file, name);
-    if (!name[0] || !bm_path_join(path, sizeof path, take_dir, name)) return BM_ERR_NOT_FOUND;
-    int rc = bm_rf64_open(&r, path, &fmt, NULL, &frames);
-    if (rc != BM_OK) return rc;
-    bm_rf64_reader_close(r);
-    info->sample_rate = fmt.sample_rate;
-    info->bit_depth = (uint8_t)fmt.bit_depth;
-    info->length = frames;
-    atomic_store(&pb->length, frames);
-    return BM_OK;
-}
-
-STAND_IN void bm_playback_close(bm_playback *pb)
-{
-    atomic_store(&pb->length, 0);
-}
-
-STAND_IN int bm_playback_locate(bm_playback *pb, bm_frames_t take_frame, uint32_t epoch, bool replay)
-{
-    (void)pb;
-    (void)take_frame;
-    (void)epoch;
-    (void)replay;
-    return BM_OK;
-}
-
-STAND_IN void bm_playback_rt_read(bm_playback *pb, bm_playback_block *blk)
-{
-    blk->filled = 0;
-    blk->end = blk->take_frame + blk->nframes >= atomic_load(&pb->length);
-}
-
-STAND_IN void bm_playback_get_stats(bm_playback *pb, bm_playback_stats *out)
-{
-    (void)pb;
-    memset(out, 0, sizeof *out);
-}
 
 /* ------------------------------------------------------------------------
  * The daemon
