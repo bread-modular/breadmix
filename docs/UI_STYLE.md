@@ -423,3 +423,29 @@ numbers that should be 0 turn `--warning` when they are not); *MIDI*
 colours and scale, the button states, amber for "set / acts", grey meters,
 red for off / record / clip, dimming instead of hiding, and the gestures of
 4.1.
+
+### 7.1 As built (phase e)
+
+Where the page in `web/` departs from or adds to the text above:
+
+- **Buses and master are 100 px wide** (narrow metrics, stereo meters) below
+  a window width of 2300 px; with 206 px each they would leave room for four
+  tracks on a laptop. If they would take more than 48 % of the mixer, only
+  the master stays pinned and the buses scroll with the tracks.
+- **Faders of all strips line up**: buses and master take the height of the
+  tracks' fader section and leave the space above it empty.
+- **Touch**: faders and knobs use `touch-action: pan-x`, so a sideways swipe
+  that starts on one scrolls the mixer.
+- **Wheel** on a fader or knob: 2 % of the travel per notch, Shift = fine.
+- **Sends** always show their value box, with a POST / PRE button under it;
+  "+ send" adds a bus. **MST** beside PAN is `to_master` (outlined in amber
+  when on, because it is on for almost every track).
+- **MIDI learn** also has a mode (LEARN in the bar): a click on a control
+  arms it. Pan, mute and solo can be learned too.
+- **Recording** tints the whole bar, frames the mixer in `--critical`, shows
+  "RECORDING TAKE n" and changes the window title and icon.
+- **Side panel** has four tabs (Session, Audio, MIDI, Status) and can be
+  closed; below 1101 px it is the drawer of section 2. The numbers that
+  matter during a take are also at the right end of the bar.
+- **Meters** are elements moved by transforms, not canvases: cheaper in a
+  browser without a GPU.
