@@ -46,9 +46,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PREFILL_BLOCKS  2      /* silence in the playback buffer at start: */
-                               /* the output latency, and how late the     */
-                               /* audio thread may be before an underrun   */
+/*
+ * Silence in the playback buffer at start.  It is the output latency, and
+ * it is what the card plays while a block is on its way: the block itself
+ * (the card plays one while we work on the next), plus the card's own lead
+ * (its FIFO, and the delay between a period boundary and its interrupt:
+ * about 1 ms on an HDA codec), plus how late the audio thread may wake.
+ * Two blocks, and at least one block + PREFILL_SLACK_US.  With blocks of 64
+ * frames two blocks alone (2.7 ms) underran on every period on the
+ * development machine's HDA codec.
+ */
+#define PREFILL_MIN_BLOCKS 2
+#define PREFILL_SLACK_US   4000
 #define WAIT_MS         200    /* realtime threads look at `run` this often */
 #define STALL_WAITS     5      /* this many empty waits: restart the stream */
 #define SUPERVISE_MS    250
@@ -102,6 +111,7 @@ struct alsa_backend {
     uint32_t             n_dev;
     alsa_dev             dev[BM_MAX_DEVICES];
 
+    uint32_t           prefill_blocks;            /* see PREFILL_MIN_BLOCKS */
     bm_sample_t       *in_buf, *out_buf;          /* planar, one block */
     bm_sample_t       *in_w[BM_MAX_INPUTS];
     const bm_sample_t *in_ptrs[BM_MAX_INPUTS];
@@ -218,8 +228,8 @@ static int dev_open_streams(alsa_dev *d, uint32_t want_in, uint32_t want_out)
             }
         }
         if (rc == BM_OK)
-            rc = stream_open(d, ALSA_PLAYBACK, &ch, fallback, PREFILL_BLOCKS + 1, &d->play,
-                             &d->play_hw);
+            rc = stream_open(d, ALSA_PLAYBACK, &ch, fallback, d->owner->prefill_blocks + 1,
+                             &d->play, &d->play_hw);
         if (rc == BM_OK) {
             if (d->play_ch == 0) d->play_ch = ch;
             else if (ch != d->play_ch) rc = BM_ERR_UNSUPPORTED;
@@ -242,7 +252,7 @@ static uint64_t frames_ns(uint64_t frames, uint32_t rate)
     return frames * 1000000000ull / rate;
 }
 
-/* Drop, prepare, fill the playback buffer with PREFILL_BLOCKS of silence,
+/* Drop, prepare, fill the playback buffer with prefill_blocks of silence,
  * start.  For the first start, after an xrun and for a re-opened card. */
 static int master_restart(alsa_backend *b)
 {
@@ -258,7 +268,7 @@ static int master_restart(alsa_backend *b)
 
     if (m->play) {
         memset(m->play_buf, 0, (size_t)n * m->play_ch * MAX_SAMPLE_BYTES);
-        for (int i = 0; i < PREFILL_BLOCKS; i++) {
+        for (uint32_t i = 0; i < b->prefill_blocks; i++) {
             long w = io->write(m->play, m->play_buf, n);
             if (w < 0) return (int)w;
             if (w != (long)n) return ALSA_XRUN;
@@ -734,6 +744,9 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
     b->cfg = *cfg;
     b->info.sample_rate = rate;
     b->info.block_frames = block;
+    const uint32_t slack = (uint32_t)((uint64_t)rate * PREFILL_SLACK_US / 1000000u);
+    b->prefill_blocks = (block + slack + block - 1) / block;
+    if (b->prefill_blocks < PREFILL_MIN_BLOCKS) b->prefill_blocks = PREFILL_MIN_BLOCKS;
 
     int rc = BM_OK;
     uint32_t n_in = 0;
@@ -767,6 +780,19 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
 
         rc = dev_open_streams(d, sel->in_channels, k == 0 ? cfg->out_channels : 0);
         if (rc != BM_OK) break;
+        if (k == 0) {
+            /* A card whose period is longer than the block hands over
+             * several blocks at once: the prefill has to last that long. */
+            uint32_t longest = block;
+            if (d->cap && d->cap_hw.period > longest) longest = d->cap_hw.period;
+            if (d->play && d->play_hw.period > longest) longest = d->play_hw.period;
+            const uint32_t need = (longest + slack + block - 1) / block;
+            if (need > b->prefill_blocks) b->prefill_blocks = need;
+            if (d->play && d->play_hw.buffer < (b->prefill_blocks + 1) * block) {
+                rc = BM_ERR_UNSUPPORTED;
+                break;
+            }
+        }
 
         d->in_ch = d->cap ? (sel->in_channels ? sel->in_channels : d->cap_ch) : 0;
         if (d->in_ch > d->cap_ch) d->in_ch = d->cap_ch;
@@ -834,7 +860,7 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
                (unsigned)(d->cap ? d->cap_hw.buffer : d->play_hw.buffer),
                d->cap && d->play ? (d->linked ? ", linked" : ", not linked") : "");
     }
-    si->out_latency_frames = b->dev[0].play ? PREFILL_BLOCKS * block : 0;
+    si->out_latency_frames = b->dev[0].play ? b->prefill_blocks * block : 0;
 
     b->in_buf = calloc((size_t)(n_in ? n_in : 1) * block, sizeof(bm_sample_t));
     b->out_buf = calloc((size_t)(si->n_out ? si->n_out : 1) * block, sizeof(bm_sample_t));
