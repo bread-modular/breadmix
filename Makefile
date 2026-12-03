@@ -2,7 +2,15 @@
 # C11, libc, libm, pthreads and OS headers only.
 #
 #   make            build build/libbreadmix.a, build/breadmixd and the tests
+#   make check      after a fix: lint, the smoke suite (seconds) and the tests
+#                   of what changed in the working tree (docs/TESTING.md).
+#                   BASE=main: everything since main, commits too.
+#                   FILES="src/mixer/mixer.c ...": these paths.  UI=0: no browser.
+#   make smoke      only the smoke suite (tools/test/smoke.list)
+#   make check-plan what `make check` would build and run, nothing run
 #   make test       build, lint, run every unit test and a daemon smoke run
+#   make test-ui    the page's tests: Node unit tests, then headless Firefox
+#   make test-full  make test and make test-ui
 #   make san        the same under AddressSanitizer + UBSan   (build-san/)
 #   make tsan       the same under ThreadSanitizer            (build-tsan/)
 #   make soak       8 h x 16 tracks through the dummy backend, fast mode
@@ -73,7 +81,7 @@ TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%)
 LIB         := $(BUILD)/libbreadmix.a
 DAEMON      := $(BUILD)/breadmixd
 
-.PHONY: all test tests lint san tsan soak test-long run clean
+.PHONY: all test tests lint san tsan soak test-long run clean check smoke check-plan test-ui test-full
 .DEFAULT_GOAL := all
 
 all: $(LIB) $(DAEMON) tests
@@ -137,6 +145,39 @@ test: all lint
 	fi; \
 	if [ $$fail -ne 0 ]; then echo "TESTS FAILED"; exit 1; fi; \
 	echo "ALL TESTS PASSED"
+
+# The everyday run (docs/TESTING.md).  The script builds what it runs.  Its
+# settings reach it through the environment, never spliced into the command:
+# FILES, BASE, UI, JOBS, CHECK_DIR, CHECK_KEEP and SMOKE_LIST given to make
+# are exported as they are; BUILD and MAKE are exported here.
+check smoke check-plan: export BUILD := $(BUILD)
+check smoke check-plan: export MAKE := $(MAKE)
+check:
+	@tools/test/check.sh check
+smoke:
+	@tools/test/check.sh smoke
+check-plan:
+	@tools/test/check.sh plan
+
+# The page: its unit tests under Node, then headless Firefox: the page in mock
+# mode, the transport bar, the arrangement view and the acceptance walk on a
+# real daemon (tests/web/README.md).  Needs Node 22 and Firefox.
+UI_TESTS := browser transport arrange acceptance
+UI_SHOTS ?= $(abspath $(BUILD))/ui-shots
+test-ui: $(DAEMON) $(BUILD)/tests/test_arrange_rig
+	@command -v node >/dev/null && command -v $${FIREFOX:-firefox} >/dev/null || \
+	  { echo "test-ui: needs node and firefox"; exit 1; }
+	@fail=0; \
+	node --test tests/web/*.test.js || { echo "FAILED: node unit tests"; fail=1; }; \
+	for t in $(UI_TESTS); do \
+	  echo "== tests/web/$$t.mjs"; \
+	  if ! BREADMIXD=$(abspath $(DAEMON)) ARR_RIG=$(abspath $(BUILD))/tests/test_arrange_rig \
+	       node tests/web/$$t.mjs $(UI_SHOTS); then echo "FAILED: tests/web/$$t.mjs"; fail=1; fi; \
+	done; \
+	if [ $$fail -ne 0 ]; then echo "UI TESTS FAILED"; exit 1; fi; \
+	echo "ALL UI TESTS PASSED (screenshots in $(UI_SHOTS))"
+
+test-full: test test-ui
 
 san:
 	$(MAKE) BUILD=build-san OPT="-O1 -fno-omit-frame-pointer" \

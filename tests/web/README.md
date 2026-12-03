@@ -1,7 +1,11 @@
 # Web UI tests
 
 Node and Firefox only; no packages. Neither is needed to build BreadMix, and
-`make test` does not run them.
+`make test` does not run them. `make test-ui` runs the `*.test.js` files and
+`browser.mjs`, `transport.mjs`, `arrange.mjs`, `acceptance.mjs`; `make check`
+runs `logic`, `timeline` and `drag.test.js` in its smoke suite, every
+`*.test.js` with every change to the page, and the browser tests that load
+the changed file (docs/TESTING.md has the table).
 
 - `node --test tests/web/logic.test.js`: levels and the fader taper, the
   binary meter frame (with the example of PROTOCOL.md), messages, revisions,

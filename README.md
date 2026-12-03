@@ -172,6 +172,8 @@ For developers:
   daemon.
 - [docs/SESSION_FORMAT.md](docs/SESSION_FORMAT.md): files on disk.
 - [docs/UI_STYLE.md](docs/UI_STYLE.md): how the page looks.
+- [docs/TESTING.md](docs/TESTING.md): which tests to run when, what they
+  cover.
 - [docs/HOST.md](docs/HOST.md): the development machine.
 - [docs/notes/](docs/notes/): measurements and decisions of each phase. Real
   sound cards: [hardware.md](docs/notes/hardware.md). The whole program:
@@ -179,11 +181,30 @@ For developers:
 
 ## Tests
 
+After a fix, run:
+
+```sh
+make check      # lint, a smoke suite of common workflows, and the tests of what you changed
+```
+
+It looks at what `git` shows as changed in your working tree (staged,
+unstaged and untracked files), builds only what it runs, and takes a few
+seconds when the change is in one module; changes to shared code or to files
+it does not know run every test (about 40 s). For committed work, name the
+change: `make check BASE=main` or `make check FILES="src/mixer/mixer.c"`.
+`make smoke` runs only the smoke suite (about 3 s), `make check-plan` shows
+what would run. Which workflows the smoke suite covers, and what it leaves
+out: [docs/TESTING.md](docs/TESTING.md).
+
+Before merging, and for everything else:
+
 ```sh
 make test       # every unit test and a short run of the daemon
 make san        # the same with AddressSanitizer and UBSan
 make tsan       # the same with ThreadSanitizer
 make soak       # 8 hours x 16 tracks of test signals, faster than real time
+make test-ui    # the page: Node unit tests and headless Firefox (Node 22, Firefox)
+make test-full  # make test and make test-ui
 make test-long  # very long takes, kill -9, a full disk; see below
 make clean      # removes build/, build-san/ and build-tsan/
 ```
@@ -204,7 +225,8 @@ make clean      # removes build/, build-san/ and build-tsan/
   without the page. `--mode fast` needs `--duration`. With `--duration` the exit
   status is 0 only if every frame was processed and nothing was dropped.
 - The tests of the page need Node 22 and Firefox and are not part of
-  `make test`: [tests/web/README.md](tests/web/README.md).
+  `make test`; `make test-ui` runs them, and `make check` runs those of the
+  part of the page you changed: [tests/web/README.md](tests/web/README.md).
 
 ## Source layout
 
@@ -222,4 +244,5 @@ src/arrange/        what the arrangement view is fed from
 web/                the page
 tests/              the test harness and the tests
 tools/hw/           scripts for runs on real sound cards
+tools/test/         make check and make smoke (docs/TESTING.md)
 ```
