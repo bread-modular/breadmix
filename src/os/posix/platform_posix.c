@@ -131,8 +131,20 @@ int bm_mem_lock_all(void)
     struct rlimit rl;
     if (getrlimit(RLIMIT_MEMLOCK, &rl) != 0) return BM_ERR_UNSUPPORTED;
     /* With a finite limit MCL_FUTURE turns every later allocation beyond it
-     * into a failure.  Not locking is the safer of the two. */
-    if (rl.rlim_cur != RLIM_INFINITY && geteuid() != 0) return BM_ERR_UNSUPPORTED;
+     * into a failure.  Not locking is the safer of the two.  Whether the
+     * limit holds for this process is asked of the kernel and not guessed
+     * from the user id: "root" in a user namespace or in a container has
+     * the id and not the privilege. */
+    if (rl.rlim_cur != RLIM_INFINITY) {
+        const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+        if (rl.rlim_cur > ((rlim_t)1 << 30)) return BM_ERR_UNSUPPORTED;
+        const size_t n = (size_t)rl.rlim_cur + page;
+        void *probe = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (probe == MAP_FAILED) return BM_ERR_UNSUPPORTED;
+        const bool over_the_limit = mlock(probe, n) == 0;
+        munmap(probe, n);
+        if (!over_the_limit) return BM_ERR_UNSUPPORTED;
+    }
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) return map_errno(errno);
     return BM_OK;
 }
