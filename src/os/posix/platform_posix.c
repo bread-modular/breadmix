@@ -768,6 +768,18 @@ int64_t bm_socket_send(bm_socket *s, const void *buf, size_t n)
     }
 }
 
+int bm_socket_shutdown_write(bm_socket *s)
+{
+    return shutdown(s->fd, SHUT_WR) == 0 ? BM_OK : map_errno(errno);
+}
+
+int bm_socket_set_send_buffer(bm_socket *s, uint32_t bytes)
+{
+    int n = bytes > 0x3FFFFFFFu ? 0x3FFFFFFF : (int)bytes;
+    return setsockopt(s->fd, SOL_SOCKET, SO_SNDBUF, &n, sizeof n) == 0 ? BM_OK
+                                                                       : map_errno(errno);
+}
+
 void bm_socket_close(bm_socket *s)
 {
     if (!s) return;

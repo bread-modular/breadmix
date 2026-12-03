@@ -253,6 +253,39 @@ static bool wait_for(bm_socket *s, uint8_t want)
     return bm_socket_poll(&it, 1, 1000) == 1 && (it.got & want);
 }
 
+/* One side ends its sending direction; the other way stays open.  And a
+ * small send buffer fills up soon when nobody reads. */
+BM_TEST(socket_shutdown_and_send_buffer)
+{
+    bm_socket *listener = NULL, *client = NULL, *server = NULL;
+    BM_REQUIRE(bm_tcp_listen(&listener, "127.0.0.1", 0) == BM_OK);
+    BM_REQUIRE(bm_tcp_connect(&client, "127.0.0.1", bm_tcp_port(listener), 1000) == BM_OK);
+    BM_REQUIRE(wait_for(listener, BM_POLL_READ));
+    BM_REQUIRE(bm_tcp_accept(listener, &server) == BM_OK);
+
+    char buf[32];
+    BM_CHECK_EQ_I(bm_socket_send(server, "bye", 3), 3);
+    BM_CHECK_EQ_I(bm_socket_shutdown_write(server), BM_OK);
+    BM_REQUIRE(wait_for(client, BM_POLL_READ));
+    BM_CHECK_EQ_I(bm_socket_recv(client, buf, sizeof buf), 3);
+    BM_REQUIRE(wait_for(client, BM_POLL_READ));
+    BM_CHECK_EQ_I(bm_socket_recv(client, buf, sizeof buf), BM_ERR_CLOSED);
+    BM_CHECK_EQ_I(bm_socket_send(client, "still here", 10), 10);
+    BM_REQUIRE(wait_for(server, BM_POLL_READ));
+    BM_CHECK_EQ_I(bm_socket_recv(server, buf, sizeof buf), 10);
+
+    BM_CHECK_EQ_I(bm_socket_set_send_buffer(client, 32 * 1024), BM_OK);
+    static char block[4096];
+    int64_t sent = 0, rc = 0;
+    while (sent < 64 * 1024 * 1024 && (rc = bm_socket_send(client, block, sizeof block)) > 0)
+        sent += rc;
+    BM_CHECK_EQ_I(rc, BM_ERR_WOULD_BLOCK);
+
+    bm_socket_close(client);
+    bm_socket_close(server);
+    bm_socket_close(listener);
+}
+
 BM_TEST(sockets_loopback)
 {
     bm_socket *listener = NULL, *client = NULL, *server = NULL;
@@ -328,5 +361,5 @@ BM_TEST_MAIN("platform",
              BM_CASE(thread_priority_request),
              BM_CASE(files),
              BM_CASE(util_strings_and_atomic_files),
-             BM_CASE(sockets_loopback),
+             BM_CASE(sockets_loopback), BM_CASE(socket_shutdown_and_send_buffer),
              BM_CASE(stop_flag))

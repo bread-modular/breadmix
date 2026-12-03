@@ -217,6 +217,21 @@ int bm_tcp_connect(bm_socket **out, const char *ip, uint16_t port,
 int64_t bm_socket_recv(bm_socket *s, void *buf, size_t n);
 int64_t bm_socket_send(bm_socket *s, const void *buf, size_t n);
 
+/*
+ * Ends the sending direction: the peer reads what was sent, then the end.
+ * Receiving goes on.  A server that closes right after an answer while
+ * input is still unread would make the OS reset the connection, and the
+ * peer may never see the answer; so: shut down, read to the end, close.
+ */
+int bm_socket_shutdown_write(bm_socket *s);
+
+/*
+ * Limits how much the OS queues for sending on this connection (roughly;
+ * the OS may round).  With a small queue "no room to send" comes soon after
+ * the peer stops reading, instead of after megabytes of old data.
+ */
+int bm_socket_set_send_buffer(bm_socket *s, uint32_t bytes);
+
 void bm_socket_close(bm_socket *s);   /* NULL is allowed */
 
 enum {
