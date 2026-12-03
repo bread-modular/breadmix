@@ -456,6 +456,19 @@ static int cmd_take_select(cmd *k)
     return explain_state(k, rc, true, false);
 }
 
+static int cmd_take_export_midi(cmd *k)
+{
+    uint32_t take;
+    int rc = get_id(k, "take", &take);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_take_export_mid(k->s->app, take);
+    if (rc == BM_ERR_NOT_FOUND)
+        return explain(k, rc, "take %u does not exist or has no automation", (unsigned)take);
+    if (rc == BM_ERR_STATE)
+        return explain(k, rc, "take %u is not finished, or no session is open", (unsigned)take);
+    return rc;
+}
+
 static int cmd_takes_get(cmd *k)
 {
     k->then = THEN_TAKES;
@@ -606,6 +619,7 @@ static const struct {
     { "transport.seek", cmd_transport_seek },
     { "transport.set", cmd_transport_set },
     { "take.select", cmd_take_select },
+    { "take.export_midi", cmd_take_export_midi },
     { "takes.get", cmd_takes_get },
     { "midi.learn", cmd_midi_learn },
     { "midi.learn.cancel", cmd_midi_learn_cancel },
