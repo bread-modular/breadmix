@@ -565,11 +565,20 @@ BM_TEST(automation_moves_the_faders)
     pbt_log_event(&w, 300000, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, 0, -30.0f, false);
     BM_REQUIRE(pbt_log_close(&w));
 
+    /* Choosing the take is a seek to its start: the mixer stands as the
+     * take begins.  Only what differs from the mixer as it stood is
+     * reported: four gains and the master; mutes and sends were where the
+     * take has them. */
+    f.n_auto = 0;
     BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
     advance(&f, 10);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), 0.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -6.0, 0);
+    BM_CHECK_EQ_I(f.n_auto, 5);
 
-    /* Play from the start: the take's values at frame 0 come first. */
+    /* A fader moved before Play is the take's again when it plays: the
+     * take's values at frame 0 come first. */
+    BM_REQUIRE(bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, 0, 3.0f,
+                                BM_ORIGIN_UI, 1) == BM_OK);
     f.n_auto = 0;
     BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
     int64_t off = 0;
@@ -579,9 +588,7 @@ BM_TEST(automation_moves_the_faders)
     BM_CHECK_NEAR(model_param(&f, f.id[3], BM_PARAM_GAIN, 0), -9.0, 0);
     bm_app_get_model(f.app, f.model);
     BM_CHECK_NEAR(f.model->master.gain_db, -1.0, 0);
-    /* Only what differs from the mixer as it stood is reported: four gains
-     * and the master; mutes and sends were where the take has them. */
-    BM_CHECK_EQ_I(f.n_auto, 5);
+    BM_CHECK_EQ_I(f.n_auto, 1);
 
     /* The fader of track 1 moves at 20000 ... */
     while (engine_stats(&f).transport_frame <= 20000) advance(&f, 1);
@@ -623,6 +630,31 @@ BM_TEST(automation_moves_the_faders)
     advance(&f, 5);
     BM_CHECK_EQ_I(f.n_auto, 0);
     BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -30.0, 0);
+
+    /* A seek with the transport stopped shows the values of that place at
+     * once: no play is needed to see where the faders stand. */
+    BM_CHECK_EQ_I(bm_app_set_automation_replay(f.app, true), BM_OK);
+    BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
+    for (int i = 0; i < 200; i++) {
+        bm_transport_info ti;
+        bm_app_get_transport(f.app, &ti);
+        if (ti.state == BM_TRANSPORT_STOPPED) break;
+        advance(&f, 1);
+    }
+    f.n_auto = 0;
+    BM_REQUIRE(bm_app_seek(f.app, 30000) == BM_OK);
+    for (int i = 0; i < 400 && f.n_auto < 3; i++) {
+        advance(&f, 1);
+        bm_sleep_ns(1000 * 1000);
+    }
+    bm_transport_info ti;
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_I(ti.state, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ti.frame, 30000);
+    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -12.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[1], BM_PARAM_MUTE, 0), 0.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[2], BM_PARAM_SEND, bslot), -60.0, 0);
+    BM_CHECK_EQ_I(f.n_auto, 3);
 
     bm_status st;
     bm_app_get_status(f.app, &st);
