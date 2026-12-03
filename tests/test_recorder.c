@@ -18,6 +18,7 @@
 #include "test_recorder_engine.h"
 
 #include "breadmix/bm_rf64.h"
+#include "breadmix/bm_session.h"
 
 #include <stdatomic.h>
 
@@ -403,6 +404,26 @@ BM_TEST(take_layout_and_content)
                  memcmp(c.uuid, f.spec.take_uuid, 16) == 0);
         wavchk_close(&c);
         ch += f.spec.tracks[t].channels;
+    }
+
+    /* What the session module (phase d) makes of the take: its JSON parser
+     * reads take.json, escapes and all, and it takes the length from the
+     * first track file through bm_rf64_open. */
+    {
+        static bm_take_entry takes[64];
+        const int n = bm_session_list_takes(g_root, takes, 64);
+        BM_CHECK(n >= 1 && n <= 64);
+        bool found = false;
+        for (int i = 0; i < n && i < 64; i++) {
+            if (takes[i].number != g_take_no) continue;
+            found = true;
+            BM_CHECK_EQ_U(takes[i].length, frames);
+            BM_CHECK_EQ_U(takes[i].sample_rate, RATE);
+            BM_CHECK_EQ_U(takes[i].n_tracks, 5);
+            BM_CHECK_EQ_I(takes[i].start_unix_ms, f.spec.start_unix_ms);
+            BM_CHECK(!takes[i].recording && !takes[i].recovered);
+        }
+        BM_CHECK(found);
     }
 
     /* The verification itself: one flipped bit in 2.3 million samples, and
