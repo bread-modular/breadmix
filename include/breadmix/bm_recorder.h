@@ -141,8 +141,9 @@ void bm_recorder_get_stats(bm_recorder *r, bm_recorder_stats *out);
  * A take is never allowed to fill the disk.  At every flush the disk thread
  * looks at the free space of the take's volume; when less than the RESERVE
  * is left it stops the take while there is still room to do it properly:
- * everything received is written, the files are closed complete and equal
- * in length, and bm_recorder_stats.error becomes BM_ERR_NO_SPACE.
+ * everything it has taken from the ring is written, the files are closed
+ * complete and equal in length, and bm_recorder_stats.error becomes
+ * BM_ERR_NO_SPACE.
  * bm_recorder_start refuses (BM_ERR_NO_SPACE) when the reserve is not free
  * to begin with.
  *

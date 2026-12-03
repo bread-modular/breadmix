@@ -312,7 +312,13 @@ static void check_space(bm_recorder *r)
     if (bm_fs_free_bytes(r->dir, &free_bytes) != BM_OK) return;   /* no answer: go on */
     atomic_store_explicit(&r->st_free, free_bytes, memory_order_relaxed);
     atomic_store_explicit(&r->st_free_known, true, memory_order_relaxed);
-    if (free_bytes < r->reserve) {
+
+    /* What the writers still hold in memory needs room too. */
+    uint64_t pending = 0;
+    for (uint32_t t = 0; t < r->n_tracks; t++)
+        pending += (bm_rf64_frames(r->w[t]) - bm_rf64_frames_on_disk(r->w[t])) *
+                   (r->track_ch[t] * (r->bytes_per_frame / r->n_chans));
+    if (free_bytes < r->reserve + pending) {
         bm_log(BM_LOG_WARN, "recorder: %llu MB left on the disk, stopping the take",
                (unsigned long long)(free_bytes >> 20));
         take_abort(r, BM_ERR_NO_SPACE, true);

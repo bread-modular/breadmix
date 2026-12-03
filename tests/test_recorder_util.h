@@ -14,6 +14,7 @@
 
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_types.h"
+#include "breadmix/bm_util.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -292,7 +293,17 @@ static inline uint64_t verify_counter_track(const char *path, const track_expect
 /* "<dir>/track-<id, at least 4 digits>.wav" */
 static inline void track_path(char *out, size_t outlen, const char *dir, uint32_t track_id)
 {
-    snprintf(out, outlen, "%s/track-%04u.wav", dir, (unsigned)track_id);
+    char name[40];
+    snprintf(name, sizeof name, "track-%04u.wav", (unsigned)track_id);
+    if (!bm_path_join(out, outlen, dir, name)) out[0] = '\0';
+}
+
+/* "<root>/takes/<number, at least 4 digits>" */
+static inline void take_path(char *out, size_t outlen, const char *root, unsigned number)
+{
+    char name[40];
+    snprintf(name, sizeof name, "takes/%04u", number);
+    if (!bm_path_join(out, outlen, root, name)) out[0] = '\0';
 }
 
 /* Reads a whole small file; the caller frees.  NULL when it is not there. */
