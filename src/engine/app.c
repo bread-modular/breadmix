@@ -36,6 +36,10 @@
 #include <string.h>
 
 #define APP_EVENT_QUEUE 512
+/* Places that moves of a fader may not take.  While an operation holds up the
+ * server the controllers go on moving; what else happened must not be lost
+ * over it (a take that is finished, an error). */
+#define APP_EVENT_RESERVE 64
 
 struct bm_app {
     bm_app_config cfg;
@@ -55,6 +59,12 @@ struct bm_app {
     bm_audio_stream_info info;
 
     bm_midi_control *midi;
+    /* Learn, under evlock.  The MIDI thread only leaves the controller it
+     * caught here; the mapping is made by the next caller that holds `lock`
+     * (bm_app_poll, at the latest).  `learn_armed` says whether the catch is
+     * still wanted: not after a cancel or in another session. */
+    bool             learn_armed, learn_caught;
+    bm_midi_mapping  learn_target, learn_found;
 
     /* transport, as the control side knows it */
     bm_transport_state tstate;
@@ -83,7 +93,9 @@ struct bm_app {
 static void emit_locked(bm_app *a, const bm_app_event *ev)
 {
     bm_mutex_lock(a->evlock);
-    if (a->ev_count == APP_EVENT_QUEUE) {
+    const uint32_t room = ev->type == BM_APP_EVT_PARAM ? APP_EVENT_QUEUE - APP_EVENT_RESERVE
+                                                       : APP_EVENT_QUEUE;
+    if (a->ev_count >= room) {
         a->ev_overflow = true;
     } else {
         a->evq[(a->ev_head + a->ev_count) % APP_EVENT_QUEUE] = *ev;
@@ -361,6 +373,10 @@ static int start_take_locked(bm_app *a)
      * the log gets for frame 0 and the order to record. */
     a->auto_dropped = bm_automation_dropped(a->automation);
     bm_mutex_lock(a->vlock);
+    /* A replayed move that was reported late can have put an older value into
+     * the model than the mixer has: make the mixer agree with what the log
+     * says.  What is the same already stays untouched by it. */
+    sync_all_v(a);
     bm_automation_update_start(a->automation, &a->model);
     const bool pushed = push_v(a, &m);
     bm_mutex_unlock(a->vlock);
@@ -442,8 +458,11 @@ static int play_locked(bm_app *a, bm_frames_t from)
  * What the realtime thread reported
  * --------------------------------------------------------------------- */
 
+static void take_learned_locked(bm_app *a);
+
 static void drain_engine_events_locked(bm_app *a)
 {
+    take_learned_locked(a);
     if (!a->engine) return;
     bm_ctlq *q = bm_engine_event_queue(a->engine);
     bm_ctl_msg ev;
@@ -719,42 +738,64 @@ static bool target_exists(const bm_app *a, const bm_midi_mapping *mp)
     return strip && (!send || bm_model_find_bus_slot(&a->model, mp->index) >= 0);
 }
 
+static void arm_learn_locked(bm_app *a, const bm_midi_mapping *target)
+{
+    bm_mutex_lock(a->evlock);
+    a->learn_armed = target != NULL;
+    a->learn_caught = false;
+    if (target) a->learn_target = *target;
+    bm_mutex_unlock(a->evlock);
+}
+
 /* Learn does not outlive what it was armed for. */
 static void check_learn_locked(bm_app *a)
 {
     bm_midi_mapping target;
     if (!a->midi || !bm_midi_control_learning(a->midi, &target) || target_exists(a, &target)) return;
+    arm_learn_locked(a, NULL);
     bm_midi_control_learn(a->midi, NULL);
     emit_type_locked(a, BM_APP_EVT_MIDI);
 }
 
+/* MIDI thread: must not wait for `lock`. */
 static void midi_learned(void *user, const bm_midi_mapping *mp)
 {
     bm_app *a = user;
-    bm_mutex_lock(a->lock);
-    if (!target_exists(a, mp)) {
-        /* Removed in the moment between the controller's move and here. */
-        emit_type_locked(a, BM_APP_EVT_MIDI);
-        bm_mutex_unlock(a->lock);
-        return;
+    bm_mutex_lock(a->evlock);
+    if (a->learn_armed && same_target(&a->learn_target, mp)) {
+        a->learn_armed = false;
+        a->learn_caught = true;
+        a->learn_found = *mp;
     }
+    bm_mutex_unlock(a->evlock);
+}
 
-    /* One controller per parameter and one parameter per controller. */
-    uint32_t w = 0;
-    for (uint32_t r = 0; r < a->model.n_mappings; r++) {
-        const bm_midi_mapping *old = &a->model.mappings[r];
-        if (!same_target(old, mp) && !same_controller(old, mp)) a->model.mappings[w++] = *old;
+/* Makes the mapping of a controller that was caught since the last call. */
+static void take_learned_locked(bm_app *a)
+{
+    bm_midi_mapping mp;
+    bm_mutex_lock(a->evlock);
+    const bool caught = a->learn_caught;
+    mp = a->learn_found;
+    a->learn_caught = false;
+    bm_mutex_unlock(a->evlock);
+    if (!caught) return;
+
+    if (target_exists(a, &mp)) {
+        /* One controller per parameter and one parameter per controller. */
+        uint32_t w = 0;
+        for (uint32_t r = 0; r < a->model.n_mappings; r++) {
+            const bm_midi_mapping *old = &a->model.mappings[r];
+            if (!same_target(old, &mp) && !same_controller(old, &mp)) a->model.mappings[w++] = *old;
+        }
+        a->model.n_mappings = w;
+        if (a->model.n_mappings < BM_MAX_MIDI_MAPPINGS)
+            a->model.mappings[a->model.n_mappings++] = mp;
+        else
+            notice_locked(a, BM_LOG_WARN, "MIDI mapping table is full (%d)", BM_MAX_MIDI_MAPPINGS);
+        bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
     }
-    a->model.n_mappings = w;
-    if (a->model.n_mappings < BM_MAX_MIDI_MAPPINGS) {
-        a->model.mappings[a->model.n_mappings++] = *mp;
-    } else {
-        notice_locked(a, BM_LOG_WARN, "MIDI mapping table is full (%d)", BM_MAX_MIDI_MAPPINGS);
-    }
-    if (a->midi) bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
     emit_type_locked(a, BM_APP_EVT_MIDI);
-
-    bm_mutex_unlock(a->lock);
 }
 
 /* bm_midi_sink.ports_changed: MIDI thread. */
@@ -921,6 +962,7 @@ int bm_app_set_settings(bm_app *a, const bm_settings *settings)
 void bm_app_get_model(bm_app *a, bm_model *out)
 {
     bm_mutex_lock(a->lock);
+    take_learned_locked(a);
     copy_model_locked(a, out);
     bm_mutex_unlock(a->lock);
 }
@@ -1454,7 +1496,8 @@ int bm_app_session_open(bm_app *a, const char *dir)
             a->tframe = 0;
             if (a->midi) {
                 bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
-                bm_midi_control_learn(a->midi, NULL);   /* it was for the other session */
+                arm_learn_locked(a, NULL);              /* it was for the other session */
+                bm_midi_control_learn(a->midi, NULL);
             }
             if (was_running) {
                 int started = engine_start_locked(a);
@@ -1475,6 +1518,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
 int bm_app_session_save(bm_app *a)
 {
     bm_mutex_lock(a->lock);
+    take_learned_locked(a);
     bm_model m;
     copy_model_locked(a, &m);
     int rc = m.session_dir[0] ? bm_session_save(m.session_dir, &m) : BM_ERR_STATE;
@@ -1533,7 +1577,12 @@ int bm_app_midi_learn(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
     bm_midi_mapping target;
     int rc = make_target_locked(a, kind, strip_id, param, bus_id, &target);
     if (rc == BM_OK && !midi_may_set(param)) rc = BM_ERR_INVALID;
-    if (rc == BM_OK) rc = a->midi ? bm_midi_control_learn(a->midi, &target) : BM_ERR_UNSUPPORTED;
+    if (rc == BM_OK && !a->midi) rc = BM_ERR_UNSUPPORTED;
+    if (rc == BM_OK) {
+        arm_learn_locked(a, &target);
+        rc = bm_midi_control_learn(a->midi, &target);
+        if (rc != BM_OK) arm_learn_locked(a, NULL);
+    }
     if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_MIDI);
     bm_mutex_unlock(a->lock);
     return rc;
@@ -1542,6 +1591,7 @@ int bm_app_midi_learn(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
 int bm_app_midi_learn_cancel(bm_app *a)
 {
     bm_mutex_lock(a->lock);
+    arm_learn_locked(a, NULL);
     int rc = a->midi ? bm_midi_control_learn(a->midi, NULL) : BM_ERR_UNSUPPORTED;
     if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_MIDI);
     bm_mutex_unlock(a->lock);
@@ -1551,6 +1601,7 @@ int bm_app_midi_learn_cancel(bm_app *a)
 bool bm_app_midi_learning(bm_app *a, bm_midi_mapping *target)
 {
     bm_mutex_lock(a->lock);
+    take_learned_locked(a);
     bool on = a->midi && bm_midi_control_learning(a->midi, target);
     bm_mutex_unlock(a->lock);
     return on;
@@ -1560,6 +1611,7 @@ int bm_app_midi_unmap(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
                       bm_param param, uint32_t bus_id)
 {
     bm_mutex_lock(a->lock);
+    take_learned_locked(a);
     bm_midi_mapping target;
     int rc = make_target_locked(a, kind, strip_id, param, bus_id, &target);
     if (rc == BM_OK) {
@@ -1587,9 +1639,16 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
     int n = 0;
     bm_mutex_lock(a->evlock);
     if (a->ev_overflow && max > 0) {
-        /* Events were lost: one "read everything again" replaces them. */
+        /* Events were lost: one "read everything again" replaces them and
+         * every move that is still waiting; the others stay. */
         a->ev_overflow = false;
-        a->ev_count = 0;
+        uint32_t keep = 0;
+        for (uint32_t i = 0; i < a->ev_count; i++) {
+            const bm_app_event ev = a->evq[(a->ev_head + i) % APP_EVENT_QUEUE];
+            if (ev.type != BM_APP_EVT_PARAM)
+                a->evq[(a->ev_head + keep++) % APP_EVENT_QUEUE] = ev;
+        }
+        a->ev_count = keep;
         memset(&out[n], 0, sizeof out[n]);
         out[n++].type = BM_APP_EVT_STATE;
     }

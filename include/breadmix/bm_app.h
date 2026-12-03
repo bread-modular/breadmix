@@ -223,7 +223,7 @@ int bm_app_session_close(bm_app *app);
 /* ---- MIDI mappings -------------------------------------------------------- */
 
 /* Arms "learn" for a parameter: the next controller that moves is bound to
- * it.  Queues BM_APP_EVT_MIDI now and again when the controller arrived.
+ * it, within the next bm_app_poll at the latest.  Queues BM_APP_EVT_MIDI now and again when the controller arrived.
  * It stays armed until then, until it is cancelled or armed for something
  * else, the strip or bus is removed, or another session is opened.
  * BM_ERR_INVALID for arm and source, which no controller may change. */
@@ -279,7 +279,8 @@ typedef struct bm_app_event {
  * processes what the realtime thread reported (replayed automation,
  * transport changes), so call it regularly, about 30 times a second.  ONE
  * consumer.  If the consumer falls so far behind that events were lost, it
- * gets a single BM_APP_EVT_STATE instead, which covers everything.
+ * gets a single BM_APP_EVT_STATE in place of the BM_APP_EVT_PARAM events;
+ * the others have room of their own and are still delivered.
  */
 int bm_app_poll(bm_app *app, bm_app_event *out, int max);
 
