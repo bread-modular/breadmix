@@ -78,13 +78,38 @@ static inline uint8_t ir_cc_value(uint64_t move, uint32_t n_cc)
 
 #define IR_HIST 4000u             /* 250 ns a bucket: up to 1 ms, the rest in the last */
 
+/*
+ * The test's thread plays the audio thread at normal priority and as fast
+ * as it can, next to whatever else the machine does: the scheduler takes
+ * the CPU from it now and then, for milliseconds.  That is not the code's
+ * time.  Where the OS counts per thread (bm_thread_self_usage), a block
+ * during which the thread was preempted is counted apart with its time
+ * (pre_*), and the histogram and the worst are those of the blocks that
+ * ran undisturbed.  The two things the code must never do in a block are
+ * counted over all of them: wait (a lock, a sleep, a read) and take a page
+ * fault.
+ */
 typedef struct ir_times {
     uint32_t hist[IR_HIST];
     uint64_t n, worst_ns, sum_ns, worst_block;
+    uint64_t pre_n, pre_worst_ns;         /* blocks with the CPU taken away */
+    uint64_t waits, faults;               /* inside blocks, all of them */
+    bool     usage;                       /* the OS counts per thread */
 } ir_times;
 
-static inline void ir_times_add(ir_times *t, uint64_t ns, uint64_t block)
+static inline void ir_times_add(ir_times *t, uint64_t ns, uint64_t block, const bm_thread_usage *u0,
+                                const bm_thread_usage *u1)
 {
+    if (u0 && u1) {
+        t->usage = true;
+        t->waits += u1->waits - u0->waits;
+        t->faults += u1->page_faults - u0->page_faults;
+        if (u1->preempted != u0->preempted) {
+            t->pre_n++;
+            if (ns > t->pre_worst_ns) t->pre_worst_ns = ns;
+            return;
+        }
+    }
     const uint64_t b = ns / 250u;
     t->hist[b < IR_HIST ? b : IR_HIST - 1]++;
     t->n++;
@@ -168,9 +193,13 @@ static inline uint64_t ir_hash_block(const bm_audio_block *blk)
 static inline void ir_process(void *user, const bm_audio_block *blk)
 {
     irig *r = user;
+    bm_thread_usage u0, u1;
+    const bool usage = bm_thread_self_usage(&u0) == BM_OK;
     const uint64_t t0 = bm_time_ns();
     r->inner(r->inner_user, blk);
-    ir_times_add(&r->times, bm_time_ns() - t0, r->blocks);
+    const uint64_t ns = bm_time_ns() - t0;
+    if (usage && bm_thread_self_usage(&u1) == BM_OK) ir_times_add(&r->times, ns, r->blocks, &u0, &u1);
+    else ir_times_add(&r->times, ns, r->blocks, NULL, NULL);
     r->blocks++;
 
     if (r->tap_mode == IR_TAP_RECORD) {

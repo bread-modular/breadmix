@@ -262,9 +262,17 @@ BM_TEST(hours_through_the_whole_daemon)
            "the log's queue %.0f %%); 0 blocks dropped, 0 moves dropped; the stop took %.2f s\n",
            rec_s, (double)seconds / rec_s, 100.0 * (double)waited / 1e9 / rec_s, 100.0 * (double)worst_ring,
            100.0 * (double)worst_queue, stop_s);
-    printf("   audio thread, %llu blocks of the take: mean %.1f us, 99.99 %% under %.2f us, worst %.1f us (block %llu); "
-           "a block lasts 5333 us\n", (unsigned long long)rec_times.n, (double)rec_times.sum_ns / (double)rec_times.n / 1000.0,
-           ir_times_quantile(&rec_times, 0.9999), (double)rec_times.worst_ns / 1000.0, (unsigned long long)rec_times.worst_block);
+    printf("   audio thread, %llu blocks of the take that ran undisturbed: mean %.1f us, 99.99 %% under %.2f us, worst %.1f us "
+           "(block %llu); a block lasts 5333 us\n", (unsigned long long)rec_times.n,
+           (double)rec_times.sum_ns / (double)(rec_times.n ? rec_times.n : 1) / 1000.0, ir_times_quantile(&rec_times, 0.9999),
+           (double)rec_times.worst_ns / 1000.0, (unsigned long long)rec_times.worst_block);
+    if (rec_times.usage)
+        printf("   and %llu blocks in which the scheduler took the CPU from the test's thread (normal priority, %.0f x real "
+               "time): worst %.1f us; in all blocks together the thread waited %llu times and took %llu page faults\n",
+               (unsigned long long)rec_times.pre_n, (double)seconds / rec_s, (double)rec_times.pre_worst_ns / 1000.0,
+               (unsigned long long)rec_times.waits, (unsigned long long)rec_times.faults);
+    else
+        printf("   (this OS does not count a thread's waits and preemptions: the times are those of all blocks)\n");
     printf("   memory %.0f MB after 5 %% of the take, %.0f MB at its end; open files %u and %u; %u looks of a page at the "
            "growing take, slowest %.1f ms\n", rss_early, rss_end, (unsigned)fds_early, (unsigned)fds_end, (unsigned)looks, look_worst);
     fflush(stdout);
@@ -273,9 +281,15 @@ BM_TEST(hours_through_the_whole_daemon)
      * layout: with a browser watching, that is in the second number.) */
     BM_CHECK_EQ_U(fds_end, fds_early);
     if (!watch_out[0]) BM_CHECK(rss_end - rss_early < 16.0);
-    /* No block took as long as a block lasts; all but one in ten thousand a tenth of it. */
+    /* No block took as long as a block lasts; all but one in ten thousand a
+     * tenth of it.  The audio thread never waited for anything, and its
+     * memory was there (a fault or two in hours is the kernel moving a
+     * page, not a page that was never touched). */
     BM_CHECK(rec_times.worst_ns < 5333000u);
     BM_CHECK(ir_times_quantile(&rec_times, 0.9999) < 533.0);
+    BM_CHECK(rec_times.pre_n * 100u < rec_times.n);
+    BM_CHECK_EQ_U(rec_times.waits, 0);
+    BM_CHECK(rec_times.faults <= 8);
 
     /* ---- the files ---- */
     t0 = bm_time_ns();
@@ -459,6 +473,7 @@ BM_TEST(hours_through_the_whole_daemon)
     const uint64_t rec_i = r.rec_i;
     r.hash = NULL;
     ir_close_rig(&r);
+    const double rss_closed = ir_rss_mb();
     t0 = bm_time_ns();
     BM_REQUIRE(ir_open_rig(&r, root, "web", TRACKS, STEREO, 0, false));
     free(r.hash);
@@ -484,6 +499,7 @@ BM_TEST(hours_through_the_whole_daemon)
     }
     BM_CHECK(ready);
     const double again_s = secs_since(t0);
+    const double rss_again = ir_rss_mb();
     r.tap_mode = IR_TAP_COMPARE;
     const uint64_t before = r.checked;
     BM_CHECK_EQ_I(bm_app_seek(r.app, frames - 2000 * IR_BLOCK), BM_OK);
@@ -502,6 +518,8 @@ BM_TEST(hours_through_the_whole_daemon)
     printf("   a new daemon: session open after %.2f s, the arrangement's waveforms and automation after %.2f s more; the "
            "last and the first 10 s of the take played: %llu blocks, %llu differ\n", open_s, again_s,
            (unsigned long long)(r.checked - before), (unsigned long long)r.differ);
+    printf("   its memory: %.0f MB of this test's process with no daemon, %.0f MB with the new one and the session's "
+           "arrangement in it (the index of the automation log is the part that grows with a take)\n", rss_closed, rss_again);
     fflush(stdout);
     ir_close_rig(&r);
 
