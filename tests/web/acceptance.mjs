@@ -1,0 +1,598 @@
+// The acceptance list, point by point, as a user goes through it: the real daemon (dummy sound
+// cards and a dummy MIDI controller, the real server, the real disk) and the real page in
+// headless Firefox, driven with mouse and keys.  What the page shows is checked against what
+// the daemon does, seen from outside it: a second connection that reads the meter frames, and
+// the files in the session directory, read here with nothing but docs/SESSION_FORMAT.md.
+//
+//   1  tracks, sends (two, and a third added), buses, a master; mute and solo; inputs heard live
+//   2  faders and sends bound to MIDI controllers by learn
+//   3  a take: audio pre-fader, the armed tracks only, no master file, 48 kHz / 24 bit, and the
+//      automation with it
+//   4  a second sound card as input
+//   5  playback with the automation moving the controls; no overdubbing
+//   6  the mixer view and the arrangement view
+//   then: save, quit, start again, open, play again; a second client that pulls at the transport.
+//
+//   make && node tests/web/acceptance.mjs [directory for the screenshots]
+//
+// BREADMIXD=... picks the daemon (default build/breadmixd), FIREFOX=... the browser.
+// Exit status 0 only if every step passed and the console stayed free of errors and warnings.
+import { spawn } from "node:child_process";
+import { appendFile, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Firefox } from "./bidi.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url)), top = resolve(here, "../..");
+const shots = resolve(process.argv[2] || "/tmp/breadmix-shots");
+const RATE = 48000;
+await mkdir(shots, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- the daemon: two dummy cards of four inputs each (a sine of 110 + 55 c Hz on input c,
+// counted through both cards), no tracks, and a file that is its MIDI cable
+
+const root = await mkdtemp(join(tmpdir(), "breadmix-acceptance-"));
+const cable = join(root, "midi-cable");
+await writeFile(cable, "");
+const freePort = () => new Promise((r) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => r(p)); }); });
+let daemon = null, daemonExit = null, port = 0, url = "";
+async function startDaemon() {
+  port = await freePort();
+  url = `http://127.0.0.1:${port}`;
+  daemonExit = null;
+  daemon = spawn(process.env.BREADMIXD || join(top, "build/breadmixd"),
+    ["--backend", "dummy", "--mode", "realtime", "--tracks", "0", "--inputs", "4", "--cards", "2", "--signal", "sine", "--port", String(port),
+      "--web", join(top, "web"), "--sessions", join(root, "sessions"), "--midi-file", cable, "--quiet"], { stdio: ["ignore", "inherit", "inherit"] });
+  daemon.on("exit", (code, sig) => { daemonExit = sig || code; });
+  for (let i = 0; ; i++) {
+    if (daemonExit !== null) throw new Error(`the daemon exited (${daemonExit})`);
+    try { if ((await fetch(url)).ok) break; } catch { /* not yet */ }
+    if (i > 100) throw new Error("the daemon does not answer");
+    await sleep(50);
+  }
+}
+async function stopDaemon() {
+  if (!daemon || daemonExit !== null) return daemonExit;
+  daemon.kill("SIGTERM");
+  for (let i = 0; i < 200 && daemonExit === null; i++) await sleep(50);
+  if (daemonExit === null) { daemon.kill("SIGKILL"); await sleep(200); return "did not exit"; }
+  return daemonExit;
+}
+const cc = (n, v) => appendFile(cable, Buffer.from([0xb0, n, v]));
+const ccToDb = (v) => Math.fround(-60 + 72 * Math.sqrt(v / 127));      // PROTOCOL.md 4.1, fader_taper 2
+
+// ---- a second client: the meter frames and the messages, as PROTOCOL.md has them
+
+class Watcher {
+  constructor() { this.frames = []; this.msgs = []; this.seq = 0; this.waiting = new Map(); }
+  async open() {
+    this.ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    this.ws.binaryType = "arraybuffer";
+    await new Promise((r, j) => { this.ws.onopen = r; this.ws.onerror = () => j(new Error("no second connection")); });
+    this.ws.onmessage = (e) => {
+      if (typeof e.data === "string") {
+        const m = JSON.parse(e.data);
+        if (m.op === "state") this.state = m;
+        if (m.op === "transport") this.transport = m;
+        if ((m.op === "ack" || m.op === "error") && this.waiting.has(m.seq)) { this.waiting.get(m.seq)(m); this.waiting.delete(m.seq); }
+        this.msgs.push(m);
+        return;
+      }
+      const d = new DataView(e.data);
+      if (d.getUint8(0) !== 1) return;
+      const nt = d.getUint16(8, true), nb = d.getUint16(10, true), lv = (o) => { const v = d.getInt16(o, true); return v === -32768 ? -Infinity : v / 100; };
+      const f = { state: d.getUint16(2, true) & 3, rev: d.getUint32(4, true), frame: Number(d.getBigUint64(24, true)), tracks: [], buses: [] };
+      for (let i = 0; i < nt; i++) f.tracks.push({ in: lv(32 + 8 * i), out: Math.max(lv(36 + 8 * i), lv(38 + 8 * i)) });
+      for (let i = 0; i < nb; i++) f.buses.push(Math.max(lv(32 + 8 * nt + 4 * i), lv(34 + 8 * nt + 4 * i)));
+      f.master = Math.max(lv(32 + 8 * nt + 4 * nb), lv(34 + 8 * nt + 4 * nb));
+      this.frames.push(f);
+      if (this.frames.length > 4000) this.frames.splice(0, 1000);
+    };
+    await this.until(() => this.state && this.transport, "the second client's greeting");
+  }
+  call(op, members = {}) {
+    return new Promise((r) => { const seq = ++this.seq; this.waiting.set(seq, r); this.ws.send(JSON.stringify({ op, seq, ...members })); });
+  }
+  async until(fn, what, ms = 5000) { for (const end = Date.now() + ms; !fn();) { if (Date.now() > end) throw new Error(`timeout waiting for ${what}`); await sleep(20); } }
+  // the levels over the next `ms`: the highest of every strip (a sine's peak moves from frame to frame)
+  async levels(ms = 400) {
+    await sleep(120);                                                   // the mixer's ramps
+    const from = this.frames.length;
+    await sleep(ms);
+    const fs = this.frames.slice(from), top = (g) => fs.reduce((m, f) => Math.max(m, g(f)), -Infinity);
+    if (!fs.length) throw new Error("no meter frames");
+    return { n: fs.length, master: top((f) => f.master), tracks: fs[0].tracks.map((_, i) => ({ in: top((f) => f.tracks[i]?.in ?? -Infinity), out: top((f) => f.tracks[i]?.out ?? -Infinity) })), buses: fs[0].buses.map((_, i) => top((f) => f.buses[i] ?? -Infinity)) };
+  }
+  close() { this.ws?.close(); }
+}
+
+// ---- files, read as docs/SESSION_FORMAT.md describes them
+
+async function readTrack(path) {
+  const b = await readFile(path), h = { riff: b.toString("latin1", 0, 4), wave: b.toString("latin1", 8, 12), fmt: b.readUInt16LE(56), channels: b.readUInt16LE(58), rate: b.readUInt32LE(60), bits: b.readUInt16LE(70), id: b.readUInt32LE(84), data: b.readUInt32LE(124) };
+  const ba = h.channels * 3, frames = h.data / ba, ch = [];
+  for (let c = 0; c < h.channels; c++) {
+    // frequency from the zero crossings, level from the peak, over the first second
+    let cross = 0, peak = 0, last = 0;
+    const n = Math.min(frames, RATE);
+    for (let i = 0; i < n; i++) {
+      const v = b.readIntLE(128 + i * ba + c * 3, 3) / 8388608;
+      if (i && last < 0 && v >= 0) cross++;
+      last = v;
+      peak = Math.max(peak, Math.abs(v));
+    }
+    ch.push({ hz: cross * RATE / n, peak });
+  }
+  return { ...h, frames, ch };
+}
+async function readLog(path) {
+  const b = await readFile(path), out = { magic: b.toString("latin1", 0, 4), rate: b.readUInt32LE(16), records: [] };
+  for (let o = 64; o + 24 <= b.length; o += 24)
+    out.records.push({ frame: Number(b.readBigUInt64LE(o)), id: b.readUInt32LE(o + 8), kind: b[o + 12], param: b[o + 13], key: (b[o + 14] & 1) === 1, valid: (b[o + 14] & 0x80) !== 0, value: b.readFloatLE(o + 16), bus: b.readUInt32LE(o + 20) });
+  return out;
+}
+
+// ---- the page
+
+const f = await Firefox.start({ bin: process.env.FIREFOX || "firefox" });
+let passed = 0, failed = 0;
+async function step(name, fn) {
+  try { const note = await fn(); passed++; console.log(`ok    ${name}${note ? `: ${note}` : ""}`); }
+  catch (e) { failed++; console.log(`FAIL  ${name}\n      ${e.message.split("\n").join("\n      ")}`); await f.shot(join(shots, `acceptance-fail-${failed}.png`)).catch(() => {}); }
+}
+const ok = (v, what) => { if (!v) throw new Error(what); };
+const near = (a, b, tol, what) => { if (!(Math.abs(a - b) <= tol)) throw new Error(`${what}: got ${a}, wanted ${b} ± ${tol}`); };
+const S = (code) => f.eval(code);
+const tp = () => S("breadmix.store.transport");
+const state = (s, ms = 6000) => f.until(`breadmix.store.transport.state === "${s}"`, `the transport to be ${s}`, ms);
+const value = (key) => S(`breadmix.store.values.get(${JSON.stringify(key)})`);
+const toasts = () => S(`[...document.querySelectorAll(".toast")].map((n) => n.textContent).join(" | ")`);
+// the middle of an element that a piece of page code finds
+const at = async (code, what = code) => { const p = await S(`(() => { const n = ${code}; if (!n) return null; n.scrollIntoView({ block: "nearest", inline: "nearest" }); const r = n.getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`); if (!p) throw new Error(`not on the page: ${what}`); return p; };
+const clickOn = async (code, what) => f.click(await at(code, what));
+const strip = (id) => `breadmix.mixer.strips.get("track:${id}").root`;
+const control = (key) => `document.querySelector('#mixer [data-map="${key}"]')`;
+const button = (text, scope = "document") => `[...${scope}.querySelectorAll("button")].find((b) => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
+const openPage = async () => {
+  await f.viewport(1700, 1000);
+  await f.open(`${url}/?test=1`);
+  await f.until("window.breadmix?.client.link === 'synced' && breadmix.store.state !== null", "the page to connect", 10000);
+};
+const tab = async (name) => { await S(`document.querySelector('.tab[data-tab="${name}"]').click()`); await f.until(`!document.getElementById("tab-${name}").hidden && document.body.classList.contains("side-open")`, `the ${name} tab`); };
+
+let ids = [], buses = [], w = null, sessionDir = "", takeFrames = 0;
+const meterAtFrame = [];                                 // while recording: [take frame, master level]
+console.log(`${f.info.browserName} ${f.info.browserVersion} against breadmixd, screenshots in ${shots}`);
+try {
+  await startDaemon();
+  await openPage();
+  w = new Watcher();
+  await w.open();
+
+  // ---------------------------------------------------------------- 1: a session, tracks, buses
+
+  await step("a new session, made in the side panel", async () => {
+    ok(await S(`document.getElementById("rec").disabled === false`), "REC is not offered");
+    await tab("session");
+    await f.click("#sNew");
+    await f.until(`!!document.querySelector("dialog[open] input")`, "the dialog");
+    await S(`(() => { const i = document.querySelector("dialog[open] input"); i.value = ""; i.focus(); })()`);
+    await f.type("Acceptance");
+    await clickOn(button("Create", `document.querySelector("dialog[open]")`), "Create");
+    await f.until("breadmix.store.state.session.open", "the session to be open");
+    sessionDir = await S("breadmix.store.state.session.dir");
+    ok(sessionDir === join(root, "sessions", "Acceptance"), sessionDir);
+    ok((await S(`document.getElementById("sessionName").textContent`)) === "Acceptance", "the name in the panel");
+    ok(JSON.parse(await readFile(join(sessionDir, "session.json"), "utf8")).format === 1, "session.json");
+  });
+
+  await step("four tracks added with the + button; each gets an input in its menu, one of them stereo", async () => {
+    ok((await S(`document.getElementById("empty").hidden`)) === false, "the hint of an empty mixer");
+    for (let i = 0; i < 4; i++) { await f.click("#addTrack"); await f.until(`breadmix.store.state.tracks.length === ${i + 1}`, `track ${i + 1}`); }
+    ids = await S("breadmix.store.state.tracks.map((t) => t.id)");
+    ok(await S(`breadmix.store.state.tracks.every((t) => t.input.device === "" && t.arm && t.source === "live")`), "a new track: no input, armed, on its input");
+    // tracks 1, 2: inputs 1 and 2 of the first card; track 3: inputs 3 + 4, stereo
+    const choose = async (i, channel, stereo) => {
+      await clickOn(`${strip(ids[i])}.querySelector(".sinput")`, "the input button");
+      await f.until(`!!document.querySelector(".popover select[aria-label='Channel']")`, "the input menu");
+      if (stereo) await clickOn(button("Stereo", `document.querySelector(".popover")`), "Stereo");
+      await S(`(() => { const s = document.querySelector(".popover select[aria-label='Channel']"); s.value = "${channel}"; s.dispatchEvent(new Event("change")); })()`);
+      await clickOn(button("Set", `document.querySelector(".popover")`), "Set");
+      await f.until(`breadmix.store.state.tracks[${i}].input.device === "dummy:0" && breadmix.store.state.tracks[${i}].input.channel === ${channel}`, `the input of track ${i + 1}`);
+    };
+    await choose(0, 0, false);
+    await choose(1, 1, false);
+    await choose(2, 2, true);
+    ok((await S("breadmix.store.state.tracks[2].channels")) === 2, "track 3 is not stereo");
+    ok(/3\+4/.test(await S(`${strip(ids[2])}.querySelector(".ssub").textContent`)), "the strip does not say 3+4");
+  });
+
+  await step("two sends on every track; a third is added with its bus; one master", async () => {
+    ok((await S("breadmix.store.state.buses.length")) === 2, "two buses by default");
+    ok((await S(`${strip(ids[0])}.querySelectorAll(".send").length`)) === 2, "two sends on a track");
+    await clickOn(`${strip(ids[0])}.querySelector(".addsend")`, "+ send");
+    await f.until(`!!document.querySelector("dialog[open]")`, "the question");
+    await clickOn(button("Add", `document.querySelector("dialog[open]")`), "Add");
+    await f.until("breadmix.store.state.buses.length === 3", "the third bus");
+    buses = await S("breadmix.store.state.buses.map((b) => b.id)");
+    for (const id of ids) ok((await S(`${strip(id)}.querySelectorAll(".send").length`)) === 3, `three sends on track ${id}`);
+    ok((await S(`document.querySelectorAll("#buses .strip.bus").length`)) === 3 && (await S(`document.querySelectorAll("#master .strip.master").length`)) === 1, "three bus strips and one master");
+    await f.shot(join(shots, "acceptance-mixer.png"));
+  });
+
+  await step("live: the inputs are heard through the mixer; mute and solo do what they say", async () => {
+    let l = await w.levels();
+    near(l.tracks[0].in, -6.02, 0.3, "input level of track 1 (a sine of amplitude 0.5)");
+    ok(l.tracks[3].in === -Infinity, "track 4 has no input and shows a level");
+    ok(l.master > -12, `nothing at the master: ${l.master} dB`);
+    ok(l.buses.every((b) => b === -Infinity), "a bus carries signal with every send off");
+    const all = l.master;
+    // mute track 1 with the M button
+    await f.click(control(`track:${ids[0]}:mute`).replace(/^document.querySelector\('(.*)'\)$/, "$1"));
+    await f.until(`breadmix.store.values.get("track:${ids[0]}:mute") === 1`, "the mute");
+    l = await w.levels();
+    ok(l.tracks[0].out === -Infinity && l.tracks[0].in > -7, "a muted track has an output level, or lost its input level");
+    ok(l.master < all + 0.01, "the master did not get quieter");
+    // solo track 2: only it is heard
+    await f.click(`#mixer [data-map="track:${ids[1]}:solo"]`);
+    await f.until(`breadmix.store.values.get("track:${ids[1]}:solo") === 1 && !document.getElementById("soloOff").hidden`, "the solo and its lamp");
+    l = await w.levels();
+    near(l.master, l.tracks[1].out, 0.2, "the master with track 2 soloed is track 2");
+    ok(await S(`${strip(ids[2])}.classList.contains("silent")`), "a track silenced by a solo is not dimmed");
+    await f.click("#soloOff");
+    await f.click(`#mixer [data-map="track:${ids[0]}:mute"]`);
+    await f.until(`breadmix.store.values.get("track:${ids[1]}:solo") === 0 && breadmix.store.values.get("track:${ids[0]}:mute") === 0`, "solo and mute off again");
+    // master mute
+    await f.click(`#mixer [data-map="master:0:mute"]`);
+    await f.until(`breadmix.store.values.get("master:0:mute") === 1`, "the master's mute");
+    l = await w.levels();
+    ok(l.master === -Infinity, "a muted master has a level");
+    await f.click(`#mixer [data-map="master:0:mute"]`);
+    // a send: its knob typed to 0 dB, and the bus has the track
+    const box = `${strip(ids[1])}.querySelector(".send .sendcol input, .send input")`;
+    await clickOn(box, "the send's value box");
+    await f.key("Home"); await S(`(() => { const i = ${box}; i.select(); })()`);
+    await f.type("0");
+    await f.key("Enter");
+    await f.until(`breadmix.store.values.get("track:${ids[1]}:send:${buses[0]}") === 0`, "the send at 0 dB");
+    l = await w.levels();
+    near(l.buses[0], l.tracks[1].out, 0.3, "bus 1 carries track 2");
+    ok(l.buses[1] === -Infinity && l.buses[2] === -Infinity, "the other buses carry something");
+    return `master ${all.toFixed(1)} dB with three tracks`;
+  });
+
+  // ---------------------------------------------------------------- 4: a second sound card
+
+  await step("a second sound card is made an input in the side panel; track 4 takes its first input", async () => {
+    await tab("audio");
+    await f.until(`document.querySelectorAll("#cardList .devcard").length === 2`, "two cards in the list");
+    await clickOn(`[...document.querySelectorAll("#cardList .devcard")][1].querySelector(".seg button:nth-child(2)")`, "Input");
+    await f.until(`!document.getElementById("aDirty").hidden && !document.getElementById("aApply").disabled`, "the settings to be changed");
+    await f.click("#aApply");
+    await f.until(`breadmix.store.state.engine.extra.length === 1 && breadmix.store.state.engine.running && breadmix.store.state.engine.inputs.length === 2`, "the engine with two cards", 8000);
+    await clickOn(`${strip(ids[3])}.querySelector(".sinput")`, "the input button");
+    await f.until(`!!document.querySelector(".popover select[aria-label='Input card']")`, "the input menu");
+    await S(`(() => { const s = document.querySelector(".popover select[aria-label='Input card']"); s.value = "dummy:1"; s.dispatchEvent(new Event("change")); })()`);
+    await S(`(() => { const s = document.querySelector(".popover select[aria-label='Channel']"); s.value = "0"; s.dispatchEvent(new Event("change")); })()`);
+    await clickOn(button("Set", `document.querySelector(".popover")`), "Set");
+    await f.until(`breadmix.store.state.tracks[3].input.device === "dummy:1"`, "the input of track 4");
+    const l = await w.levels();
+    near(l.tracks[3].in, -6.02, 0.3, "input level of track 4, from the second card");
+    ok((await S(`breadmix.store.status.devices.length`)) === 2, "two devices in the status");
+    await tab("session");
+  });
+
+  // ---------------------------------------------------------------- 2: MIDI learn
+
+  await step("learn: LEARN, a click on a fader, a move of the controller; the same for a send and a bus", async () => {
+    const learn = async (key, n) => {
+      await f.click(`#mixer [data-map="${key}"]`);
+      await f.until(`breadmix.store.midi.learn !== null && document.querySelector('#mixer [data-map="${key}"]').classList.contains("learning")`, `learn armed for ${key}`);
+      await cc(n, 50);
+      await f.until(`breadmix.store.midi.learn === null && breadmix.store.midi.mappings.some((m) => m.cc === ${n})`, `the mapping of CC ${n}`);
+      ok((await S(`document.querySelector('#mixer [data-tag="${key}"]').dataset.maps`)) === `CC${n}`, "the control's badge");
+    };
+    const before = await value(`track:${ids[0]}:gain`);
+    await f.click("#learnBtn");
+    await f.until(`document.body.classList.contains("learnmode") && !document.getElementById("learnBar").hidden`, "learn mode");
+    await learn(`track:${ids[0]}:gain`, 1);
+    await learn(`track:${ids[1]}:send:${buses[2]}`, 2);
+    await learn(`bus:${buses[0]}:gain`, 3);
+    await learn("master:0:gain", 4);
+    ok((await value(`track:${ids[0]}:gain`)) === before, "the move that was learned moved the fader");
+    // a toast must not lie over the bar's buttons
+    ok(await S(`(() => { const r = document.getElementById("learnBarDone").getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.id === "learnBarDone"; })()`), `something covers the Done button: ${await toasts()}`);
+    await f.click("#learnBarDone");
+    await f.until(`!document.body.classList.contains("learnmode")`, "learn mode off");
+    // from the next move on the control follows, through the fader's taper
+    await cc(1, 100);
+    await f.until(`Math.abs(breadmix.store.values.get("track:${ids[0]}:gain") - (${ccToDb(100)})) < 0.01`, "the fader to follow the controller");
+    await cc(2, 90);
+    await f.until(`Math.abs(breadmix.store.values.get("track:${ids[1]}:send:${buses[2]}") - (${ccToDb(90)})) < 0.01`, "the send to follow");
+    await tab("midi");
+    ok((await S(`document.querySelectorAll("#mapList .prow").length`)) === 4, "four mappings in the MIDI tab");
+    ok(await S(`document.getElementById("portList").textContent.includes("Dummy MIDI 0")`), "the port in the MIDI tab");
+    await tab("session");
+    await cc(1, 108); await cc(4, 105);                      // near 0 dB before the take
+    await sleep(100);
+  });
+
+  // ---------------------------------------------------------------- 3: a take
+
+  await step("track 3 is disarmed with its R button; REC records the others while the controller and the mouse move", async () => {
+    await clickOn(`${strip(ids[2])}.querySelector(".mb.arm")`, "R");
+    await f.until(`breadmix.store.values.get("track:${ids[2]}:arm") === 0`, "track 3 disarmed");
+    const frames0 = w.frames.length;
+    await f.click("#rec");
+    await state("recording");
+    ok((await S(`document.getElementById("recTag").textContent`)) === "RECORDING TAKE 1", "the tag in the bar");
+    ok(await S(`document.getElementById("play").disabled`), "Play is offered while recording");
+    ok((await w.call("transport.play")).op === "error", "a play was accepted during a recording");
+    ok((await w.call("track.add", { channels: 1 })).code === "state", "a track was added during a recording");
+    // the controller: the fader of track 1 down and up, the send, the bus, 25 times a second
+    for (let i = 0; i < 100; i++) {
+      await cc(1, 108 - Math.round(60 * Math.sin((Math.PI * i) / 100)));
+      if (i % 2 === 0) await cc(2, 40 + (i % 60));
+      if (i % 5 === 0) await cc(3, 100 - (i % 50));
+      await sleep(40);
+    }
+    // the mouse: the fader of track 2 dragged down, a mute, the pan knob
+    await f.drag(`#mixer [data-map="track:${ids[1]}:gain"]`, 0, 70, { steps: 12 });
+    await f.click(`#mixer [data-map="track:${ids[3]}:mute"]`);
+    await sleep(500);
+    await f.click(`#mixer [data-map="track:${ids[3]}:mute"]`);
+    await sleep(700);
+    ok(await S(`document.title.startsWith("● REC")`), "the window title");
+    // the arrangement view while it is recorded: the take grows
+    await f.click("#viewArrange");
+    await f.until(`!document.getElementById("arrange").hidden && breadmix.arrange.store.layout?.takes.length === 1`, "the arrangement view", 8000);
+    const live = await (await fetch(`${url}/api/arrange`)).json();
+    ok(live.takes[0].live && live.takes[0].recording, "the take is not live in the layout");
+    await f.until(`breadmix.arrange.store.layout.takes[0].tracks.some((t) => t.frames > ${RATE})`, "a waveform that grows", 8000);
+    await f.shot(join(shots, "acceptance-recording.png"));
+    await f.click("#viewMixer");
+    await f.click("#stop");
+    await state("stopped");
+    await f.until("breadmix.store.takes.length === 1 && breadmix.store.transport.take === 1 && breadmix.store.transport.length > 0", "the take in the list");
+    takeFrames = (await tp()).length;
+    for (const fr of w.frames.slice(frames0)) if (fr.state === 1) meterAtFrame.push([fr.frame, fr.master]);
+    ok(meterAtFrame.length > 100, "meter frames of the recording");
+    return `${(takeFrames / RATE).toFixed(1)} s`;
+  });
+
+  await step("on the disk: a file per armed track and no other, 48 kHz / 24 bit, the inputs dry; the second card's input is in track 4's", async () => {
+    const dir = join(sessionDir, "takes", "0001"), names = (await readdir(dir)).sort();
+    const want = ["automation.bmal", "automation.mid", "take.json", ...[ids[0], ids[1], ids[3]].map((i) => `track-${String(i).padStart(4, "0")}.wav`)].sort();
+    ok(JSON.stringify(names) === JSON.stringify(want), `the take holds ${names}`);
+    const meta = JSON.parse(await readFile(join(dir, "take.json"), "utf8"));
+    ok(meta.sample_rate === 48000 && meta.bit_depth === 24 && meta.tracks.length === 3, JSON.stringify(meta));
+    const hz = [110, 165, null, 110 + 55 * 4];               // input 1, input 2, -, the fifth input of both cards together
+    for (const i of [0, 1, 3]) {
+      const t = await readTrack(join(dir, `track-${String(ids[i]).padStart(4, "0")}.wav`));
+      ok(t.riff === "RIFF" && t.wave === "WAVE" && t.fmt === 1 && t.rate === 48000 && t.bits === 24 && t.channels === 1 && t.id === ids[i], JSON.stringify(t));
+      ok(t.frames === takeFrames, `track ${i + 1} has ${t.frames} frames, the take ${takeFrames}`);
+      near(t.ch[0].hz, hz[i], 1.5, `the tone in track ${i + 1}`);
+      // pre-fader: the full input level although the fader moved, and track 4 was muted for a while
+      near(t.ch[0].peak, 0.5, 0.005, `the level in track ${i + 1}'s file`);
+    }
+  });
+
+  let log = null;
+  await step("the automation is recorded with it: the controller's moves and the mouse's, in order, on the take's frames", async () => {
+    log = await readLog(join(sessionDir, "takes", "0001", "automation.bmal"));
+    ok(log.magic === "BMAL" && log.rate === 48000, "the log's header");
+    ok(log.records.every((r) => r.valid) && log.records.every((r, i) => i === 0 || r.frame >= log.records[i - 1].frame), "records out of order");
+    ok(log.records.every((r) => r.frame < takeFrames), "a record beyond the end of the take");
+    const moves = log.records.filter((r) => !r.key), of = (kind, id, param, bus = 0) => moves.filter((r) => r.kind === kind && r.id === id && r.param === param && r.bus === bus);
+    const fader1 = of(0, ids[0], 0), send = of(0, ids[1], 4, buses[2]), bus = of(1, buses[0], 0), fader2 = of(0, ids[1], 0), mute = of(0, ids[3], 2);
+    ok(fader1.length >= 60 && fader1.length <= 100, `${fader1.length} moves of fader 1 (100 were sent, some to the same value)`);
+    // every value is one the controller sent, through the taper
+    const steps = Array.from({ length: 128 }, (_, v) => ccToDb(v)), sent = (r) => steps.some((v) => Math.abs(v - r.value) < 1e-4);
+    const odd = [...fader1, ...send, ...bus].find((r) => !sent(r));
+    ok(!odd, `a value no controller sent: ${JSON.stringify(odd)}`);
+    near(Math.min(...fader1.map((r) => r.value)), ccToDb(48), 0.01, "the lowest point of the fader's move");
+    ok(send.length >= 40 && bus.length >= 15, `send ${send.length}, bus ${bus.length}`);
+    ok(fader2.length >= 3 && fader2[fader2.length - 1].value < fader2[0].value + 0.01, `the drag: ${fader2.map((r) => r.value.toFixed(1))}`);
+    ok(mute.length === 2 && mute[0].value === 1 && mute[1].value === 0 && mute[1].frame - mute[0].frame > 0.3 * RATE, `the mute: ${JSON.stringify(mute)}`);
+    // the key frame: every automatable parameter of every strip at frame 0
+    const keys = log.records.filter((r) => r.key && r.frame === 0);
+    ok(keys.length === 4 * (4 + 3) + 3 * 4 + 2, `${keys.length} values in the key frame`);
+    // the .mid over HTTP, as the take list's link fetches it
+    const mid = await fetch(`${url}/api/takes/1/automation.mid`);
+    ok(mid.ok && mid.headers.get("content-type") === "audio/midi", `automation.mid: ${mid.status}`);
+    const bytes = Buffer.from(await mid.arrayBuffer());
+    ok(bytes.toString("latin1", 0, 4) === "MThd" && bytes.readUInt16BE(8) === 1 && bytes.readUInt16BE(12) === 960, "not a format 1 MIDI file");
+    return `${moves.length} moves, ${keys.length} values in the key frame, .mid ${bytes.length} bytes`;
+  });
+
+  await step("the session saved itself when the take began and ended: the mappings are in session.json", async () => {
+    const s = JSON.parse(await readFile(join(sessionDir, "session.json"), "utf8"));
+    ok(s.midi.mappings.length === 4 && s.buses.length === 3 && s.tracks.length === 4 && s.tracks[2].arm === false, JSON.stringify(s.midi));
+    ok(s.settings.extra.length === 1 && s.settings.extra[0].device === "dummy:1", "the second card is not in the settings");
+  });
+
+  // ---------------------------------------------------------------- 6: the arrangement view
+
+  await step("the arrangement view: the take on the timeline, a waveform per recorded track, automation lanes", async () => {
+    await f.key("v");
+    await f.until(`!document.getElementById("arrange").hidden`, "V switches to the arrangement");
+    await f.until(`breadmix.arrange.store.layout?.takes[0]?.tracks.every((t) => t.peaks === "ready") && breadmix.arrange.store.layout.takes[0].auto === "ready"`, "waveforms and automation", 15000);
+    const lay = await (await fetch(`${url}/api/arrange`)).json(), t = lay.takes[0];
+    ok(t.length === takeFrames && t.pos === 0 && !t.live && !t.recording && t.tracks.length === 3, JSON.stringify(t));
+    const lane = (kind, id, p, bus) => t.lanes.find((l) => l.t === kind && (l.id ?? 0) === id && l.p === p && (l.bus ?? 0) === (bus ?? 0));
+    ok(lane("track", ids[0], "gain").n >= 60 && lane("track", ids[1], "send", buses[2]).n >= 40 && lane("track", ids[3], "mute").n === 2 && lane("bus", buses[0], "gain").n >= 15, JSON.stringify(t.lanes.filter((l) => l.n)));
+    await f.click("#arrAuto");
+    await f.until("!breadmix.arrange.store.busy && !breadmix.arrange.dirty && !breadmix.arrange.store.loading", "the tiles", 10000);
+    await sleep(300);
+    // what is painted: many colours in the canvas (waveforms and lanes), not an empty lane
+    const px = await S(`(() => { const c = document.getElementById("arrCanvas"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, seen = new Map(); for (let i = 0; i < d.length; i += 4) { const k = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2]; seen.set(k, (seen.get(k) || 0) + 1); } const all = [...seen.values()].sort((a, b) => b - a); return { w: c.width, h: c.height, colours: all.length, notBackground: all.slice(1).reduce((s, x) => s + x, 0) }; })()`);
+    ok(px.colours >= 4 && px.notBackground > 3000, `the canvas: ${JSON.stringify(px)}`);
+    await f.shot(join(shots, "acceptance-arrange.png"));
+    // the waveform is the audio: the first column of track 1's peaks is the sine's range
+    const pk = Buffer.from(await (await fetch(`${url}/api/arrange/peaks?take=1&k=12&first=0&n=8&tracks=${ids[0]}`)).arrayBuffer());
+    ok(pk.toString("latin1", 0, 4) === "BMPR" && pk.readUInt32LE(24) === ids[0] && pk[29] === 2, "the peaks answer");
+    near(pk.readInt16LE(48) / 32768, -0.5, 0.01, "the lowest sample of the first column");
+    near(pk.readInt16LE(50) / 32768, 0.5, 0.01, "the highest");
+    return `${t.lanes.filter((l) => l.n).length} lanes that moved, ${px.colours} colours on the canvas`;
+  });
+
+  // ---------------------------------------------------------------- 5: playback
+
+  await step("Play: no switch is thrown first; the recorded tracks sound from the take, the faders move as they were moved", async () => {
+    await f.key("v");
+    await f.until(`!document.getElementById("mixer").hidden || document.getElementById("arrange").hidden`, "the mixer again");
+    ok(await S(`breadmix.store.state.tracks.every((t) => t.source === "live")`), "a track is on TAKE before anybody played");
+    await f.click("#toStart");
+    await f.until("breadmix.store.transport.frame === 0", "the start");
+    const first = log.records.find((r) => !r.key && r.kind === 0 && r.id === ids[0] && r.param === 0);
+    const from = w.frames.length;
+    await f.click("#play");
+    await state("playing");
+    ok(await S(`document.body.classList.contains("playing") && document.getElementById("rec").disabled`), "REC is offered during a play");
+    ok((await w.call("transport.record")).code === "state", "a recording was accepted during a play: overdubbing");
+    await f.until(`[${ids[0]}, ${ids[1]}, ${ids[3]}].every((i) => breadmix.store.values.get("track:" + i + ":source") === 1) && breadmix.store.values.get("track:${ids[2]}:source") === 0`, "the recorded tracks on TAKE, the unrecorded one on IN");
+    // the fader of track 1 goes down and comes back, as the controller moved it
+    await f.until(`breadmix.store.values.get("track:${ids[0]}:gain") < ${ccToDb(60)}`, "the fader to go down by itself", 8000);
+    ok(Number(await S(`document.querySelector('#mixer [data-map="track:${ids[0]}:gain"]').getAttribute("aria-valuenow")`)) < 70, "the fader on the page");
+    await f.shot(join(shots, "acceptance-playing.png"));
+    await f.until(`breadmix.transport.frame > ${Math.round(4.5 * RATE)} || breadmix.store.transport.state === "stopped"`, "the play to go on", 12000);
+    // a parameter's value at a place is the last one logged before it
+    const pos = await S("breadmix.transport.frame"), gain = await value(`track:${ids[0]}:gain`);
+    const logged = (frame) => log.records.filter((r) => !r.key && r.kind === 0 && r.id === ids[0] && r.param === 0 && r.frame <= frame).pop()?.value;
+    const cands = [logged(pos - 4800), logged(pos), logged(pos + 4800)].filter((v) => v !== undefined);
+    ok(cands.some((v) => Math.abs(v - gain) < 2.5), `fader 1 at frame ${pos}: ${gain}, the log has ${cands}`);
+    await state("stopped", 15000);
+    // every parameter stands where the take left it
+    for (const [key, r] of [[`track:${ids[0]}:gain`, log.records.filter((x) => !x.key && x.kind === 0 && x.id === ids[0] && x.param === 0).pop()], [`track:${ids[1]}:gain`, log.records.filter((x) => !x.key && x.kind === 0 && x.id === ids[1] && x.param === 0).pop()]])
+      near(await value(key), r.value, 0.01, `${key} at the end of the take`);
+    // what was heard: the master's level along the take is the level while it was recorded
+    const played = w.frames.slice(from).filter((x) => x.state === 2).map((x) => [x.frame, x.master]);
+    let compared = 0, off = 0, worst = 0;
+    for (const [frame, level] of played) {
+      if (frame < 0.5 * RATE || frame > takeFrames - 0.5 * RATE) continue;
+      const near2 = meterAtFrame.filter(([g]) => Math.abs(g - frame) <= 3200).map(([, v]) => v);
+      if (!near2.length || level === -Infinity) continue;
+      const d = Math.min(...near2.map((v) => Math.abs(v - level)));
+      compared++;
+      worst = Math.max(worst, d);
+      if (d > 1.5) off++;
+    }
+    ok(compared > 80, `only ${compared} meter frames to compare`);
+    ok(off <= compared * 0.03, `the master's level differs from the recording's in ${off} of ${compared} meter frames (worst ${worst.toFixed(2)} dB)`);
+    // and the room is heard again
+    await f.until(`breadmix.store.state.tracks.every((t, i) => breadmix.store.values.get("track:" + t.id + ":source") === 0)`, "the tracks back on their inputs");
+    ok(first !== undefined, "a first move");
+    return `${compared} meter frames of the play within 1.5 dB of the recording's (worst ${worst.toFixed(2)} dB)`;
+  });
+
+  await step("live inputs stay with the user's choice: a switch thrown to TAKE by hand, and the others play along live", async () => {
+    await clickOn(`[...${strip(ids[0])}.querySelectorAll(".srcrow button")].find((b) => b.textContent === "TAKE")`, "TAKE on track 1");
+    await f.until(`breadmix.store.values.get("track:${ids[0]}:source") === 1`, "track 1 on TAKE");
+    await f.click("#play");
+    await state("playing");
+    await sleep(500);
+    ok((await value(`track:${ids[1]}:source`)) === 0 && (await value(`track:${ids[3]}:source`)) === 0, "a switch moved although the user had chosen");
+    const l = await w.levels(300);
+    ok(l.tracks[1].in > -7 && l.tracks[0].in > -7, "the live track or the take track is silent");
+    // a click on the seek line while it plays; then the fader is taken by hand and stays
+    const r = await S(`(() => { const r = document.getElementById("seek").getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`);
+    await f.click([Math.round(r[0] + r[2] * 0.3), Math.round(r[1] + r[3] / 2)]);
+    await f.until(`Math.abs(breadmix.transport.frame - ${0.3 * takeFrames}) < ${RATE}`, "the play to go on from the place that was clicked");
+    ok((await tp()).state === "playing", "the seek stopped the play");
+    await f.click("#stop");
+    await state("stopped");
+    await clickOn(`[...${strip(ids[0])}.querySelectorAll(".srcrow button")].find((b) => b.textContent === "IN")`, "IN on track 1");
+    await f.until(`breadmix.store.values.get("track:${ids[0]}:source") === 0`, "track 1 on IN");
+  });
+
+  await step("a second client pulls at the transport while the page does: both end with the same, and it is what was asked last", async () => {
+    for (let i = 0; i < 12; i++) {
+      await Promise.all([f.click(i % 2 ? "#stop" : "#play"), w.call(i % 3 ? "transport.seek" : "transport.stop", i % 3 ? { frame: (i * 7919 * 48) % takeFrames } : {}), w.call(i % 2 ? "transport.play" : "transport.stop")]);
+    }
+    await w.call("transport.stop");
+    await state("stopped");
+    await w.until(() => w.transport.state === "stopped", "the second client to see the stop");
+    await sleep(400);
+    const a = await tp();
+    ok(a.frame === w.transport.frame && a.take === w.transport.take && a.state === w.transport.state, `page ${JSON.stringify(a)}, second client ${JSON.stringify(w.transport)}`);
+    ok((await w.call("transport.play")).op === "ack", "a play after all that");
+    await state("playing");
+    await w.call("transport.stop");
+    await state("stopped");
+    ok(daemonExit === null, `the daemon exited (${daemonExit})`);
+  });
+
+  // ---------------------------------------------------------------- save, quit, start again, open, play
+
+  await step("Save; the daemon is stopped and started again; Open… lists the session; everything is back", async () => {
+    await cc(4, 80);                                                    // the master, moved after the take
+    await f.until(`Math.abs(breadmix.store.values.get("master:0:gain") - (${ccToDb(80)})) < 0.01`, "the master to follow");
+    await tab("session");
+    await f.click("#sSave");
+    await f.until(`[...document.querySelectorAll(".toast")].some((n) => n.textContent === "Session saved")`, "the page to say so");
+    w.close();
+    const code = await stopDaemon();
+    ok(code === 0, `the daemon ended with ${code}`);
+    await startDaemon();
+    await openPage();
+    ok(await S("breadmix.store.state.tracks.length === 0 && !breadmix.store.state.session.open"), "a daemon that has just started has a session");
+    await tab("session");
+    await f.click("#sOpen");
+    await f.until(`!!document.querySelector("dialog[open] .sesslist .slotrow")`, "the list of sessions");
+    ok((await S(`document.querySelector("dialog[open] .sesslist .slotname").textContent`)) === "Acceptance", "the session in the list");
+    await clickOn(`document.querySelector("dialog[open] .sesslist .slotrow")`, "the session");
+    await f.until("breadmix.store.state.session.open && breadmix.store.state.tracks.length === 4", "the session to be open", 10000);
+    await f.until("breadmix.store.takes.length === 1 && breadmix.store.transport.take === 1", "its take");
+    const s = await S("breadmix.store.state"), m = await S("breadmix.store.midi.mappings");
+    ok(s.buses.length === 3 && s.tracks[2].channels === 2 && s.tracks[2].arm === false && s.tracks[3].input.device === "dummy:1", "the tracks are not as they were");
+    ok(s.engine.running && s.engine.extra.length === 1 && s.engine.inputs.length === 2, "the second card is not open");
+    ok(m.length === 4, `${m.length} mappings`);
+    near(s.master.gain, ccToDb(80), 0.01, "the master as it was saved");
+    ok(s.tracks.every((t) => t.source === "live"), "a track came back on TAKE");
+    w = new Watcher();
+    await w.open();
+    await cc(1, 127);                                                   // the controller is still bound
+    await f.until(`breadmix.store.values.get("track:${ids[0]}:gain") === 12`, "the fader to follow the controller");
+  });
+
+  await step("the take plays again in the new daemon, with its automation; the arrangement view has it at once", async () => {
+    await f.click("#play");
+    await state("playing");
+    await f.until(`breadmix.store.values.get("track:${ids[0]}:gain") < ${ccToDb(60)}`, "the fader to go down by itself", 8000);
+    const l = await w.levels(300);
+    ok(l.master > -30 && l.tracks[0].in > -7, `levels while it plays: ${JSON.stringify(l)}`);
+    await f.click("#stop");
+    await state("stopped");
+    await f.click("#viewArrange");
+    await f.until(`breadmix.arrange.store.layout?.takes[0]?.tracks.every((t) => t.peaks === "ready")`, "the waveforms", 10000);
+    // a click on the ruler moves the transport there
+    const r = await S(`(() => { const r = document.getElementById("arrRuler").getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`);
+    await f.click([Math.round(r[0] + r[2] * 0.25), Math.round(r[1] + r[3] / 2)]);
+    await f.until("breadmix.store.transport.frame > 0", "the position to follow a click on the ruler");
+    await f.shot(join(shots, "acceptance-reopened.png"));
+  });
+
+  await step("the console is free of errors and warnings", async () => {
+    const bad = f.console.filter((m) => m.level !== "info" && m.level !== "debug");
+    ok(bad.length === 0, JSON.stringify(bad));
+  });
+  await step("the daemon is still there, and ends when it is told to", async () => {
+    ok(daemonExit === null, `it exited (${daemonExit})`);
+    w.close();
+    ok((await stopDaemon()) === 0, "it did not end with 0");
+  });
+} catch (e) {
+  failed++;
+  console.log(`FAIL  ${e.message}\n      ${await toasts().catch(() => "")}`);
+  await f.shot(join(shots, "acceptance-abort.png")).catch(() => {});
+} finally {
+  w?.close();
+  await f.stop();
+  await stopDaemon().catch(() => {});
+  await rm(root, { recursive: true, force: true });
+}
+console.log(`${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

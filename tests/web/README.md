@@ -27,3 +27,12 @@ The transport:
 - `make && node tests/web/transport.mjs [directory]`: the top bar on a real
   daemon (`BREADMIXD=...`, default `build/breadmixd`) with two takes the test
   writes itself.
+
+The whole product:
+
+- `make && node tests/web/acceptance.mjs [directory]`: the acceptance list point by point on a
+  real `breadmixd` (two dummy sound cards, a dummy MIDI controller fed through `--midi-file`),
+  with mouse and keys: a session, tracks, a third send, a second card, learn, a take, the files
+  on the disk, the arrangement view, playback, save, quit, start again, open, play. What the
+  page shows is checked from outside the daemon: a second WebSocket connection that reads the
+  meter frames, and the session's files. Screenshots `acceptance-*.png`.
