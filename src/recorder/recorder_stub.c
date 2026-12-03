@@ -1,12 +1,11 @@
 /*
  * recorder_stub.c - STUB.  Phase (c) replaces this file (and adds others in
- * this directory) with the recorder, the RF64 code and the recovery pass.
+ * this directory) with the recorder and the recovery pass (the RF64 code is in rf64.c).
  *
  * A stub recorder must never pretend to record: start fails with
  * BM_ERR_NOT_IMPLEMENTED, so the transport never enters "recording".
  */
 #include "breadmix/bm_recorder.h"
-#include "breadmix/bm_rf64.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -70,83 +69,5 @@ int bm_recover_session(const char *session_dir, bm_recover_report *report)
 {
     (void)session_dir;
     if (report) memset(report, 0, sizeof *report);
-    return BM_ERR_NOT_IMPLEMENTED;
-}
-
-/* ---- bm_rf64.h ---------------------------------------------------------- */
-
-int bm_rf64_create(bm_rf64_writer **out, const char *path,
-                   const bm_wav_format *fmt, const bm_wav_ident *ident)
-{
-    (void)path;
-    (void)fmt;
-    (void)ident;
-    if (out) *out = NULL;
-    return BM_ERR_NOT_IMPLEMENTED;
-}
-
-int bm_rf64_write(bm_rf64_writer *w, const bm_sample_t *const *chans, uint32_t nframes)
-{
-    (void)w;
-    (void)chans;
-    (void)nframes;
-    return BM_ERR_NOT_IMPLEMENTED;
-}
-
-int bm_rf64_write_silence(bm_rf64_writer *w, uint64_t nframes)
-{
-    (void)w;
-    (void)nframes;
-    return BM_ERR_NOT_IMPLEMENTED;
-}
-
-int bm_rf64_flush(bm_rf64_writer *w)
-{
-    (void)w;
-    return BM_ERR_NOT_IMPLEMENTED;
-}
-
-uint64_t bm_rf64_frames(bm_rf64_writer *w)
-{
-    (void)w;
-    return 0;
-}
-
-int bm_rf64_close(bm_rf64_writer *w)
-{
-    (void)w;
-    return BM_ERR_NOT_IMPLEMENTED;
-}
-
-int bm_rf64_open(bm_rf64_reader **out, const char *path, bm_wav_format *fmt,
-                 bm_wav_ident *ident, uint64_t *frames)
-{
-    (void)path;
-    (void)fmt;
-    (void)ident;
-    (void)frames;
-    if (out) *out = NULL;
-    return BM_ERR_NOT_IMPLEMENTED;
-}
-
-int64_t bm_rf64_read(bm_rf64_reader *r, uint64_t pos, bm_sample_t *const *chans,
-                     uint32_t nframes)
-{
-    (void)r;
-    (void)pos;
-    (void)chans;
-    (void)nframes;
-    return BM_ERR_NOT_IMPLEMENTED;
-}
-
-void bm_rf64_reader_close(bm_rf64_reader *r)
-{
-    (void)r;
-}
-
-int bm_rf64_repair(const char *path, uint64_t *frames)
-{
-    (void)path;
-    (void)frames;
     return BM_ERR_NOT_IMPLEMENTED;
 }
