@@ -538,6 +538,7 @@ static int kernel_setup(alsa_pcm *pcm, alsa_hw *hw)
     int rc = -EINVAL;
     size_t f = 0;
     for (; f < BM_ARRAY_LEN(k_formats); f++) {
+        if (hw->formats && !(hw->formats & (1u << k_formats[f].fmt))) continue;
         rc = hw_try_format(pcm->fd, k_formats[f].snd, hw, &p);
         if (rc == 0) break;
         if (rc != -EINVAL) return err_from_errno(-rc);

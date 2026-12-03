@@ -94,9 +94,11 @@ enum { DEV_RUN = 0, DEV_FAILED = 1, DEV_READY = 2 };
 
 typedef struct timing {
     atomic_uint_fast32_t work[TIMING_BUCKETS];   /* a block: read, engine, write */
+    atomic_uint_fast32_t gap[TIMING_BUCKETS];    /* from one block's start to the next's */
     atomic_uint_fast64_t blocks;
     atomic_uint_fast64_t work_sum_ns, work_max_ns;
     atomic_uint_fast64_t gap_max_ns;             /* between two blocks' starts */
+    atomic_uint_fast64_t xrun_gap_max_ns;        /* from a block's start to the xrun found after it */
     atomic_uint_fast64_t backlog_max;            /* frames waiting beyond the block at wake-up */
     atomic_uint_fast64_t short_writes;           /* blocks the playback buffer had no room for */
     uint64_t             last_start_ns;          /* the audio thread's own */
@@ -127,6 +129,8 @@ static void timing_max(atomic_uint_fast64_t *a, uint64_t v)
 static void timing_reset(timing *t)
 {
     for (uint32_t i = 0; i < TIMING_BUCKETS; i++) atomic_store(&t->work[i], 0);
+    for (uint32_t i = 0; i < TIMING_BUCKETS; i++) atomic_store(&t->gap[i], 0);
+    atomic_store(&t->xrun_gap_max_ns, 0);
     atomic_store(&t->blocks, 0);
     atomic_store(&t->work_sum_ns, 0);
     atomic_store(&t->work_max_ns, 0);
@@ -440,7 +444,13 @@ static void timing_block(timing *t, uint64_t start_ns, uint64_t end_ns, uint64_t
                           memory_order_relaxed);
     timing_add(&t->work_sum_ns, work);
     timing_max(&t->work_max_ns, work);
-    if (t->last_start_ns) timing_max(&t->gap_max_ns, start_ns - t->last_start_ns);
+    if (t->last_start_ns) {
+        const uint64_t gap = start_ns - t->last_start_ns;
+        slot = &t->gap[timing_bucket(gap)];
+        atomic_store_explicit(slot, atomic_load_explicit(slot, memory_order_relaxed) + 1,
+                              memory_order_relaxed);
+        timing_max(&t->gap_max_ns, gap);
+    }
     t->last_start_ns = start_ns;
     timing_max(&t->backlog_max, backlog);
     if (short_write) timing_add(&t->short_writes, 1);
@@ -546,6 +556,9 @@ static void audio_thread(void *arg)
                 if (was_present) {
                     atomic_fetch_add_explicit(&b->xruns, 1, memory_order_relaxed);
                     b->xrun_pending = true;
+                    /* how late this thread was when the card gave up waiting */
+                    if (b->timing.last_start_ns)
+                        timing_max(&b->timing.xrun_gap_max_ns, bm_time_ns() - b->timing.last_start_ns);
                 }
                 /* on probation, or restart after restart without a block:
                  * this card does not work now */
@@ -714,6 +727,22 @@ static void supervise(alsa_backend *b)
     }
 }
 
+/* The upper edge of the smallest bucket with at least the share `q` of the
+ * histogram's entries at or below it. */
+static uint64_t timing_quantile(const atomic_uint_fast32_t *h, double q)
+{
+    uint64_t total = 0, seen = 0;
+    for (uint32_t i = 0; i < TIMING_BUCKETS; i++)
+        total += atomic_load_explicit(&h[i], memory_order_relaxed);
+    if (!total) return 0;
+    const uint64_t want = (uint64_t)((double)total * q + 0.999999);
+    for (uint32_t i = 0; i < TIMING_BUCKETS; i++) {
+        seen += atomic_load_explicit(&h[i], memory_order_relaxed);
+        if (seen >= want) return timing_bucket_top(i);
+    }
+    return timing_bucket_top(TIMING_BUCKETS - 1);
+}
+
 /* What the timing says so far (alsa_io.h).  Any thread. */
 void bm_audio_alsa_get_timing(bm_audio_backend *base, alsa_timing *out)
 {
@@ -721,29 +750,23 @@ void bm_audio_alsa_get_timing(bm_audio_backend *base, alsa_timing *out)
     const timing *t = &b->timing;
     memset(out, 0, sizeof *out);
     uint64_t total = 0;
-    static const double k_q[3] = { 0.5, 0.99, 0.9999 };
-    uint64_t *const k_out[3] = { &out->work_p50_ns, &out->work_p99_ns, &out->work_p9999_ns };
     for (uint32_t i = 0; i < TIMING_BUCKETS; i++)
         total += atomic_load_explicit(&t->work[i], memory_order_relaxed);
     out->blocks = total;
     out->work_max_ns = atomic_load_explicit(&t->work_max_ns, memory_order_relaxed);
     out->work_mean_ns = total ? atomic_load_explicit(&t->work_sum_ns, memory_order_relaxed) / total : 0;
     out->gap_max_ns = atomic_load_explicit(&t->gap_max_ns, memory_order_relaxed);
+    out->xrun_gap_max_ns = atomic_load_explicit(&t->xrun_gap_max_ns, memory_order_relaxed);
     out->backlog_max_frames = atomic_load_explicit(&t->backlog_max, memory_order_relaxed);
     out->short_writes = atomic_load_explicit(&t->short_writes, memory_order_relaxed);
-    for (int q = 0; q < 3 && total; q++) {
-        /* the smallest bucket with at least this share of the blocks at or below it */
-        const uint64_t want = (uint64_t)((double)total * k_q[q] + 0.999999);
-        uint64_t seen = 0;
-        for (uint32_t i = 0; i < TIMING_BUCKETS; i++) {
-            seen += atomic_load_explicit(&t->work[i], memory_order_relaxed);
-            if (seen >= want) {
-                *k_out[q] = timing_bucket_top(i);
-                break;
-            }
-        }
-        if (*k_out[q] > out->work_max_ns) *k_out[q] = out->work_max_ns;
-    }
+    out->work_p50_ns = timing_quantile(t->work, 0.5);
+    out->work_p99_ns = timing_quantile(t->work, 0.99);
+    out->work_p9999_ns = timing_quantile(t->work, 0.9999);
+    out->gap_p9999_ns = timing_quantile(t->gap, 0.9999);
+    if (out->work_p50_ns > out->work_max_ns) out->work_p50_ns = out->work_max_ns;
+    if (out->work_p99_ns > out->work_max_ns) out->work_p99_ns = out->work_max_ns;
+    if (out->work_p9999_ns > out->work_max_ns) out->work_p9999_ns = out->work_max_ns;
+    if (out->gap_p9999_ns > out->gap_max_ns) out->gap_p9999_ns = out->gap_max_ns;
 }
 
 static void timing_log(alsa_backend *b, bm_log_level level)
@@ -754,14 +777,16 @@ static void timing_log(alsa_backend *b, bm_log_level level)
     const double block_us = 1e6 * (double)b->info.block_frames / (double)b->info.sample_rate;
     bm_log(level,
            "alsa: %llu blocks of %.0f us: block time mean %.1f us, median %.1f, 99 %% %.1f, "
-           "99.99 %% %.1f, worst %.1f us; longest gap between blocks %.2f ms; most frames "
-           "waiting at a wake-up %llu beyond the block; %llu short writes; xruns %llu",
+           "99.99 %% %.1f, worst %.1f us; from block to block 99.99 %% %.2f ms, longest %.2f ms; "
+           "most frames waiting at a wake-up %llu beyond the block; %llu short writes; "
+           "xruns %llu (found up to %.2f ms after the block before)",
            (unsigned long long)t.blocks, block_us, (double)t.work_mean_ns / 1e3,
            (double)t.work_p50_ns / 1e3, (double)t.work_p99_ns / 1e3,
            (double)t.work_p9999_ns / 1e3, (double)t.work_max_ns / 1e3,
-           (double)t.gap_max_ns / 1e6, (unsigned long long)t.backlog_max_frames,
-           (unsigned long long)t.short_writes,
-           (unsigned long long)atomic_load_explicit(&b->xruns, memory_order_relaxed));
+           (double)t.gap_p9999_ns / 1e6, (double)t.gap_max_ns / 1e6,
+           (unsigned long long)t.backlog_max_frames, (unsigned long long)t.short_writes,
+           (unsigned long long)atomic_load_explicit(&b->xruns, memory_order_relaxed),
+           (double)t.xrun_gap_max_ns / 1e6);
 }
 
 static void supervisor_thread(void *arg)

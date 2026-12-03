@@ -54,6 +54,8 @@ typedef struct alsa_hw {
     uint32_t      period;       /* in: wanted wake-up size; out: the card's period */
     uint32_t      buffer_min;   /* in: the buffer must hold this many frames */
     uint32_t      buffer;       /* out: frames */
+    uint32_t      formats;      /* in: bit n = bm_pcm_format n may be chosen; */
+                                /* 0 = any (the hardware tests narrow it)    */
     bm_pcm_format format;       /* out: the best format the card offers */
     uint32_t      wake_frames;  /* in: wait() returns when this many frames */
                                 /* can be read / written (avail_min)       */
@@ -127,7 +129,10 @@ typedef struct alsa_timing {
     uint64_t blocks;              /* blocks of the master that went through */
     uint64_t work_mean_ns;        /* a block: read, the engine, write */
     uint64_t work_p50_ns, work_p99_ns, work_p9999_ns, work_max_ns;
-    uint64_t gap_max_ns;          /* longest time between two blocks' starts */
+    uint64_t gap_p9999_ns;        /* from one block's start to the next's */
+    uint64_t gap_max_ns;          /* the longest (not over an xrun)         */
+    uint64_t xrun_gap_max_ns;     /* the longest time from a block's start to */
+                                  /* the xrun that was found after it          */
     uint64_t backlog_max_frames;  /* most frames waiting beyond the block at a */
                                   /* wake-up (capture masters)                  */
     uint64_t short_writes;        /* blocks the playback buffer had no room for */
