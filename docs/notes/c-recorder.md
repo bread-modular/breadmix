@@ -94,22 +94,27 @@ fixed (64, 24) for format 1 and renames anything else to
 
 ## Measurements (development machine, HOST.md; NVMe, ext4)
 
-`make test-long`, 2026-12-03:
+`make test-long`, 2026-12-03, final run (the commit after the last code
+change), with other builds running on the machine:
 
 - **Long take.** 30 000 s (8 h 20 min) × 16 tracks (14 mono + 2 stereo, 18
   channels), 48 kHz / 24 bit, through dummy backend (fast, counter signal)
   → engine → recorder, flush interval 2 s, block 256. 1 440 000 000 frames
-  per track, 77.76 GB written in 101 s: 767 MB/s, 296 × real time (real
-  time needs 2.59 MB/s). Ring peak 50 % (that is the throttle's set point),
-  0 dropped blocks. All 16 files past 4 GiB and RF64. Read back with the
-  independent reader in 32 s: 25 920 000 000 samples, all exact. Files
-  removed afterwards.
-- **Crash.** 600 kills at a 100 ms flush interval (107 during take start,
-  315 while recording, 171 during stop, 7 after a clean stop), the recovery
-  pass itself killed 200 times: every take valid, tracks equal, sample
-  exact. 48 kills at the real 2 s interval: worst loss 1.85 s. (These
-  numbers are from before the "four times per interval" change; after it,
-  160-kill runs at 100 ms showed a worst loss of 43 ms.)
+  per track, 77.76 GB written in 115 s: 675 MB/s, 260 × real time (real
+  time needs 2.59 MB/s; earlier runs: 607 and 767 MB/s). Ring peak 50 %
+  (that is the throttle's set point), 0 dropped blocks. All 16 files past
+  4 GiB and RF64. Read back with the independent reader in 37 s:
+  25 920 000 000 samples, all exact. Files removed afterwards.
+- **Crash.** 600 kills at a 100 ms flush interval (134 during take start,
+  292 while recording, 169 during stop, 5 after a clean stop), the recovery
+  pass itself killed 206 times: 524 takes recovered, every one valid,
+  tracks equal, 444.6 million samples exact. Loss: mean 15.3 ms, worst
+  200.9 ms. That worst case is longer than the 100 ms interval: the run
+  came straight after the 77 GB take, with the kernel still writing it
+  back, and one slow `fdatasync` keeps the disk thread for its whole
+  length. The test allows interval + 250 ms for that reason. (Quiet
+  machine, 160 kills: worst 43 ms.) 48 kills at the real 2 s interval:
+  mean 149 ms, worst 482 ms, 159.9 million samples exact.
 - **Real full disk** (32 MiB tmpfs in a user namespace): low-space stop with
   an 8 MiB reserve left 6.7 MiB free and never saw an error; without a
   reserve the take hit `ENOSPC` and was valid up to its common length.
