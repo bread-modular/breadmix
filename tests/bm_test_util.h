@@ -13,6 +13,23 @@
 #include <string.h>
 
 /*
+ * 1 when the test is built with AddressSanitizer or ThreadSanitizer.  What
+ * a test measures of the machine (page faults, resident memory, whether
+ * mlock did anything: the sanitizers ignore it) is then the sanitizer's
+ * and not the code's; such a check is left out there, the code still runs.
+ */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define BM_TEST_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define BM_TEST_SANITIZED 1
+#endif
+#endif
+#ifndef BM_TEST_SANITIZED
+#define BM_TEST_SANITIZED 0
+#endif
+
+/*
  * Creates a fresh empty directory "<tmp>/breadmix-test-<tag>-<unique>" and
  * writes its path to buf.  <tmp> is $BM_TEST_TMPDIR, else $TMPDIR, else
  * /tmp.  Point BM_TEST_TMPDIR at a real disk for tests that write

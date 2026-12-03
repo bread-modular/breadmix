@@ -183,7 +183,7 @@ typedef struct take_check {
     bool     equal;             /* every file has it */
     uint64_t log_records, log_bad, log_last_frame, log_key0;
     bool     log_there;
-    char     what[200];
+    char     what[256];
 } take_check;
 
 /* Every track file of a take: valid, of one length, and the counter signal

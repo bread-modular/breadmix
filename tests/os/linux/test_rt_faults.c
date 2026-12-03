@@ -44,7 +44,7 @@ BM_TEST(ring_is_in_memory_when_it_is_created)
     }
     const long took = faults() - before;
     printf("   %d MiB ring, first trip round: %ld page faults\n", MB, took);
-    BM_CHECK(took <= 2);     /* a calloc'ed ring takes 16384 */
+    if (!BM_TEST_SANITIZED) BM_CHECK(took <= 2);     /* a calloc'ed ring takes 16384 */
     bm_ring_destroy(r);
 }
 
@@ -61,7 +61,7 @@ BM_TEST(control_queue_is_in_memory_when_it_is_created)
     }
     const long took = faults() - before;
     printf("   queue of 131072 messages, first trip round: %ld page faults\n", took);
-    BM_CHECK(took <= 2);
+    if (!BM_TEST_SANITIZED) BM_CHECK(took <= 2);
     bm_ctlq_destroy(q);
 }
 
@@ -136,7 +136,7 @@ BM_TEST(audio_thread_takes_no_page_fault_in_the_first_trip_round_the_recorder_ri
            "%ld page faults on the audio thread (most in one block: %ld, block %llu)\n",
            10000.0 * BLOCK / 48000.0, took, worst, (unsigned long long)worst_at);
     /* With an untouched ring it is one fault per 4 KiB: 32000 of them. */
-    BM_CHECK(took <= 8);
+    if (!BM_TEST_SANITIZED) BM_CHECK(took <= 8);     /* a sanitizer's shadow memory faults on its own */
 
     BM_CHECK_EQ_I(bm_app_stop(app), BM_OK);
     for (int i = 0; i < 400; i++) {

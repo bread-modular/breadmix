@@ -423,17 +423,25 @@ BM_TEST(a_muted_track_stays_silent_when_it_is_changed)
     BM_REQUIRE(bm_app_engine_start(app) == BM_OK);
     static bm_app_event ev[64];
     static bm_meter_snapshot snap;
-    const uint64_t until = bm_time_ns() + 300ull * 1000000ull;
+    bm_status *st = malloc(sizeof *st);
+    BM_REQUIRE(st != NULL);
+    /* At least 4000 changes and for at least 0.3 s, and until the stream
+     * has done 1000 blocks beside them (under a sanitizer that takes
+     * longer: the count decides, not the clock). */
+    const uint64_t t0 = bm_time_ns(), until = t0 + 300ull * 1000000ull, give_up = t0 + 60ull * 1000000000ull;
     int changes = 0;
-    for (int i = 0; i < 4000 || bm_time_ns() < until; i++, changes++) {
+    uint64_t blocks_done = 0;
+    for (int i = 0; (i < 4000 || bm_time_ns() < until || blocks_done <= 1000) && bm_time_ns() < give_up; i++, changes++) {
         BM_REQUIRE(bm_app_track_configure(app, id, NULL, (uint8_t)(1 + i % 2), NULL) == BM_OK);
         while (bm_app_poll(app, ev, 64) > 0) {
         }
         while (bm_app_read_meters(app, &snap)) {
         }
+        if (i % 64 == 63) {
+            bm_app_get_status(app, st);
+            blocks_done = st->engine.blocks;
+        }
     }
-    bm_status *st = malloc(sizeof *st);
-    BM_REQUIRE(st != NULL);
     bm_app_get_status(app, st);
     BM_CHECK(st->engine.blocks > 1000);
     BM_CHECK_EQ_U(st->engine.ctl_dropped, 0);

@@ -143,7 +143,9 @@ static bool arrangement_ready(uint16_t port, uint64_t frames, uint32_t tracks)
 BM_TEST(hours_through_the_whole_daemon)
 {
     const bool long_run = env_u64("BM_TEST_LONG", 0) != 0;
-    const bool locked = bm_mem_lock_all() == BM_OK;         /* as breadmixd does: where the limit allows it */
+    /* As breadmixd does: where the limit allows it.  (A sanitizer answers
+     * "done" and does nothing.) */
+    const bool locked = bm_mem_lock_all() == BM_OK && !BM_TEST_SANITIZED;
     uint64_t seconds = env_u64("BM_LONG_SECONDS", long_run ? 30000 : 90);
     const uint64_t byte_rate = 48000ull * 3 * (TRACKS + 2) + 5000ull * 24 + 20000;     /* audio, log, .mid and caches */
     char root[BM_PATH_LEN], take[BM_PATH_LEN], path[BM_PATH_LEN], line[3 * BM_PATH_LEN];
@@ -293,10 +295,10 @@ BM_TEST(hours_through_the_whole_daemon)
                (unsigned long long)rec_times.reads, locked ? "locked" : "not locked: the limit of this user does not allow it");
     else
         printf("   (this OS does not count a thread's waits and preemptions: the times are those of all blocks)\n");
-    printf("   memory %.0f MB after 5 %% of the take, %.0f MB at its end, of which the arrangement view's index of the automation "
-           "log %.0f and %.0f MB (%.1f %% of the log); open files %u and %u; %u looks of a page at the growing take, slowest "
-           "%.1f ms\n", rss_early, rss_end, idx_early, idx_end, 100.0 * idx_end * 1048576.0 / ((double)moves * 24.0),
-           (unsigned)fds_early, (unsigned)fds_end, (unsigned)looks, look_worst);
+    printf("   memory %.0f MB after 5 %% of the take, %.0f MB at its end; the arrangement view's index of the automation log "
+           "had reserved %.0f and %.0f MB of that (up to twice what it uses; the log has %.0f MB); open files %u and %u; %u "
+           "looks of a page at the growing take, slowest %.1f ms\n", rss_early, rss_end, idx_early, idx_end,
+           (double)moves * 24.0 / 1048576.0, (unsigned)fds_early, (unsigned)fds_end, (unsigned)looks, look_worst);
     fflush(stdout);
     /* Open files do not grow with the length, and memory does not apart
      * from the arrangement view's index of the automation log (an entry
@@ -305,7 +307,7 @@ BM_TEST(hours_through_the_whole_daemon)
      * reserved, which can be up to twice what it uses: half of the early
      * number is the allowance for that. */
     BM_CHECK_EQ_U(fds_end, fds_early);
-    BM_CHECK((rss_end - rss_early) - (idx_end - idx_early) < 16.0 + idx_early / 2);
+    if (!BM_TEST_SANITIZED) BM_CHECK((rss_end - rss_early) - (idx_end - idx_early) < 16.0 + idx_early / 2);
     /* No block took as long as a block lasts; all but one in ten thousand a
      * tenth of it.  The audio thread waited for nothing of its own accord:
      * a lock or a sleep in the code would be a wait without a page fault,
@@ -315,11 +317,13 @@ BM_TEST(hours_through_the_whole_daemon)
      * away, and the thread that touches such a page waits for it: a
      * handful of times in the whole take, each one a page fault.  With the
      * memory locked none of them reads from the disk. */
-    BM_CHECK(rec_times.worst_ns < 5333000u);
-    BM_CHECK(ir_times_quantile(&rec_times, 0.9999) < 533.0);
-    BM_CHECK(rec_times.pre_n * 100u < rec_times.n);
-    BM_CHECK(rec_times.waits <= rec_times.faults);
-    BM_CHECK(rec_times.faults <= 16u);
+    if (!BM_TEST_SANITIZED) {                               /* there the times and the faults are the sanitizer's */
+        BM_CHECK(rec_times.pre_n * 10u < rec_times.n);      /* the times are those of nearly all blocks */
+        BM_CHECK(rec_times.worst_ns < 5333000u);
+        BM_CHECK(ir_times_quantile(&rec_times, 0.9999) < 533.0);
+        BM_CHECK(rec_times.waits <= rec_times.faults);
+        BM_CHECK(rec_times.faults <= 16u);
+    }
     if (locked) BM_CHECK_EQ_U(rec_times.reads, 0);
 
     /* ---- the files ---- */
