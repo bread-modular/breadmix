@@ -51,7 +51,7 @@ This file has what was measured, what was changed elsewhere and what is open.
   first 5 % and at the end. Seek 2.3 ms at worst. `.mid` 0.59 GB, made in
   6.1 s without more memory. The mixer was not in this run.
 - **In real time** the queue covers 25 s of a disk that does not answer at
-  5100 moves a second; a single 7-bit fader moved by hand sends 100 to 300.
+  5100 moves a second (131072 places).
 - **kill -9**, 120 runs on ext4 (`BM_TEST_LONG=1`): 1 132 984 moves compared,
   all an exact prefix. At worst the log ended 26.7 ms before the audio that
   was kept. Audio lost: 490.7 ms at worst, which is the recorder's.
