@@ -87,6 +87,8 @@ struct bm_app {
     uint64_t     auto_dropped;      /* bm_automation_dropped when it started */
     bm_frames_t  rec_start;         /* where it lies on the timeline */
     bool         rec_stop_asked;    /* the recorder gave up; a stop is on its way */
+    uint32_t     dev_gone;          /* bit k: device k was last seen absent */
+    uint64_t     dev_watch_ns;      /* when the devices are looked at next */
     bool         state_due;         /* a seek whose automation state is to be shown */
     /* Parameters the user moved since the play began (under vlock: a
      * controller sets them too): the engine replays them no more
@@ -818,6 +820,32 @@ static void transport_step_locked(bm_app *a)
 
 static void take_learned_locked(bm_app *a);
 
+/* A sound card that went away or came back while the engine runs (phase
+ * 4b): the status has it, but the user is told as well.  The engine and a
+ * take go on meanwhile (ARCHITECTURE.md, section 10). */
+static void watch_devices_locked(bm_app *a)
+{
+    const uint64_t now = bm_time_ns();
+    if (!a->running || now < a->dev_watch_ns) return;
+    a->dev_watch_ns = now + 100u * 1000000u;
+    bm_audio_stats st;
+    a->cfg.audio->vt->get_stats(a->cfg.audio, &st);
+    for (uint32_t k = 0; k < st.n_devices && k < BM_MAX_DEVICES; k++) {
+        const bool was_gone = (a->dev_gone >> k) & 1u;
+        if (st.dev[k].present == !was_gone) continue;
+        a->dev_gone ^= 1u << k;
+        const char *role = k == 0 ? "the clock master" : "an input card";
+        if (!st.dev[k].present)
+            notice_locked(a, BM_LOG_ERROR,
+                          "Sound card %s (%s) stopped responding: %s%s", a->info.device_ids[k], role,
+                          k == 0 ? "nothing is heard and its inputs are silent"
+                                 : "its inputs are silent",
+                          a->rec_take ? "; the take goes on" : "");
+        else
+            notice_locked(a, BM_LOG_INFO, "Sound card %s is back", a->info.device_ids[k]);
+    }
+}
+
 static void drain_engine_events_locked(bm_app *a)
 {
     take_learned_locked(a);
@@ -884,6 +912,7 @@ static void drain_engine_events_locked(bm_app *a)
     }
 
     transport_step_locked(a);
+    watch_devices_locked(a);
 }
 
 /* ------------------------------------------------------------------------
@@ -981,6 +1010,8 @@ static int engine_start_locked(bm_app *a)
     bm_mutex_lock(a->vlock);
     a->running = true;
     bm_mutex_unlock(a->vlock);
+    a->dev_gone = 0;
+    a->dev_watch_ns = 0;
     bm_tp_init(&a->tp);
     a->open_take = 0;
     a->rec_take = 0;
