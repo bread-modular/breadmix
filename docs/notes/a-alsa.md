@@ -130,8 +130,8 @@ A stream that delivers nothing for a second is restarted (`DROP`,
 - **PipeWire holding the device.** At the time of the tests it had the card
   closed. `EBUSY` was produced for real by opening the card a second time
   from a second backend (`hw_duplex`).
-- **Input levels.** The codec's capture as found (mixer untouched) clips;
-  the tests only report the peaks.
+- **Input levels.** The codec's capture as found (mixer untouched) reaches
+  full scale; the tests only report the peaks.
 
 ## Changes outside phase a's files
 

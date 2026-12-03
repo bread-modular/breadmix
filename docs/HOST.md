@@ -174,8 +174,9 @@ alone.
   asking for 44100 or 96000 gives `BM_ERR_UNSUPPORTED`.
 - The codec accepts a period of exactly the block for 32, 64, 128, 256 and
   1024 frames, with a buffer of 16 periods, and links capture to playback.
-- Its capture samples have 16 significant bits (in S32_LE, on top). As
-  found, the capture level clips (some boost is on in the mixer).
+- Its capture arrives as S32_LE with the low byte zero in every sample
+  looked at (24 bits, on top). As found, the capture signal reaches full
+  scale and clips; the mixer was not looked at, so why is not known.
 - PipeWire had the device closed during the tests. When it holds it, the
   backend reports `BM_ERR_BUSY`; the hardware tests then skip.
 - `sudo` asks for a password here, so `snd-aloop` could not be loaded: no
