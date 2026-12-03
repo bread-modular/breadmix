@@ -432,7 +432,7 @@ BM_TEST(riff_and_rf64_files_play_together)
 BM_TEST(recovered_take_plays)
 {
     fixture f;
-    bm_log_set_level(BM_LOG_ERROR);                     /* the recovery pass reports what it did */
+    bm_log_set_level(BM_LOG_ERROR);                     /* the recovery pass says what it did */
     BM_REQUIRE(fixture_open(&f, 256, 500));
     const pbt_track tracks[] = { { f.id[0], 1 }, { f.id[1], 2 }, { f.id[2], 1 } };
     BM_REQUIRE(bm_fs_mkdir_p(f.dir) == BM_OK);
