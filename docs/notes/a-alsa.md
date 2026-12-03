@@ -113,6 +113,21 @@ are atomics, and ThreadSanitizer runs the unplug tests.
 
 A stream that delivers nothing for a second is restarted (`DROP`,
 `PREPARE`, `START`) like an xrun; if that fails it counts as gone.
+A master that restarts and still delivers nothing (a card waiting for a
+word clock) counts as gone after two such restarts, so that the engine's
+clock runs on. After every break in the master's stream the other cards'
+drift correctors re-centre (`bm_drift_pull_reset`), so the break does not
+stay in their buffers as delay.
+
+A master without capture is paced by its playback stream: it wakes when
+the queue is down to the prefill (`alsa_hw.queue_frames`), not whenever a
+block fits, which would fill the whole deep buffer.
+
+These came from a code review after the tests were written. The existing
+tests pass with them, but none of them has a test of its own yet: the
+playback-only queue depth, the stuck master, the re-centre after a short
+master xrun, a slave period longer than the block, and the drift loop
+after hours of lock (bounded `lock_age`, no integrator windup).
 
 ## Not verified on this machine
 
