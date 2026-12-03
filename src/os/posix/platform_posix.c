@@ -234,6 +234,7 @@ int bm_thread_self_usage(bm_thread_usage *out)
     struct rusage u;
     if (getrusage(RUSAGE_THREAD, &u) != 0) return map_errno(errno);
     out->page_faults = (uint64_t)u.ru_minflt + (uint64_t)u.ru_majflt;
+    out->page_reads = (uint64_t)u.ru_majflt;
     out->waits = (uint64_t)u.ru_nvcsw;
     out->preempted = (uint64_t)u.ru_nivcsw;
     return BM_OK;

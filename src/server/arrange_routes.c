@@ -51,6 +51,11 @@ void bm_server_arrange_destroy(bm_server *s)
     s->arrange = NULL;
 }
 
+size_t bm_server_arrange_index_bytes(bm_server *s)
+{
+    return s && s->arrange ? bm_arrange_index_bytes(s->arrange->a) : 0;
+}
+
 void bm_server_arrange_changed(bm_server *s)
 {
     if (s->arrange) s->arrange->changed = true;

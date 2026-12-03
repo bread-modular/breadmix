@@ -58,6 +58,13 @@ int bm_server_start(bm_server *s);
 /* GLUE.  The port it listens on (after start). */
 uint16_t bm_server_port(bm_server *s);
 
+/* Any thread.  Bytes of memory the arrangement view holds for its indexes
+ * of the automation logs: the one part of the daemon's memory that grows
+ * with what is recorded (an entry per lane that moves in every 512 records
+ * of a log; nothing until a page asks for the view).  For a status line and
+ * for tests. */
+size_t bm_server_arrange_index_bytes(bm_server *s);
+
 /* GLUE.  Closes every connection and joins the thread (it may finish a
  * command that is being carried out first).  NULL and "not started" are
  * allowed. */

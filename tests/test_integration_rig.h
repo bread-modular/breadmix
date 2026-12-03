@@ -93,7 +93,7 @@ typedef struct ir_times {
     uint32_t hist[IR_HIST];
     uint64_t n, worst_ns, sum_ns, worst_block;
     uint64_t pre_n, pre_worst_ns;         /* blocks with the CPU taken away */
-    uint64_t waits, faults;               /* inside blocks, all of them */
+    uint64_t waits, faults, reads;        /* inside blocks, all of them */
     bool     usage;                       /* the OS counts per thread */
 } ir_times;
 
@@ -104,6 +104,7 @@ static inline void ir_times_add(ir_times *t, uint64_t ns, uint64_t block, const 
         t->usage = true;
         t->waits += u1->waits - u0->waits;
         t->faults += u1->page_faults - u0->page_faults;
+        t->reads += u1->page_reads - u0->page_reads;
         if (u1->preempted != u0->preempted) {
             t->pre_n++;
             if (ns > t->pre_worst_ns) t->pre_worst_ns = ns;
@@ -377,6 +378,7 @@ static inline bool ir_open_rig(irig *r, const char *root, const char *web, uint3
     r->tap.vt = &k_ir_vtbl;
     r->hash_cap = hash_blocks;
     r->hash = calloc(hash_blocks ? hash_blocks : 1, sizeof *r->hash);
+    if (r->hash) bm_mem_touch(r->hash, (size_t)(hash_blocks ? hash_blocks : 1) * sizeof *r->hash);   /* not memory that grows */
     if (!r->dummy || !r->midi || !r->hash) return false;
     bm_mem_touch(r->hash, (size_t)(hash_blocks ? hash_blocks : 1) * sizeof *r->hash);
 

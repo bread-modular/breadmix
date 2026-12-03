@@ -111,6 +111,7 @@ bm_thread_prio bm_thread_set_self_priority(bm_thread_prio prio);
  */
 typedef struct bm_thread_usage {
     uint64_t page_faults;   /* with and without a read from the disk */
+    uint64_t page_reads;    /* those of them that had to read from the disk */
     uint64_t waits;         /* the thread gave the CPU up: a lock, a sleep, a read */
     uint64_t preempted;     /* the CPU was taken from it */
 } bm_thread_usage;
