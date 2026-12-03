@@ -8,7 +8,7 @@
 // ARR_RIG=<path>                   another build of the rig
 // Exit status 0 only if every check passed and the console stayed free of errors and warnings.
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,8 +118,16 @@ try {
       await settled(60000);
       await shot("long-deep");
       const d = await measure("scroll, milliseconds in sight", SCROLL);
-      for (const r of [a, b, c, d]) ok(r.fps > 40, `${r.fps} frames a second`);
-      return "";
+      // a large window, lanes as low as they go: nearly everything is in sight at once
+      await f.viewport(2560, 1440);
+      await f.eval("(breadmix.arrange.setLaneDefault(28), breadmix.arrange.fit(), 1)");
+      await settled(60000);
+      await shot("long-large");
+      const e = await measure("2560 x 1440, lowest lanes: scroll", SCROLL), g = await measure("2560 x 1440, lowest lanes: zoom", ZOOM);
+      for (const r of [a, b, c, d, e, g]) ok(r.fps > 40, `${r.fps} frames a second`);
+      const status = await readFile(`/proc/${rig.pid}/status`, "utf8").catch(() => "");
+      const mb = (k) => Math.round(Number(new RegExp(`${k}:\\s+(\\d+)`).exec(status)?.[1] ?? 0) / 1024);
+      return `the whole daemon's memory: ${mb("VmRSS")} MB, at most ${mb("VmHWM")} MB`;
     });
   } else {
     await open();
@@ -181,6 +189,7 @@ try {
       ok(a[1] > 0 && b[1] > a[1] + 20, `automation columns ${a[1]} -> ${b[1]}`);
       const late = await arr("({ shown: s.take(t.recording_take).tracks[0].frames, at: breadmix.transport.frame })");
       await shot("recording");
+      await measure("while recording", "", 120);
       await f.eval("clearInterval(window.ride)");
       await sleep(600);
       await f.click("#stop");
