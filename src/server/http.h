@@ -21,6 +21,7 @@ typedef struct bm_http_str {
 typedef struct bm_http_request {
     bm_http_str method;
     bm_http_str path;              /* starts with '/'; without the query */
+    bm_http_str query;             /* after the '?'; empty if there is none */
     unsigned    minor;             /* HTTP/1.<minor>: 0 or 1 */
     unsigned    n_headers;
     struct {

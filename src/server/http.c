@@ -73,6 +73,7 @@ static int parse_request_line(bm_http_str line, bm_http_request *req)
         if ((unsigned char)t.s[i] <= 0x20 || (unsigned char)t.s[i] >= 0x7F) return -400;
     const char *query = memchr(t.s, '?', t.len);
     req->path = (bm_http_str){ t.s, query ? (size_t)(query - t.s) : t.len };
+    req->query = query ? (bm_http_str){ query + 1, t.len - req->path.len - 1 } : (bm_http_str){ "", 0 };
 
     bm_http_str v = { sp2 + 1, (size_t)(end - sp2 - 1) };
     if (v.len != 8 || memcmp(v.s, "HTTP/", 5) != 0 || v.s[6] != '.') return -400;
