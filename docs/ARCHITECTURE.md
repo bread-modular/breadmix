@@ -119,46 +119,135 @@ control side (`bm_app`) uses one mutex; the audio thread never sees it.
 ## 5. The mixer graph
 
 ```
- track:   source ─> [inserts] ─> mute/solo ─┬─> fader ─> pan ─┬─> master sum   (if to_master)
-                                            │                 └─> send k (post-fader) ─┐
-                                            └─> send k (pre-fader) ────────────────────┤
-                                                                                       ▼
- bus k:   sum of sends k ─> [inserts] ─> mute/solo ─> fader ─> balance ─────────> master sum
+ track:   source ─> [inserts] ─┬─> direct gate ─> fader ─> pan ─┬─> to_master ─> master sum
+                               │                                └─> send k, post-fader ─> send gate k ─┐
+                               └─> send k, pre-fader (centre pan) ──────────────────> send gate k ─────┤
+                                                                                                       ▼
+ bus k:   sum of sends k ─> [inserts] ─> bus gate ─> fader ─> balance ─────────────────────────> master sum
  master:  sum ─> [inserts] ─> mute ─> fader ─> out_left, out_right
 ```
 
-Definitions the mixer phase (b) implements:
+A *gate* is the place where mute and solo act: open (1) or closed (0), never
+a level. The mixer (`src/mixer/mixer.c`, phase b) implements exactly this:
 
 - **Source**: what the engine hands the mixer for the track: the live input,
   the take, or silence. The recorder taps the live input before the inserts.
+  The mixer never writes to a source buffer (it copies it before the
+  inserts), so what is recorded cannot be changed by anything in the mixer.
 - **Channels**: a track is mono or stereo; buses and the master are stereo.
 - **Fader and send levels** are in dB, `BM_GAIN_MIN_DB` (−60) to
   `BM_GAIN_MAX_DB` (+12). −60 is "off": the gain is exactly 0.
-  `bm_db_to_gain` is the one conversion.
-- **Pan**, −1..+1. Mono track: constant power, `L = cos(θ)`, `R = sin(θ)`,
-  `θ = (pan + 1)·π/4` (−3 dB at centre). Stereo track and bus: balance, the
-  channel on the far side is attenuated linearly to 0 at the extreme, centre
-  is unity on both.
-- **Sends** are post-fader, post-pan by default (stereo into the stereo bus).
-  A pre-fader send (`BM_PARAM_SEND_PRE`) takes the signal after the inserts
-  and the mute, before the fader, at centre pan.
-- **Mute** silences the track's output and all its sends.
-- **Solo** is solo-in-place: while any track is soloed, tracks that are not
-  soloed are silent (output and sends). Buses solo among themselves the same
-  way, independently of the tracks. The master has no solo.
+  `bm_db_to_gain` is the one conversion. At 0 dB everywhere a signal passes
+  bit for bit.
+- **Pan**, −1..+1 (`bm_mixer_pan_gains`). Mono track: constant power,
+  `L = cos(θ)`, `R = sin(θ)`, `θ = (pan + 1)·π/4`: −3.01 dB on both sides at
+  the centre, exactly 1 and 0 at the ends. Stereo track and bus: balance,
+  the channel on the far side is attenuated linearly to 0 at the extreme,
+  centre is unity on both.
+- **Sends**, one per bus, are post-fader, post-pan by default (stereo into
+  the stereo bus). A pre-fader send (`BM_PARAM_SEND_PRE`) takes the signal
+  after the inserts, before the fader, at centre pan: a mono track at −3 dB
+  to both sides, a stereo track left to left and right to right at unity.
+  Both kinds pass the send gate, so a muted track sends nothing.
 - **`to_master`** (default on): the track's own post-fader output feeds the
   master. Switched off, the track reaches the master only through buses.
-- **Smoothing.** Every gain the audio passes through is a per-sample linear
-  ramp from the old to the new value over 20 ms (10 ms for mute and solo),
-  restarted when a new target arrives. No gain changes instantly: that is
-  what prevents zipper noise and clicks.
-- **Meters.** For every strip the peak absolute sample since the previous
-  snapshot: track input (pre-insert, the recorded level), track output
-  (post-fader, post-pan), bus output, master output (`bm_meters.h`).
+- **Mute** closes every gate of its strip: a muted track's direct output and
+  all its sends (pre-fader ones too), a muted bus's output, the master's
+  output. Mute wins over solo.
+- **Solo**: section 5.1.
+- **Insert chains**: `bm_insert_chain_process` is called for every strip
+  that is switched on, at the place the picture shows, on the strip's
+  channel count; also when the strip's input is silent, if a slot is
+  occupied (an effect may have a tail).
+- **Meters** (`bm_meters.h`). For every strip, since the previous snapshot:
+  the peak absolute sample, the RMS, and the number of samples beyond full
+  scale (clip detection; not zero exactly when the peak is above 1.0).
+  Measured at: track input (the source, before the inserts: the level that
+  is recorded), track output (after gate, fader and pan, whatever
+  `to_master` says), bus output (after the bus fader and balance), master
+  output (what goes to the card).
+- **What is a signal.** A sample whose magnitude is below `BM_MIX_FLOOR`
+  (10⁻¹⁵, −300 dBFS) or above `BM_MIX_CEIL` (10⁹), or that is not a number,
+  is silence: every strip's input maps it to 0 (the track's source, and
+  again after an occupied insert chain; the bus and master sums after their
+  inserts). A gain coefficient below −200 dB is 0. With these two rules no
+  operation in the mixer can meet or produce a denormal number, so there are
+  no denormal slowdowns on any CPU and the floating-point mode is never
+  touched; NaN and Inf from a broken source or effect stop at the strip they
+  come from. No sample of a real signal is changed.
 
 The mixer allocates all `BM_MAX_TRACKS` and `BM_MAX_BUSES` strips at creation.
 Adding a track is a `BM_CTL_TRACK_CONFIG` message that switches a slot on;
-nothing is allocated or freed while audio runs.
+nothing is allocated or freed while audio runs. A strip switched on starts
+from the model's defaults (0 dB, centre, sends off) and fades in from
+silence; the parameter messages that follow its configuration set the real
+values. A strip switched off fades out; a bus that has gone takes the sends
+to its slot with it. A configuration message that repeats what the slot
+already is (the controller re-sends it when the input routing changes)
+changes nothing.
+
+### 5.1 Solo
+
+Solo is solo-in-place and **additive**: each soloed strip adds what a mixing
+engineer expects to hear from it, and nothing else is heard.
+
+- Soloing a **track** means: this track, directly and through every bus it
+  sends to (its reverb stays with it).
+- Soloing a **bus** means: this bus, with everything that feeds it. The dry
+  tracks are not heard, only what they send to that bus.
+
+The exact rules. *Soloed* means the solo switch is on and the strip is
+switched on (a strip that is removed stops soloing). *Solo is active* when
+at least one track or bus is soloed.
+
+| Gate | Solo not active | Solo active |
+|---|---|---|
+| track *t* direct (to the master) | open | open if *t* is soloed |
+| send of track *t* to bus *k* (pre- or post-fader) | open | open if *t* is soloed or *k* is soloed |
+| bus *k* output | open | open if *k* is soloed or any track is soloed |
+
+and in every case a gate is closed while its strip is **muted** (the track
+for the first two rows, the bus for the third). A muted strip that is soloed
+is silent itself and still silences the others. The master has no solo.
+
+What follows from the table:
+
+| Soloed | Heard at the master |
+|---|---|
+| track A | A direct; A through every bus it sends to. No other track, neither directly nor in any bus. |
+| tracks A and B | the same for both |
+| bus 1 | bus 1 carrying the sends of all (unmuted) tracks. No direct track output, no other bus. |
+| buses 1 and 2 | both buses with all their sends; no direct track output |
+| track A and bus 1 | A direct; A through every bus it sends to; every other track's send to bus 1 |
+
+Solo changes what is heard, never what is recorded (the tap is before the
+mixer). The solo switches themselves are automated like the faders.
+
+### 5.2 Smoothing and timing
+
+- **One coefficient per path.** Every way a signal can go (a track side to
+  its output, that output to the master, a track side to a bus side, a bus
+  side to the master, the master) has one gain coefficient: the product of
+  the gate, fader, pan and send level on it. A coefficient is recomputed
+  from the parameter values whenever one of them changes, never updated
+  incrementally, so the mixer's state cannot drift from the values however
+  long it runs.
+- **Ramps.** The audio never sees a coefficient jump: it moves on a
+  per-sample linear ramp from the value it has to the new one. The *n*-th
+  sample after the change has the gain `old + (new − old)·n / N`, the *N*-th
+  is the new value exactly. *N* is 20 ms for fader, pan, send level, send
+  mode and `to_master`, 10 ms for mute, solo and a strip switched on or off
+  (`bm_mixer_ramp_frames`). A new target during a ramp restarts it from
+  where the gain is; the same target again does not. That is what prevents
+  zipper noise and clicks.
+- **When.** A message with `BM_FRAME_NOW` (everything from the control
+  queue) starts its ramp on the first sample of the next block. A parameter
+  message stamped with a frame (replayed automation, section 6) starts its
+  ramp on exactly that sample: the mixer keeps stamped changes in frame
+  order (up to `BM_MIX_MAX_TIMED`) and mixes the block in segments that end
+  where one is due. The mix therefore does not depend on the block size: the
+  same changes at the same frames give the same output samples, bit for
+  bit, at any block size.
 
 ## 6. The clock model
 
@@ -533,7 +622,7 @@ wildcard, so nobody needs to edit it.
 |---|---|---|
 | **1** (done) | `Makefile`, `.gitignore`, `README.md`, `docs/*.md`, `docs/notes/README.md`, `tests/bm_test.h`, `tests/bm_test_util.h`, the shared headers `bm_types.h bm_ring.h bm_ctl.h bm_platform.h bm_util.h bm_audio_backend.h bm_audio_dummy.h bm_midi_backend.h bm_insert.h bm_meters.h bm_model.h`, `src/core/`, `src/os/posix/`, `src/backend/`, tests `test_ring test_ctl test_platform test_dummy test_insert test_model` | — |
 | **a** Linux ALSA + drift | `include/breadmix/bm_resample.h`, `src/os/linux/audio/`, `src/resample/`, `tests/test_resample*.c`, `tests/os/linux/test_alsa*.c` | `src/os/linux/audio/alsa_stub.c`, `src/resample/resample_stub.c` |
-| **b** mixer | `include/breadmix/bm_mixer.h`, `src/mixer/`, `tests/test_mixer*.c` | `src/mixer/mixer_stub.c` |
+| **b** mixer (done) | `include/breadmix/bm_mixer.h`, `src/mixer/`, `tests/test_mixer*.c`, `tests/test_mixer_rig.h` | — (`src/mixer/mixer.c` replaced the stub) |
 | **c** recorder, RF64, recovery | `include/breadmix/bm_recorder.h`, `bm_rf64.h`, `src/recorder/`, `tests/test_rf64*.c`, `tests/test_recorder*.c`, `tests/test_recover*.c` | `src/recorder/recorder_stub.c` |
 | **d** server, JSON, sessions | `include/breadmix/bm_server.h`, `bm_json.h`, `bm_session.h`, `src/server/`, `src/json/`, `src/session/`, `tests/test_json*.c`, `test_session*.c`, `test_http*.c`, `test_ws*.c`, `test_sha1*.c`, `test_base64*.c`, `test_server*.c` | `src/server/server_stub.c`, `src/json/json_stub.c`, `src/session/session_stub.c` |
 | **e** web UI | `web/` | `web/index.html` (placeholder) |
@@ -629,6 +718,15 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
 - `make san` (AddressSanitizer + UBSan) and `make tsan` (ThreadSanitizer)
   run the same. The two-thread tests of the ring, the control queue, the
   engine and the controller exist for `tsan`.
+- The mixer's tests run with the rest: `tests/test_mixer.c` (exact values),
+  `tests/test_mixer_bench.c` (prints the cost of one block for 64 tracks and
+  8 buses at every block size and rate; `BM_BENCH_MS` for longer runs) and
+  `tests/test_mixer_soak.c` (two hours of audio through the dummy backend,
+  the engine and the mixer with random changes, six minutes under a
+  sanitizer; `BM_SOAK_HOURS=24 BM_SOAK_TRACKS=64` for a long one). The soak
+  asserts no NaN, Inf or denormal in the output and the meters, no slowdown
+  on denormal input, and no drift: at every checkpoint a mixer made from the
+  parameter values alone must produce the same bits.
 - `make soak`: eight hours of 16 tracks through the dummy backend in fast
   mode. In phase 1 this exercises the engine, queues and controller (about
   half a minute on the development machine). Phase h extends it to record to
@@ -677,3 +775,18 @@ not by accident.
     port.
 13. **PipeWire is not negotiated with** (that would need D-Bus). A device it
     holds is reported busy; see HOST.md.
+
+Taken in phase b (the mixer):
+
+14. **Solo is additive across tracks and buses** (section 5.1): a soloed
+    bus is heard with everything that feeds it and silences the dry tracks;
+    a soloed track keeps the buses it feeds. Phase 1 had the buses solo
+    among themselves only, which left the dry tracks audible under a soloed
+    bus.
+15. **Signals below −300 dBFS are silence** (section 5), instead of setting
+    a flush-to-zero CPU mode: portable, and it also stops NaN and Inf.
+16. **Replayed automation is sample-accurate** (sections 5.2 and 6); live
+    changes stay on block boundaries.
+17. **The meter snapshot carries RMS and clip counts** besides the peaks.
+    Version 1 of the binary meter frame still sends the peaks only.
+18. **Strips fade** in and out in 10 ms when they are added or removed.

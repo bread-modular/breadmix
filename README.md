@@ -17,10 +17,10 @@ repository. Linux first, macOS next, Windows later.
 
 The shared interfaces, the lock-free primitives, the platform layer, a dummy
 audio backend, the realtime engine and the controller are implemented and
-tested. The mixer, recorder, playback, automation, MIDI, server and web UI
-are documented interfaces with stubs; the daemon runs, mixes silence and
-records nothing yet. See `docs/ARCHITECTURE.md`, section 14, for who builds
-what.
+tested. The mixer is implemented and tested (phase b). The recorder,
+playback, automation, MIDI, server and web UI are documented interfaces
+with stubs; the daemon runs and mixes its inputs, and records nothing yet.
+See `docs/ARCHITECTURE.md`, section 14, for who builds what.
 
 ## Build
 
