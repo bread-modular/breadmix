@@ -3,8 +3,8 @@
  * disk, reading it back, the .mid export.
  *
  * OWNER: phase (f).  Implementation in src/automation/, tests in
- * tests/test_automation*.c.  Phase 1 ships a stub.  Phase (g) uses the
- * reader below to replay a take.
+ * tests/test_automation*.c.  Phase (g) uses the reader below to replay a
+ * take.
  *
  * The signatures marked GLUE are called by src/engine/ and must keep their
  * shape; anything else may be added.
@@ -60,7 +60,7 @@ typedef struct bm_automation bm_automation;
 
 typedef struct bm_automation_config {
     uint32_t sample_rate;
-    uint32_t queue_events;    /* RT -> writer queue size; 0 = 16384 */
+    uint32_t queue_events;    /* RT -> writer queue size; 0 = 131072 (4 MiB) */
 } bm_automation_config;
 
 bm_automation *bm_automation_create(const bm_automation_config *cfg);
@@ -83,9 +83,22 @@ int bm_automation_start(bm_automation *a, const char *take_dir, const bm_model *
                         const uint8_t take_uuid[16], int64_t start_unix_ms);
 
 /*
+ * Control thread, between bm_automation_start and the moment the engine is
+ * told to record, with nothing able to change `model` or the control queue
+ * until that message has been pushed.  bm_automation_start has written files
+ * since it saw the model, and faders may have moved meanwhile: every
+ * parameter that differs from the key frame at frame 0 is logged again, as
+ * an ordinary event at frame 0.  Does not touch the disk.
+ */
+void bm_automation_update_start(bm_automation *a, const bm_model *model);
+
+/*
  * GLUE, RT.  A BM_CTL_PARAM message was applied at `take_frame` while
  * recording.  Queues it for the writer; never blocks.  If the queue is full
- * the event is dropped and counted.
+ * the event is dropped and counted, but the parameter's newest value is
+ * remembered and logged as soon as there is room (or at the stop), stamped
+ * with the frame at that moment: an overload costs the detail of a move,
+ * not its end.
  */
 void bm_automation_rt_capture(bm_automation *a, bm_frames_t take_frame,
                               const bm_ctl_msg *msg);
@@ -93,21 +106,36 @@ void bm_automation_rt_capture(bm_automation *a, bm_frames_t take_frame,
 /*
  * GLUE, control thread, after the engine has stopped.  Writes what is
  * queued, drops events at or beyond `take_frames`, syncs and closes the
- * log.
+ * log.  An error means that events were lost (the disk failed or is full);
+ * the log is valid up to there all the same.
  */
 int bm_automation_stop(bm_automation *a, bm_frames_t take_frames);
 
-/* Events lost because the queue was full (should stay 0). */
+/* Events lost because the queue was full or the disk refused them, since
+ * create (should stay 0). */
 uint64_t bm_automation_dropped(bm_automation *a);
+
+/* Any thread.  How full the queue is, 0..1 (back-pressure for tests that
+ * run faster than real time). */
+float bm_automation_queue_fill(bm_automation *a);
 
 /* ---- the log: reading --------------------------------------------------- */
 
 typedef struct bm_autolog bm_autolog;
 
+/* Parameters a take can have at most: room for bm_autolog_seek's state. */
+#define BM_AUTOLOG_MAX_STATE \
+    (BM_MAX_TRACKS * (4 + BM_MAX_BUSES) + BM_MAX_BUSES * 4 + 2)
+
 /* Opens <take_dir>/automation.bmal.  BM_ERR_NOT_FOUND when the take has
- * none, BM_ERR_FORMAT when it is not a log. */
+ * none, BM_ERR_FORMAT when it is not a log.  One reader per object; any
+ * number may read the same file, also while it is being recorded (they see
+ * what was there when they opened it). */
 int bm_autolog_open(bm_autolog **out, const char *take_dir);
 void bm_autolog_close(bm_autolog *log);
+
+/* The sample rate the log's frames count at. */
+uint32_t bm_autolog_sample_rate(const bm_autolog *log);
 
 /*
  * Positions the log at `take_frame` and reports the state there: the last
@@ -128,7 +156,8 @@ int bm_autolog_next(bm_autolog *log, bm_auto_event *out);
  * GLUE, control thread.  Writes <take_dir>/automation.mid from the log: a
  * Standard MIDI File, one track per strip, controller numbers as in
  * docs/SESSION_FORMAT.md, "MIDI export".  Called on stop, and again by
- * hand for a take that recovery repaired.
+ * hand for a take that recovery repaired.  `sample_rate` 0 = as the log
+ * says.  Replaces the file atomically; memory does not grow with the log.
  *
  * The log holds ids only.  `model` supplies what the file needs besides:
  * the strips' names (track name events) and the order of the buses (which
