@@ -936,7 +936,7 @@ static int alsa_start(bm_audio_backend *base)
     b->sup_thread = bm_thread_create("bm-alsa", BM_PRIO_NORMAL, supervisor_thread, b);
     bool ok = b->sup_thread != NULL;
     for (uint32_t k = 1; k < b->n_dev && ok; k++) {
-        char name[16];
+        char name[24];
         snprintf(name, sizeof name, "bm-cap%u", (unsigned)k);
         b->dev[k].thread = bm_thread_create(name, BM_PRIO_REALTIME, capture_thread, &b->dev[k]);
         ok = b->dev[k].thread != NULL;

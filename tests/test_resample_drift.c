@@ -26,6 +26,7 @@
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_resample.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 #define TWO_PI 6.28318530717958647692
@@ -741,7 +742,7 @@ typedef struct thr_ctx {
     bm_drift *d;
     uint32_t  rate, period;
     double    ppm;
-    volatile bool run;
+    atomic_bool run;
 } thr_ctx;
 
 static void thr_capture(void *arg)
@@ -751,7 +752,7 @@ static void thr_capture(void *arg)
     const uint64_t t0 = bm_time_ns();
     uint64_t pushed = 0;
     const double rate = (double)t->rate * (1.0 + t->ppm * 1e-6);
-    while (t->run) {
+    while (atomic_load(&t->run)) {
         pushed += t->period;
         const uint64_t due = t0 + (uint64_t)((double)pushed / rate * 1e9);
         bm_sleep_until_ns(due);
@@ -772,7 +773,12 @@ BM_TEST(drift_two_threads)
     bm_drift *d = bm_drift_create(&dc);
     BM_REQUIRE(d != NULL);
 
-    thr_ctx ctx = { d, 48000, 256, 400.0, true };
+    thr_ctx ctx;
+    ctx.d = d;
+    ctx.rate = 48000;
+    ctx.period = 256;
+    ctx.ppm = 400.0;
+    atomic_init(&ctx.run, true);
     bm_thread *th = bm_thread_create("cap-test", BM_PRIO_NORMAL, thr_capture, &ctx);
     BM_REQUIRE(th != NULL);
 
@@ -793,7 +799,7 @@ BM_TEST(drift_two_threads)
             BM_CHECK(st.ratio > 0.99 && st.ratio < 1.01);
         }
     }
-    ctx.run = false;
+    atomic_store(&ctx.run, false);
     bm_thread_join(th);
 
     bm_drift_stats st;
