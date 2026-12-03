@@ -94,7 +94,7 @@ test: all lint
 	  if ! $$t; then echo "FAILED: $$t"; fail=1; fi; \
 	done; \
 	echo "== smoke: breadmixd, dummy backend, fast mode"; \
-	if ! $(DAEMON) --backend dummy --mode fast --duration 30 --tracks 8; then \
+	if ! $(DAEMON) --backend dummy --mode fast --duration 600 --tracks 16 --exercise --no-server; then \
 	  echo "FAILED: breadmixd smoke run"; fail=1; \
 	fi; \
 	if [ $$fail -ne 0 ]; then echo "TESTS FAILED"; exit 1; fi; \
@@ -109,7 +109,7 @@ tsan:
 	  SAN="-fsanitize=thread" test
 
 soak: all
-	$(DAEMON) --backend dummy --mode fast --duration 28800 --tracks 16
+	$(DAEMON) --backend dummy --mode fast --duration 28800 --tracks 16 --exercise --no-server
 
 clean:
 	rm -rf build build-san build-tsan

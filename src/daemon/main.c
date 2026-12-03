@@ -1,1 +1,368 @@
-int main(void) { return 0; }
+/*
+ * main.c - breadmixd, the BreadMix daemon.
+ *
+ * GLUE (phase 1; phase h owns it afterwards).
+ *
+ * Starts an audio backend, the controller and (once phase d has built it)
+ * the web server, then runs until asked to stop or, with --duration, until
+ * that much audio has gone through.  With the dummy backend this is the
+ * soak-test driver:
+ *
+ *     breadmixd --backend dummy --mode fast --duration 28800 --tracks 16
+ *
+ * runs eight hours of 16-track session as fast as the machine allows and
+ * exits 0 only if every frame went through and nothing was dropped.
+ */
+#include "breadmix/bm_app.h"
+#include "breadmix/bm_audio_dummy.h"
+#include "breadmix/bm_platform.h"
+#include "breadmix/bm_server.h"
+#include "breadmix/bm_util.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct options {
+    const char *backend;
+    const char *mode;
+    const char *signal;
+    const char *web_root;
+    const char *sessions_root;
+    double      duration;      /* seconds of audio; 0 = until stopped */
+    unsigned    tracks;
+    unsigned    inputs;        /* dummy backend; 0 = as many as tracks */
+    unsigned    rate;
+    unsigned    block;
+    unsigned    port;
+    bool        server;
+    bool        exercise;
+    bool        verbose;
+    bool        quiet;
+} options;
+
+static void usage(FILE *f)
+{
+    fprintf(f,
+        "breadmixd " BM_VERSION_STRING " - multi-track recorder and live mixer\n"
+        "\n"
+        "usage: breadmixd [options]\n"
+        "\n"
+        "  --backend NAME     dummy | %s                      (default: dummy)\n"
+        "  --mode MODE        dummy backend: realtime | fast     (default: realtime)\n"
+        "  --duration SECS    stop after this much audio; 0 = run until Ctrl-C  (default: 0)\n"
+        "  --tracks N         tracks to create, 0..%d            (default: 8)\n"
+        "  --inputs N         dummy backend: input channels      (default: one per track)\n"
+        "  --signal NAME      dummy backend: sine | counter | noise | impulse | silence\n"
+        "  --rate HZ          sample rate                        (default: %u)\n"
+        "  --block FRAMES     frames per block                   (default: %u)\n"
+        "  --port N           HTTP / WebSocket port on 127.0.0.1 (default: %u)\n"
+        "  --no-server        do not start the web server\n"
+        "  --web DIR          directory with the web UI          (default: web)\n"
+        "  --sessions DIR     where sessions are kept            (default: ~/BreadMix)\n"
+        "  --exercise         keep moving faders while running (soak tests)\n"
+        "  --verbose          a status line every second\n"
+        "  --quiet            errors only\n"
+        "  --help, --version\n",
+        bm_audio_backend_native_name(), BM_MAX_TRACKS, BM_DEFAULT_SAMPLE_RATE,
+        BM_DEFAULT_BLOCK_FRAMES, BM_DEFAULT_PORT);
+}
+
+static bool parse_unsigned(const char *s, unsigned max, unsigned *out)
+{
+    char *end = NULL;
+    errno = 0;
+    unsigned long v = strtoul(s, &end, 10);
+    if (errno || end == s || *end != '\0' || v > max) return false;
+    *out = (unsigned)v;
+    return true;
+}
+
+static bool parse_seconds(const char *s, double *out)
+{
+    char *end = NULL;
+    errno = 0;
+    double v = strtod(s, &end);
+    if (errno || end == s || *end != '\0' || !(v >= 0.0) || v > 1e7) return false;
+    *out = v;
+    return true;
+}
+
+/* Returns 0 to go on, 1 to exit with success (help), 2 for a usage error. */
+static int parse_args(int argc, char **argv, options *o)
+{
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        const char *val = i + 1 < argc ? argv[i + 1] : NULL;
+        bool ok = true, took = false;
+
+        if (!strcmp(a, "--help") || !strcmp(a, "-h")) { usage(stdout); return 1; }
+        else if (!strcmp(a, "--version")) { puts("breadmixd " BM_VERSION_STRING); return 1; }
+        else if (!strcmp(a, "--no-server")) o->server = false;
+        else if (!strcmp(a, "--exercise")) o->exercise = true;
+        else if (!strcmp(a, "--verbose")) o->verbose = true;
+        else if (!strcmp(a, "--quiet")) o->quiet = true;
+        else if (!val) ok = false;
+        else if (!strcmp(a, "--backend")) { o->backend = val; took = true; }
+        else if (!strcmp(a, "--mode")) { o->mode = val; took = true; }
+        else if (!strcmp(a, "--signal")) { o->signal = val; took = true; }
+        else if (!strcmp(a, "--web")) { o->web_root = val; took = true; }
+        else if (!strcmp(a, "--sessions")) { o->sessions_root = val; took = true; }
+        else if (!strcmp(a, "--duration")) { ok = parse_seconds(val, &o->duration); took = true; }
+        else if (!strcmp(a, "--tracks")) { ok = parse_unsigned(val, BM_MAX_TRACKS, &o->tracks); took = true; }
+        else if (!strcmp(a, "--inputs")) { ok = parse_unsigned(val, BM_MAX_INPUTS, &o->inputs); took = true; }
+        else if (!strcmp(a, "--rate")) { ok = parse_unsigned(val, 768000, &o->rate); took = true; }
+        else if (!strcmp(a, "--block")) { ok = parse_unsigned(val, BM_MAX_BLOCK, &o->block); took = true; }
+        else if (!strcmp(a, "--port")) { ok = parse_unsigned(val, 65535, &o->port); took = true; }
+        else ok = false;
+
+        if (!ok) {
+            fprintf(stderr, "breadmixd: bad or incomplete option: %s\n\n", a);
+            usage(stderr);
+            return 2;
+        }
+        if (took) i++;
+    }
+    return 0;
+}
+
+static bool parse_signal(const char *name, bm_dummy_signal *out)
+{
+    static const struct { const char *name; bm_dummy_signal sig; } table[] = {
+        { "sine", BM_DUMMY_SIG_SINE },       { "counter", BM_DUMMY_SIG_COUNTER },
+        { "noise", BM_DUMMY_SIG_NOISE },     { "impulse", BM_DUMMY_SIG_IMPULSE },
+        { "silence", BM_DUMMY_SIG_SILENCE },
+    };
+    for (size_t i = 0; i < BM_ARRAY_LEN(table); i++)
+        if (!strcmp(name, table[i].name)) {
+            *out = table[i].sig;
+            return true;
+        }
+    return false;
+}
+
+static const char *transport_name(uint32_t state)
+{
+    return state == BM_TRANSPORT_RECORDING ? "recording"
+         : state == BM_TRANSPORT_PLAYING   ? "playing" : "stopped";
+}
+
+int main(int argc, char **argv)
+{
+    options o;
+    memset(&o, 0, sizeof o);
+    o.backend = "dummy";
+    o.mode = "realtime";
+    o.signal = "sine";
+    o.web_root = "web";
+    o.tracks = 8;
+    o.rate = BM_DEFAULT_SAMPLE_RATE;
+    o.block = BM_DEFAULT_BLOCK_FRAMES;
+    o.port = BM_DEFAULT_PORT;
+    o.server = true;
+
+    int pa = parse_args(argc, argv, &o);
+    if (pa != 0) return pa == 1 ? 0 : 2;
+
+    const bool dummy = strcmp(o.backend, "dummy") == 0;
+    const bool fast = strcmp(o.mode, "fast") == 0;
+    bm_dummy_signal signal = BM_DUMMY_SIG_SINE;
+    if ((!fast && strcmp(o.mode, "realtime") != 0) || !parse_signal(o.signal, &signal) ||
+        o.rate == 0 || o.block == 0) {
+        fprintf(stderr, "breadmixd: bad --mode, --signal, --rate or --block\n");
+        return 2;
+    }
+    if (fast && !dummy) {
+        fprintf(stderr, "breadmixd: --mode fast needs --backend dummy\n");
+        return 2;
+    }
+    if (fast && o.duration <= 0.0) {
+        fprintf(stderr, "breadmixd: --mode fast needs --duration\n");
+        return 2;
+    }
+
+    bm_log_set_level(o.quiet ? BM_LOG_ERROR : o.verbose ? BM_LOG_DEBUG : BM_LOG_INFO);
+    bm_platform_init();
+    bm_platform_install_stop_handler();
+
+    /* ---- the audio backend ---- */
+    const uint64_t want_frames = (uint64_t)(o.duration * (double)o.rate + 0.5);
+    const uint64_t total_frames = (want_frames + o.block - 1) / o.block * o.block;
+
+    bm_audio_backend *audio;
+    if (dummy) {
+        bm_dummy_options d;
+        memset(&d, 0, sizeof d);
+        d.pace = fast ? BM_DUMMY_PACE_FAST : BM_DUMMY_PACE_REALTIME;
+        d.signal = signal;
+        d.n_devices = 1;
+        d.in_channels[0] = (uint16_t)(o.inputs ? o.inputs : (o.tracks ? o.tracks : 2));
+        d.total_frames = total_frames;
+        audio = bm_audio_dummy_create(&d);
+    } else {
+        audio = bm_audio_backend_create(o.backend);
+    }
+    if (!audio) {
+        bm_log(BM_LOG_ERROR, "audio backend \"%s\" is not available in this build", o.backend);
+        return 1;
+    }
+    bm_midi_backend *midi = bm_midi_backend_create(dummy ? "dummy" : bm_audio_backend_native_name());
+
+    /* ---- the controller ---- */
+    bm_app_config app_cfg = { audio, midi, o.sessions_root };
+    bm_app *app = bm_app_create(&app_cfg);
+    if (!app) {
+        bm_log(BM_LOG_ERROR, "out of memory");
+        return 1;
+    }
+    int exit_code = 0;
+    bm_server *server = NULL;
+    uint32_t track_ids[BM_MAX_TRACKS];
+    unsigned n_tracks = 0;
+
+    bm_model *model = malloc(sizeof *model);
+    bm_audio_device_info dev[BM_MAX_DEVICES];
+    int n_dev = bm_app_list_audio_devices(app, dev, BM_MAX_DEVICES);
+    if (!model || n_dev < 1) {
+        bm_log(BM_LOG_ERROR, "no audio device found by the \"%s\" backend", o.backend);
+        exit_code = 1;
+        goto done;
+    }
+    bm_app_get_model(app, model);
+    bm_settings settings = model->settings;
+    settings.sample_rate = o.rate;
+    settings.block_frames = o.block;
+    int rc = bm_app_set_settings(app, &settings);
+
+    /* One mono track per input of the first device, wrapping around. */
+    for (unsigned i = 0; rc == BM_OK && i < o.tracks; i++) {
+        bm_input_ref in;
+        memset(&in, 0, sizeof in);
+        if (dev[0].in_channels) {
+            bm_strlcpy(in.device, dev[0].id, sizeof in.device);
+            in.channel = (uint16_t)(i % dev[0].in_channels);
+        }
+        rc = bm_app_track_add(app, NULL, 1, &in, &track_ids[n_tracks]);
+        if (rc == BM_OK) n_tracks++;
+    }
+    if (rc == BM_OK) rc = bm_app_engine_start(app);
+    if (rc != BM_OK) {
+        bm_log(BM_LOG_ERROR, "cannot start the audio engine: %s", bm_strerror(rc));
+        exit_code = 1;
+        goto done;
+    }
+
+    bm_audio_stream_info info;
+    bm_app_get_stream_info(app, &info);
+    bm_log(BM_LOG_INFO, "%s backend, %s: %u Hz, block %u, %u in, %u out, %u tracks",
+           o.backend, dummy ? o.mode : "realtime", (unsigned)info.sample_rate,
+           (unsigned)info.block_frames, (unsigned)info.n_in, (unsigned)info.n_out, n_tracks);
+
+    /* ---- the web server ---- */
+    if (o.server) {
+        bm_server_config sc = { app, "127.0.0.1", (uint16_t)o.port, o.web_root };
+        server = bm_server_create(&sc);
+        rc = server ? bm_server_start(server) : BM_ERR_NOMEM;
+        if (rc == BM_OK) {
+            bm_log(BM_LOG_INFO, "web UI: http://127.0.0.1:%u/", (unsigned)bm_server_port(server));
+        } else if (rc == BM_ERR_NOT_IMPLEMENTED) {
+            bm_log(BM_LOG_INFO, "web server not built yet (phase d): running without a UI");
+        } else {
+            bm_log(BM_LOG_ERROR, "cannot start the web server on port %u: %s", o.port,
+                   bm_strerror(rc));
+            exit_code = 1;
+            goto done;
+        }
+    }
+
+    /* ---- run ---- */
+    const uint64_t t_start = bm_time_ns();
+    uint64_t t_report = t_start;
+    uint64_t tick = 0;
+    bm_app_event events[32];
+    bm_meter_snapshot snap;
+    bm_status st;
+
+    for (;;) {
+        if (bm_platform_stop_requested()) break;
+        if (total_frames && dummy && bm_audio_dummy_finished(audio)) break;
+        if (total_frames && !dummy) {
+            bm_app_get_status(app, &st);
+            if (st.engine.frames >= total_frames) break;
+        }
+
+        /* What the server will do: collect events and meters.  Until it
+         * exists this keeps the queues flowing. */
+        while (bm_app_poll(app, events, (int)BM_ARRAY_LEN(events)) > 0) {
+        }
+        while (bm_app_read_meters(app, &snap)) {
+        }
+
+        if (o.exercise && n_tracks) {
+            /* A fader, a send and a mute on a different track every tick. */
+            uint32_t id = track_ids[tick % n_tracks];
+            float db = -(float)(tick % 480) / 10.0f;
+            bm_app_set_param(app, BM_STRIP_TRACK, id, BM_PARAM_GAIN, 0, db, BM_ORIGIN_UI, 0);
+            bm_app_set_param(app, BM_STRIP_TRACK, id, BM_PARAM_SEND, model->buses[0].id,
+                             db - 6.0f, BM_ORIGIN_MIDI, 0);
+            bm_app_set_param(app, BM_STRIP_TRACK, id, BM_PARAM_MUTE, 0,
+                             (float)((tick / n_tracks) & 1u), BM_ORIGIN_UI, 0);
+        }
+        tick++;
+
+        uint64_t now = bm_time_ns();
+        if (o.verbose && now - t_report >= 1000000000ull) {
+            t_report = now;
+            bm_app_get_status(app, &st);
+            bm_log(BM_LOG_DEBUG, "%.1f s of audio, %s, xruns %llu, load %.1f %% (peak %.1f %%)",
+                   (double)st.engine.frames / (double)info.sample_rate,
+                   transport_name(st.engine.transport_state),
+                   (unsigned long long)st.audio.xruns, 100.0 * (double)st.engine.load,
+                   100.0 * (double)st.engine.load_peak);
+        }
+        bm_sleep_ns(fast ? 1000 * 1000 : 10 * 1000 * 1000);
+    }
+
+    /* ---- report ---- */
+    bm_app_get_status(app, &st);
+    const double wall = (double)(bm_time_ns() - t_start) / 1e9;
+    const double audio_s = (double)st.engine.frames / (double)info.sample_rate;
+    bm_log(BM_LOG_INFO,
+           "ran %.1f s of audio in %.2f s (%.0fx real time): %llu frames, %llu blocks, "
+           "xruns %llu, commands dropped %llu, events dropped %llu, audio thread %s",
+           audio_s, wall, wall > 0.0 ? audio_s / wall : 0.0,
+           (unsigned long long)st.engine.frames, (unsigned long long)st.engine.blocks,
+           (unsigned long long)st.audio.xruns, (unsigned long long)st.engine.ctl_dropped,
+           (unsigned long long)st.engine.evt_dropped,
+           st.realtime ? "realtime" : "normal priority");
+
+    if (total_frames && !bm_platform_stop_requested()) {
+        if (st.engine.frames < total_frames) {
+            bm_log(BM_LOG_ERROR, "expected %llu frames, the engine processed %llu",
+                   (unsigned long long)total_frames, (unsigned long long)st.engine.frames);
+            exit_code = 1;
+        }
+        if (dummy && st.engine.frames != st.audio.frames) {
+            bm_log(BM_LOG_ERROR, "backend delivered %llu frames, the engine processed %llu",
+                   (unsigned long long)st.audio.frames, (unsigned long long)st.engine.frames);
+            exit_code = 1;
+        }
+    }
+    if (st.engine.ctl_dropped || st.engine.evt_dropped || st.engine.rec_dropped_blocks) {
+        bm_log(BM_LOG_ERROR, "queues overflowed during the run");
+        exit_code = 1;
+    }
+    if (fast && st.audio.xruns) {
+        bm_log(BM_LOG_ERROR, "xruns in fast mode");
+        exit_code = 1;
+    }
+
+done:
+    bm_server_destroy(server);
+    bm_app_destroy(app);
+    if (midi) midi->vt->destroy(midi);
+    audio->vt->destroy(audio);
+    free(model);
+    return exit_code;
+}
