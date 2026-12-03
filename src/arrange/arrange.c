@@ -39,6 +39,13 @@ typedef enum cache_state {
 
 static const char *const cache_names[] = { "none", "building", "ready", "failed" };
 
+/* What only bm-peaks looks at: never under the lock, so it must not lie in
+ * anything that bm-view copies. */
+typedef struct own {
+    bm_pk_builder *b;
+    bool     checked;        /* whether there is a good cache has been looked at */
+} own;
+
 typedef struct track {
     uint32_t id;
     uint8_t  channels;
@@ -47,9 +54,7 @@ typedef struct track {
     cache_state state;
     uint64_t frames;         /* cached */
     uint64_t bins[BM_PK_LEVELS];
-    /* bm-peaks only */
-    bm_pk_builder *b;
-    bool     checked;        /* whether there is a good cache has been looked at */
+    own     *o;              /* set once, when the take is made */
 } track;
 
 typedef struct take {
@@ -69,6 +74,7 @@ typedef struct take {
     uint32_t auto_lanes;     /* of them, with changes: for the revision */
     uint32_t n_tracks;
     track    t[BM_MAX_TRACKS];
+    own      o[BM_MAX_TRACKS];
 } take;
 
 typedef struct job {
@@ -92,6 +98,7 @@ struct bm_arrange {
     bm_arrange_state state;      /* as last told */
     bool       scan_wanted;
     bool       busy;             /* bm-peaks has something to do */
+    bool       again;            /* asked for while it was busy: look once more */
     bool       index_wanted;     /* somebody looks: automation indexes are made */
     uint32_t   rev;
 
@@ -132,8 +139,8 @@ static void take_drop(bm_arrange *a, uint32_t i)
 {
     take *t = a->takes[i];
     for (uint32_t k = 0; k < t->n_tracks; k++) {
-        bm_pk_end(t->t[k].b);
-        t->t[k].b = NULL;
+        bm_pk_end(t->t[k].o->b);
+        t->t[k].o->b = NULL;
     }
     bm_mutex_lock(a->lock);
     memmove(&a->takes[i], &a->takes[i + 1], (a->n_takes - i - 1) * sizeof *a->takes);
@@ -169,6 +176,7 @@ static void read_tracks(take *t)
         const char *file = bm_json_str(bm_json_get(e, "file"), "");
         int64_t id, ch;
         track *tr = &t->t[t->n_tracks];
+        tr->o = &t->o[t->n_tracks];
         if (!bm_json_int(bm_json_get(e, "id"), 1, UINT32_MAX, &id) ||
             !bm_json_int(bm_json_get(e, "channels"), 1, 2, &ch) || !*file || strchr(file, '/') ||
             !bm_strlcpy(tr->file, file, sizeof tr->file))
@@ -214,17 +222,17 @@ static void take_refresh(bm_arrange *a, take *t, const bm_take_entry *e)
     for (uint32_t i = 0; i < t->n_tracks; i++) {
         track *tr = &t->t[i];
         if (e->recording && !live) {
-            bm_pk_end(tr->b);
-            tr->b = NULL;
+            bm_pk_end(tr->o->b);
+            tr->o->b = NULL;
             bm_mutex_lock(a->lock);
             tr->state = CACHE_NONE;
             tr->frames = 0;
             bm_mutex_unlock(a->lock);
-            tr->checked = false;
+            tr->o->checked = false;
         } else if (tr->state == CACHE_FAILED && !live) {
-            tr->checked = false;             /* try once more */
+            tr->o->checked = false;             /* try once more */
         } else if (t->live && !live) {
-            tr->checked = tr->b != NULL;     /* go on with the builder we have */
+            tr->o->checked = tr->o->b != NULL;     /* go on with the builder we have */
         }
     }
     bm_mutex_lock(a->lock);
@@ -309,9 +317,9 @@ static void set_track(bm_arrange *a, track *tr, cache_state state, uint64_t fram
 
 static void fail_track(bm_arrange *a, take *t, track *tr, int rc)
 {
-    bm_pk_end(tr->b);
-    tr->b = NULL;
-    tr->checked = true;
+    bm_pk_end(tr->o->b);
+    tr->o->b = NULL;
+    tr->o->checked = true;
     set_track(a, tr, CACHE_FAILED, 0, NULL, true);
     bm_log(BM_LOG_WARN, "take %u, track %u: no waveform, its peak cache failed: %s",
            (unsigned)t->number, (unsigned)tr->id, bm_strerror(rc));
@@ -336,10 +344,10 @@ static int begin_track(bm_arrange *a, take *t, track *tr)
     if (!track_paths(t, tr, audio, base)) return BM_ERR_INVALID;
     if (!space(a)) return BM_ERR_NO_SPACE;
     int rc = bm_fs_mkdir_p(t->cache);
-    if (rc == BM_OK) rc = bm_pk_begin(&tr->b, audio, base);
-    if (rc == BM_OK && bm_pk_source(tr->b)->channels != tr->channels) {
-        bm_pk_end(tr->b);
-        tr->b = NULL;
+    if (rc == BM_OK) rc = bm_pk_begin(&tr->o->b, audio, base);
+    if (rc == BM_OK && bm_pk_source(tr->o->b)->channels != tr->channels) {
+        bm_pk_end(tr->o->b);
+        tr->o->b = NULL;
         rc = BM_ERR_FORMAT;
     }
     return rc;
@@ -348,7 +356,7 @@ static int begin_track(bm_arrange *a, take *t, track *tr)
 static void publish(bm_arrange *a, track *tr, bool tell)
 {
     uint64_t bins[BM_PK_LEVELS];
-    bm_pk_bins(tr->b, bins);
+    bm_pk_bins(tr->o->b, bins);
     set_track(a, tr, CACHE_BUILDING, bins[0] << BM_PK_SHIFT(0), bins, tell);
 }
 
@@ -360,11 +368,11 @@ static void follow(bm_arrange *a, take *t)
     for (uint32_t i = 0; i < t->n_tracks; i++) {
         track *tr = &t->t[i];
         if (tr->state == CACHE_FAILED) continue;
-        int rc = tr->b ? BM_OK : begin_track(a, t, tr);
+        int rc = tr->o->b ? BM_OK : begin_track(a, t, tr);
         if (rc == BM_OK && !space(a)) rc = BM_ERR_NO_SPACE;
-        int64_t have = rc == BM_OK ? bm_pk_audio_frames(bm_pk_source(tr->b)) : 0;
+        int64_t have = rc == BM_OK ? bm_pk_audio_frames(bm_pk_source(tr->o->b)) : 0;
         int64_t got = have < 0 ? have : 0;
-        if (rc == BM_OK && have > 0) got = bm_pk_feed(tr->b, (uint64_t)have, LIVE_BYTES);
+        if (rc == BM_OK && have > 0) got = bm_pk_feed(tr->o->b, (uint64_t)have, LIVE_BYTES);
         if (rc == BM_OK && got < 0) rc = (int)got;
         if (rc == BM_OK) publish(a, tr, false);
         else fail_track(a, t, tr, rc);
@@ -385,14 +393,14 @@ static bool check_caches(bm_arrange *a)
         bm_mutex_unlock(a->lock);
         for (uint32_t k = 0; k < t->n_tracks; k++) {
             track *tr = &t->t[k];
-            if (recheck && !tr->b) tr->checked = false;
-            if (tr->checked) continue;
+            if (recheck && !tr->o->b) tr->o->checked = false;
+            if (tr->o->checked) continue;
             char audio[BM_PATH_LEN], base[BM_PATH_LEN];
             bm_pk_audio src;
             uint64_t frames = 0;
             bm_rf64_reader *r = NULL;
             found = true;
-            tr->checked = true;
+            tr->o->checked = true;
             int rc = track_paths(t, tr, audio, base) ? bm_rf64_open(&r, audio, NULL, NULL, &frames)
                                                      : BM_ERR_INVALID;
             if (rc == BM_OK) bm_rf64_reader_close(r);
@@ -428,34 +436,34 @@ static bool build(bm_arrange *a)
         take *x = a->takes[i];
         if (x->recording) continue;
         for (uint32_t k = 0; k < x->n_tracks; k++)
-            if (x->t[k].state == CACHE_BUILDING && (!tr || (!tr->b && x->t[k].b))) {
+            if (x->t[k].state == CACHE_BUILDING && (!tr || (!tr->o->b && x->t[k].o->b))) {
                 t = x;
                 tr = &x->t[k];
             }
-        if (tr && tr->b) break;
+        if (tr && tr->o->b) break;
     }
     if (!tr) return false;
 
     char audio[BM_PATH_LEN], base[BM_PATH_LEN];
     uint64_t total = 0;
     bm_rf64_reader *r = NULL;
-    int rc = tr->b ? BM_OK : begin_track(a, t, tr);
+    int rc = tr->o->b ? BM_OK : begin_track(a, t, tr);
     if (rc == BM_OK && !space(a)) rc = BM_ERR_NO_SPACE;
     if (rc == BM_OK && !track_paths(t, tr, audio, base)) rc = BM_ERR_INVALID;
     if (rc == BM_OK) rc = bm_rf64_open(&r, audio, NULL, NULL, &total);
     if (rc == BM_OK) bm_rf64_reader_close(r);
-    if (rc == BM_OK && bm_pk_frames(tr->b) < total) {
-        int64_t got = bm_pk_feed(tr->b, total, SLICE_BYTES);
+    if (rc == BM_OK && bm_pk_frames(tr->o->b) < total) {
+        int64_t got = bm_pk_feed(tr->o->b, total, SLICE_BYTES);
         if (got < 0) rc = (int)got;
     }
-    if (rc == BM_OK && bm_pk_frames(tr->b) >= total) {
-        rc = bm_pk_finish(tr->b, total);
+    if (rc == BM_OK && bm_pk_frames(tr->o->b) >= total) {
+        rc = bm_pk_finish(tr->o->b, total);
         if (rc == BM_OK) {
             uint64_t bins[BM_PK_LEVELS];
-            bm_pk_bins(tr->b, bins);
-            bm_pk_end(tr->b);
-            tr->b = NULL;
-            tr->checked = true;
+            bm_pk_bins(tr->o->b, bins);
+            bm_pk_end(tr->o->b);
+            tr->o->b = NULL;
+            tr->o->checked = true;
             set_track(a, tr, CACHE_READY, total, bins, true);
             return true;
         }
@@ -542,8 +550,8 @@ static bool step(bm_arrange *a)
         for (uint32_t i = 0; recheck && i < live->n_tracks; i++) {
             char audio[BM_PATH_LEN], base[BM_PATH_LEN];
             if (!track_paths(live, &live->t[i], audio, base) || bm_pk_present(base)) continue;
-            bm_pk_end(live->t[i].b);
-            live->t[i].b = NULL;
+            bm_pk_end(live->t[i].o->b);
+            live->t[i].o->b = NULL;
         }
         follow(a, live);
         while (wanted && index_log(a, live)) {
@@ -578,9 +586,11 @@ static void builder_thread(void *arg)
             continue;
         }
         a->busy = true;
+        a->again = false;
         bm_mutex_unlock(a->lock);
-        const bool more = step(a);
+        bool more = step(a);
         bm_mutex_lock(a->lock);
+        more = more || a->again;
         bool live = false;
         for (uint32_t i = 0; i < a->n_takes; i++) live = live || a->takes[i]->live || a->takes[i]->recheck;
         a->busy = more || live;
@@ -817,6 +827,7 @@ static void answer_peaks(bm_arrange *a, const bm_arrange_query *q, bm_arrange_re
                 /* Deleted behind our back, most likely: have it looked at. */
                 bm_mutex_lock(a->lock);
                 t->recheck = true;
+                a->busy = a->again = true;      /* from now on, not from when it wakes up */
                 bm_cond_signal(a->work);
                 bm_mutex_unlock(a->lock);
                 state = CACHE_BUILDING;
@@ -1027,6 +1038,7 @@ bool bm_arrange_submit(bm_arrange *a, const bm_arrange_query *q)
     const bool ok = a->n_jobs < QUEUE_MAX;
     if (ok && !a->index_wanted) {
         a->index_wanted = true;      /* from the first look on */
+        a->busy = a->again = true;
         bm_cond_signal(a->work);
     }
     if (ok) {
