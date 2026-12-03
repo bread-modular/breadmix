@@ -605,12 +605,29 @@ BM_TEST(hw_round_trip)
                  "room is too loud)");
         } else if (st.xruns == 0) {
             /* noise turns a tone 16 dB above it by a fifth of a radian now
-             * and then; a block that slipped turns the first by 1.2 or more */
-            for (int t = 0; t < TONE_COUNT; t++) BM_CHECK(worst_turn[t] < 0.9);
+             * and then; a block that slipped turns the first by 1.2 or more.
+             * A tone the loudspeakers or the room give back weakly says
+             * nothing (seen: the third, 20 dB under the others). */
+            int judged = 0;
+            for (int t = 0; t < TONE_COUNT; t++) {
+                if (amp_sum[t] / windows < 6.3 * noise) {
+                    printf("   round trip: tone %d is only %.1f dB above the noise, not judged\n", t + 1,
+                           20.0 * log10(amp_sum[t] / windows / (noise + 1e-12)));
+                    continue;
+                }
+                BM_CHECK(worst_turn[t] < 0.9);
+                judged++;
+            }
+            BM_CHECK(judged >= 1);
             /* what goes out comes back after the output latency and a
-             * little more (converters, a few centimetres of air) */
-            BM_CHECK(delay > (double)info.out_latency_frames - 16.0);
-            BM_CHECK(delay < (double)info.out_latency_frames + 400.0);
+             * little more (converters, a few centimetres of air); the
+             * delay is known modulo 1024 only */
+            double more = fmod(delay - (double)info.out_latency_frames, 1024.0);
+            if (more < 0.0) more += 1024.0;
+            if (more > 1008.0) more -= 1024.0;
+            printf("   round trip: %.1f frames (%.1f ms) beyond the reported output latency\n", more,
+                   more / 48.0);
+            BM_CHECK(more > -16.0 && more < 400.0);
         }
     }
     b->vt->destroy(b);

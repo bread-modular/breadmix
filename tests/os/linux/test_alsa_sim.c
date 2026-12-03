@@ -1057,7 +1057,9 @@ BM_TEST(sim_two_cards)
     BM_CHECK_NEAR(st.dev[0].drift_ppm, 0.0, 0.0);
     /* the loop has had 3 seconds: near the 400 ppm, not yet on it */
     BM_CHECK(st.dev[1].drift_ppm > 200.0 && st.dev[1].drift_ppm < 600.0);
-    BM_CHECK(st.dev[1].buffer_frames > 0 && st.dev[1].buffer_frames < 1024);
+    /* at most its target: 640 frames, or 1088 without realtime priority */
+    BM_CHECK(st.dev[1].buffer_frames > 0 &&
+             st.dev[1].buffer_frames < (realtime_here() ? 1024u : 1472u));
     BM_CHECK(st.dev[1].resyncs <= 3 + st.xruns);
     BM_CHECK(atomic_load(&p.sine_live) > 300);
     float peak;
