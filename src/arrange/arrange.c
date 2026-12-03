@@ -241,6 +241,18 @@ static void take_refresh(bm_arrange *a, take *t, const bm_take_entry *e)
         }
     }
     bm_mutex_lock(a->lock);
+    /* The automation of a take that was cut short and not repaired is not
+     * looked at either (its log may end anywhere): "none", not "building"
+     * for ever.  Once it is repaired (or turns out to be the take that is
+     * being recorded) it is looked at like any other. */
+    if (e->recording && !live && !t->ai && t->auto_state == CACHE_BUILDING) {
+        t->auto_state = CACHE_NONE;
+        changed = true;
+    } else if (((t->recording && !e->recording) || (live && !t->live)) && !t->ai &&
+               t->auto_state == CACHE_NONE) {
+        t->auto_state = CACHE_BUILDING;
+        changed = true;
+    }
     t->length = e->length;
     t->recording = e->recording;
     t->recovered = e->recovered;
