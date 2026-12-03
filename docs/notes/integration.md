@@ -136,9 +136,30 @@ a long test.
 17. The small ones of section 1: the name cut inside a character, the
     named pipe, the two timeline rules.
 
-Tests that were changed, each with its reason in the commit: phase d's
-`test_breadmixd` step "save, change, close, open" (it asserted that closing
-does not save, against PROTOCOL 5.6).
+Tests of other phases that were changed, each with its reason in the
+commit: phase d's `test_breadmixd` step "save, change, close, open" (it
+asserted that closing does not save, against PROTOCOL 5.6), and phase d's
+`test_server`, `create_start_stop` (it took the next frame after a stop
+for the goodbye; a status message can be on its way).
+
+### For phase 4b (its files; written down, not changed)
+
+- `tests/os/linux/test_rawmidi.c`, `refused_ports_are_tried_again`:
+  failed once in three runs of `make tsan` on a busy machine
+  (`atomic_load(&x.s.changes) >= 1` at line 339), 0 of 15 times alone. The
+  check comes directly after the port list was seen to change; the
+  `changes` callback may not have run yet. A wait for the count would
+  close it.
+- `bm_mem_lock_all` no longer locks by user id (defect 15): a daemon
+  started as root with a finite `RLIMIT_MEMLOCK` and without
+  `CAP_IPC_LOCK` now runs unlocked instead of failing; with the capability
+  it locks as before.
+- `breadmixd` goes on and serves the page when the card cannot be opened
+  (defect 5), and `--tracks` without a number means one per input, at most
+  8: both change what a hardware script sees when a card is busy.
+- A card that goes away or comes back is now a notice on the page
+  (`bm_audio_stats.present`, polled with the status): worth a look with a
+  real unplug.
 
 ## 4. The seams, as read
 
