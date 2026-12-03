@@ -151,9 +151,10 @@ late the thread came.
 | D | `PCH:0` duplex, take of 8 tracks, one hour | section 8 | | | |
 
 Runs B to D have the 12 ms of 3.3. The engine's load was 0.1 to 0.4 % of
-a block throughout (there is nothing to mix with every track muted; the
-16-track load is the integration phase's measurement, on the dummy
-backend). The disk never fell behind (`dropped_blocks` 0, the recorder's
+a block (there is nothing to mix with every track muted; the 16-track load
+is the integration phase's measurement, on the dummy backend); the "worst"
+column is the thread being taken off the processor in the middle of a
+block, once or twice in a run. The disk never fell behind (`dropped_blocks` 0, the recorder's
 ring at most 2.3 % full, under the compiler's load).
 
 ### 3.3 Fault: xruns without realtime priority, and resyncs under load
@@ -161,10 +162,12 @@ ring at most 2.3 % full, under the compiler's load).
 The four xruns of run A came at 1427 s, 1718 s, 1737 s and 1740 s, with the
 engine at 0.3 % load: the audio thread was simply scheduled late. One block
 in ten thousand comes 4 to 5 ms late on this machine at normal priority,
-and the longest wait in half an hour was 7 to 10 ms (table above). The
-backend kept **4 ms** in hand: with a block of 256 the playback queue of a
-duplex master holds 5.3 ms at the moment the thread is due, so anything
-later is an underrun; the output-only master of run A escaped by 0.05 ms.
+and the longest wait was 3 to 5 ms in an idle half hour and 7 to 10 ms
+with a compiler running (table above). The backend kept **4 ms** in hand:
+with a block of 256 the playback queue of a duplex master holds 5.3 ms at
+the moment the thread is due, so anything later is an underrun. (An
+output-only master is woken a block earlier and had 10.7 ms; its longest
+wait in run A was 5.3 ms.)
 
 Worse for a second card: its drift corrector kept half a period (2.7 ms)
 for a late capture thread. In run B that was enough while the machine was
