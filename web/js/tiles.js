@@ -94,6 +94,7 @@ export class TileStore {
     this.loading = true;
     try {
       const json = await this.get("/api/arrange");
+      this.failedAt = -Infinity;                   // the daemon answers (again)
       this.setLayout(json);
     } catch (e) { this.log(`arrangement: ${e.message}`); setTimeout(() => this.refresh(), RETRY_MS); }
     this.loading = false;
@@ -138,7 +139,7 @@ export class TileStore {
     for (const [g, w] of todo) { if (this.active.size >= MAX_ACTIVE) break; this.#fetch(g, w); }
   }
 
-  get busy() { return this.active.size > 0 || this.wanted.size > 0; }
+  get busy() { return this.active.size > 0 || this.wanted.size > 0 || this.now() - this.failedAt <= RETRY_MS; }
 
   async #fetch(g, w) {
     const abort = new AbortController(), items = [...w.items.keys()].slice(0, 64);

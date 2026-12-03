@@ -274,7 +274,7 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 #arrOverWin { position: absolute; top: 0; bottom: 0; border: 1px solid var(--accent); border-radius: 3px; background: color-mix(in srgb, var(--accent) 22%, transparent); }
 
 .ahead { position: relative; display: block; border-bottom: 0; user-select: none; }
-.amain { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 3px 20px 3px 4px; border-bottom: 1px solid var(--line); min-width: 0; overflow: hidden; }
+.amain { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 3px 26px 3px 4px; border-bottom: 1px solid var(--line); min-width: 0; overflow: hidden; }
 .ahead.bus .amain, .ahead.master .amain { background: color-mix(in srgb, var(--surface-2) 45%, var(--surface-1)); }
 .arow { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .aname { font-weight: 700; letter-spacing: 0.06em; font-size: 11px; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -288,7 +288,7 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .abtns .seg button { height: 18px; padding: 0 5px; font-size: 10px; }
 .ahead.low .amain { flex-direction: row; justify-content: flex-start; align-items: center; gap: 2px; }
 .ahead.low .amain > .arow:first-child { flex: 1 1 0; }
-.ahead.low .abtns { padding-left: 2px; }
+.ahead.low .abtns { padding-left: 2px; flex: 0 0 auto; }
 .ahead.low .abtns .seg { display: none; }
 .ameter { position: absolute; right: 4px; top: 4px; display: flex; gap: 2px; align-items: stretch; }
 .ameter .vmeter { height: 100%; }

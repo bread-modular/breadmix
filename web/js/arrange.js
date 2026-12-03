@@ -630,7 +630,7 @@ export class Arrange {
         if (!inSight(l.y, AUTO_H)) continue;
         const y0 = S(l.y - this.y), y1 = S(l.y - this.y + AUTO_H);
         if (l.p === "gain" || l.p === "send" || l.p === "pan") { const zy = y0 + 1 + (1 - this.#norm(l.p, 0)) * (y1 - y0 - 2 * dpr - 2); r.rect(0, zy, W, zy + 1, c.zero); }
-        for (const t of takes) this.#lane(t, l, y0, y1, per, k);
+        for (const t of takes) this.#lane(t, l, y0, y1, texts);
         r.rect(0, y1 - 1, W, y1, c.row);
       }
     }
@@ -730,8 +730,10 @@ export class Arrange {
     if (why && s.x1 - s.x0 > 80 * dpr && !(any && track.peaks === "ready")) texts.push({ x0: Math.max(s.x0, 0), x1: s.x1, y: (wy + y1) / 2, text: why, color: c.muted });
   }
 
-  #lane(s, l, y0, y1, per, k) {
+  #lane(s, l, y0, y1, texts) {
     const { t } = s, { raster: r, c, store, dpr } = this;
+    const why = t.auto === "failed" ? "No automation: its log cannot be read" : t.auto === "building" && !t.live ? "Reading the automation…" : "";
+    if (why && s.x1 - s.x0 > 80 * dpr) texts.push({ x0: Math.max(s.x0, 0), x1: s.x1, y: (y0 + y1) / 2, text: why, color: c.muted });
     if (s.count <= 0 || t.auto === "none" || !(t.autoKeys.has(l.key) || t.live)) return;
     const kk = Math.max(AUTO_MIN_K, levelFor(s.per)), tiles = new Map();
     const { all, ups } = this.#standIns(s, kk);

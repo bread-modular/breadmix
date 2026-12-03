@@ -8,7 +8,7 @@
 // ARR_RIG=<path>                   another build of the rig
 // Exit status 0 only if every check passed and the console stayed free of errors and warnings.
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,12 +19,14 @@ const shots = resolve(process.argv[2] || "/tmp/breadmix-shots");
 await mkdir(shots, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sessions = await mkdtemp(join(tmpdir(), "breadmix-arr-"));
-const rig = spawn(process.env.ARR_RIG || join(top, "build/tests/test_arrange_rig"), ["--serve", "0", sessions, join(top, "web"), "16", ...(long ? [long] : [])], { stdio: ["ignore", "pipe", "inherit"] });
-const port = await new Promise((ok, no) => {
+let rig;
+const start = (port, session) => new Promise((ok, no) => {
+  rig = spawn(process.env.ARR_RIG || join(top, "build/tests/test_arrange_rig"), ["--serve", port, sessions, join(top, "web"), "16", ...(session ? [session] : [])], { stdio: ["ignore", "pipe", "inherit"] });
   let out = "";
   rig.stdout.on("data", (d) => { out += d; const m = /ready (\d+)/.exec(out); if (m) ok(m[1]); });
   rig.on("exit", (c) => no(new Error(`the rig ended (${c})`)));
 });
+const port = await start("0", long);
 const f = await Firefox.start({ bin: process.env.FIREFOX || "firefox" });
 let passed = 0, failed = 0;
 async function step(name, fn) {
@@ -105,6 +107,7 @@ try {
     });
     await step("the long session: every lane unfolded, scrolling, zooming", async () => {
       await f.eval("breadmix.arrange.allLanes(true)");
+      await f.until("breadmix.arrange.store.layout.takes.every((t) => t.auto === 'ready')", "the automation's index", 60000);
       await settled(60000);
       await shot("long-lanes");
       const a = await measure("scroll, whole session in sight", SCROLL);
@@ -326,6 +329,27 @@ try {
       await settled();
       const a = await measure("scroll", SCROLL), b = await measure("zoom", ZOOM);
       ok(a.fps > 40 && b.fps > 40, "frames a second");
+    });
+    await step("kill -9 while recording: the repaired take has its waveform again", async () => {
+      await f.click("#rec");
+      await f.until("breadmix.store.transport.state === 'recording'", "the recording");
+      await sleep(3500);
+      const dead = new Promise((r) => rig.once("exit", r));
+      rig.kill("SIGKILL");
+      await dead;
+      const cache = (await readdir(join(sessions, "arr/cache/peaks"))).sort();
+      is(cache, ["0001", "0002", "0003"], "the cache the killed daemon left");
+      await start(port, join(sessions, "arr"));
+      await f.until("breadmix.client.link === 'synced'", "the page to reconnect", 15000);
+      await f.until("(() => { const t = breadmix.arrange.store.take(3); return !!t && t.recovered && t.length > 48000 && t.tracks.every((x) => x.peaks === 'ready' && x.frames === t.length); })()", "the repaired take", 15000);
+      const sec = await arr("s.take(3).length / 48000");
+      await f.eval("(breadmix.arrange.scrollY(-1e6), breadmix.arrange.fit(), 1)");
+      await f.until("breadmix.arrange.store.layout.takes.every((t) => t.auto === 'ready')", "the automation", 5000);
+      await settled();
+      const x = Math.round(await arr("w.x(s.take(3).pos + s.take(3).length / 2)")), w = await painted(1, null, "wave");
+      ok(w[x], "its waveform is drawn");
+      await shot("after-crash");
+      return `${sec.toFixed(2)} s kept`;
     });
     await step("a narrow window", async () => {
       await open(900, 700);
