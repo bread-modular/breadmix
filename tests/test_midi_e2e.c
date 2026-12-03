@@ -451,6 +451,9 @@ BM_TEST(a_take_logs_every_move)
 
 /* ---- the path of a move does not go through the rest ----------------------- */
 
+/* The hook is set before the daemon's threads start and removed when they have
+ * ended (bm_platform.h): one of the server's writes the waveform caches.  It
+ * does nothing while g_slow is 0. */
 static atomic_int g_slow;
 
 static int slow_hook(void *user, bm_fs_fault *fault)
@@ -479,6 +482,7 @@ static void ask_thread(void *arg)
 BM_TEST(a_move_waits_for_nothing)
 {
     fixture f;
+    bm_fs_set_fault_hook(slow_hook, NULL);
     BM_REQUIRE(setup(&f));
     char t[200];
     snprintf(t, sizeof t, "\"t\":\"track\",\"id\":%u,\"p\":\"gain\"", (unsigned)f.track[0]);
@@ -487,7 +491,6 @@ BM_TEST(a_move_waits_for_nothing)
     /* Starting a take syncs six files; each takes 0.4 s here.  Moves during
      * that must return at once, and the engine must see them. */
     atomic_store(&g_slow, 100);
-    bm_fs_set_fault_hook(slow_hook, NULL);
     ask_job j = { .f = &f, .msg = "{\"op\":\"transport.record\"" };
     atomic_init(&j.done, false);
     bm_thread *th = bm_thread_create("ask", BM_PRIO_NORMAL, ask_thread, &j);
@@ -514,7 +517,6 @@ BM_TEST(a_move_waits_for_nothing)
     BM_CHECK_STR(tc_result(f.w, "{\"op\":\"transport.stop\""), "ack");
     BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 2), 2);
     BM_CHECK(transport_is(&f, "stopped"));
-    bm_fs_set_fault_hook(NULL, NULL);
     static bm_model m;
     bm_app_get_model(f.app, &m);
     char take[600];
@@ -532,6 +534,7 @@ BM_TEST(a_move_waits_for_nothing)
     BM_CHECK_EQ_I(found, 1);
     bm_autolog_close(log);
     teardown(&f);
+    bm_fs_set_fault_hook(NULL, NULL);
 }
 
 /* A fader that never stops while the server cannot read must not push out the
@@ -575,6 +578,7 @@ BM_TEST(moves_do_not_push_out_other_events)
 BM_TEST(a_catch_does_not_cross_into_another_session)
 {
     fixture f;
+    bm_fs_set_fault_hook(slow_hook, NULL);
     BM_REQUIRE(setup(&f));
     BM_CHECK_STR(tc_result(f.w, "{\"op\":\"session.save\""), "ack");
     char t[200], msg[700], dir[700];
@@ -592,7 +596,6 @@ BM_TEST(a_catch_does_not_cross_into_another_session)
              (unsigned)f.track[0]);
     BM_CHECK_STR(tc_result(f.w, t), "ack");
     atomic_store(&g_slow, 100);
-    bm_fs_set_fault_hook(slow_hook, NULL);
     snprintf(msg, sizeof msg, "{\"op\":\"session.open\",\"dir\":\"%s/e2e\"", f.dir);
     ask_job j = { .f = &f, .msg = msg };
     atomic_init(&j.done, false);
@@ -605,12 +608,12 @@ BM_TEST(a_catch_does_not_cross_into_another_session)
     BM_CHECK(bm_time_ns() - t0 < 100000000ull);
     atomic_store(&g_slow, 0);
     bm_thread_join(th);
-    bm_fs_set_fault_hook(NULL, NULL);
     bm_json *m = midi_now(&f);
     BM_CHECK_EQ_U(n_mappings(m), 0);
     BM_CHECK(bm_json_typeof(bm_json_get(m, "learn")) == BM_JSON_NULL);
     bm_json_free(m);
     teardown(&f);
+    bm_fs_set_fault_hook(NULL, NULL);
 }
 
 BM_TEST_MAIN("midi e2e",
