@@ -3,10 +3,9 @@
  *
  * GLUE (phase 1; phase h owns it afterwards).
  *
- * Starts an audio backend, the controller and (once phase d has built it)
- * the web server, then runs until asked to stop or, with --duration, until
- * that much audio has gone through.  With the dummy backend this is the
- * soak-test driver:
+ * Starts an audio backend, the controller and the web server, then runs
+ * until asked to stop or, with --duration, until that much audio has gone
+ * through.  With the dummy backend this is the soak-test driver:
  *
  *     breadmixd --backend dummy --mode fast --duration 28800 --tracks 16
  *
@@ -261,13 +260,15 @@ int main(int argc, char **argv)
 
     /* ---- the web server ---- */
     if (o.server) {
-        bm_server_config sc = { app, "127.0.0.1", (uint16_t)o.port, o.web_root };
+        bm_server_config sc;
+        memset(&sc, 0, sizeof sc);
+        sc.app = app;
+        sc.port = (uint16_t)o.port;
+        sc.web_root = o.web_root;
         server = bm_server_create(&sc);
         rc = server ? bm_server_start(server) : BM_ERR_NOMEM;
         if (rc == BM_OK) {
             bm_log(BM_LOG_INFO, "web UI: http://127.0.0.1:%u/", (unsigned)bm_server_port(server));
-        } else if (rc == BM_ERR_NOT_IMPLEMENTED) {
-            bm_log(BM_LOG_INFO, "web server not built yet (phase d): running without a UI");
         } else {
             bm_log(BM_LOG_ERROR, "cannot start the web server on port %u: %s", o.port,
                    bm_strerror(rc));
@@ -292,11 +293,13 @@ int main(int argc, char **argv)
             if (st.engine.frames >= total_frames) break;
         }
 
-        /* What the server will do: collect events and meters.  Until it
-         * exists this keeps the queues flowing. */
-        while (bm_app_poll(app, events, (int)BM_ARRAY_LEN(events)) > 0) {
-        }
-        while (bm_app_read_meters(app, &snap)) {
+        /* Events and meters have ONE consumer: the server's thread, or,
+         * without a server, this loop, which keeps the queues flowing. */
+        if (!server) {
+            while (bm_app_poll(app, events, (int)BM_ARRAY_LEN(events)) > 0) {
+            }
+            while (bm_app_read_meters(app, &snap)) {
+            }
         }
 
         if (o.exercise && n_tracks) {
