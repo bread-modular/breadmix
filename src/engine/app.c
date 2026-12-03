@@ -597,8 +597,11 @@ static int engine_start_locked(bm_app *a)
     bm_mixer_config mc = { a->info.sample_rate, a->info.block_frames };
     bm_recorder_config rc_cfg = { a->info.sample_rate, a->info.block_frames, 0, 0, 0 };
     bm_automation_config ac = { a->info.sample_rate, 0 };
-    bm_playback_config pc = { a->info.sample_rate, a->info.block_frames, 0,
-                              bm_engine_timed_queue(a->engine) };
+    bm_playback_config pc;
+    memset(&pc, 0, sizeof pc);
+    pc.sample_rate = a->info.sample_rate;
+    pc.block_frames = a->info.block_frames;
+    pc.timed_queue = bm_engine_timed_queue(a->engine);
     a->mixer = bm_mixer_create(&mc);
     a->recorder = bm_recorder_create(&rc_cfg);
     a->automation = bm_automation_create(&ac);
