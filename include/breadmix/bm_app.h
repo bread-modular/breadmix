@@ -183,6 +183,16 @@ int bm_app_seek(bm_app *app, bm_frames_t frame);
 /* Chooses the take to play (transport stopped). */
 int bm_app_take_select(bm_app *app, uint32_t take_number);
 
+/*
+ * Writes the automation.mid of a take again, from its log: for a take that
+ * recovery repaired or whose export failed.  Names and the order of the
+ * buses are those of the session now.  BM_ERR_STATE without a session or for
+ * a take that is being recorded or not repaired yet, BM_ERR_NOT_FOUND for a
+ * take that does not exist or has no automation.  Takes a while for a long
+ * take (a second per 50 million events or so); other callers do not wait.
+ */
+int bm_app_take_export_mid(bm_app *app, uint32_t take_number);
+
 /* Whether a take's automation moves the faders during playback
  * (default on). */
 int bm_app_set_automation_replay(bm_app *app, bool on);

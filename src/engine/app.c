@@ -1319,6 +1319,27 @@ int bm_app_take_select(bm_app *a, uint32_t take_number)
     return rc;
 }
 
+int bm_app_take_export_mid(bm_app *a, uint32_t number)
+{
+    char dir[BM_PATH_LEN], marker[BM_PATH_LEN];
+    bm_model *m = malloc(sizeof *m);
+    if (!m) return BM_ERR_NOMEM;
+
+    bm_mutex_lock(a->lock);
+    int rc = BM_OK;
+    if (a->model.session_dir[0] == '\0' || (number && number == a->rec_take)) rc = BM_ERR_STATE;
+    else if (number == 0) rc = BM_ERR_NOT_FOUND;
+    else if (!take_dir_locked(a, number, dir, sizeof dir) ||
+             !bm_path_join(marker, sizeof marker, dir, "RECORDING")) rc = BM_ERR_INVALID;
+    copy_model_locked(a, m);
+    bm_mutex_unlock(a->lock);
+
+    if (rc == BM_OK && bm_fs_stat(marker, NULL) == BM_OK) rc = BM_ERR_STATE;
+    if (rc == BM_OK) rc = bm_automation_export_mid(dir, 0, m, number);
+    free(m);
+    return rc;
+}
+
 int bm_app_set_automation_replay(bm_app *a, bool on)
 {
     bm_mutex_lock(a->lock);
