@@ -139,7 +139,13 @@ BM_TEST(create_start_stop)
     tc_ws *w = tc_client(f.port);
     BM_REQUIRE(w);
     bm_server_stop(f.server);
-    BM_CHECK_EQ_I(tc_ws_recv(w, 1000, false), 8);
+    /* The goodbye is the last frame, not necessarily the next one: a
+     * status message (one a second) or a meter frame may have been on its
+     * way when the server was stopped. */
+    int op = 0;
+    for (int i = 0; i < 16 && (op = tc_ws_recv(w, 1000, false)) > 0 && op != 8; i++) {
+    }
+    BM_CHECK_EQ_I(op, 8);
     BM_CHECK(w->data_len >= 2 && w->data[0] == 0x03 && w->data[1] == 0xE9);
     tc_ws_free(w);
     BM_CHECK_EQ_I(bm_server_start(f.server), BM_OK);
