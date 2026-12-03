@@ -3,7 +3,7 @@
  * with "learn".
  *
  * OWNER: phase (f).  Implementation in src/midi/, tests in
- * tests/test_midi*.c.  Phase 1 ships a stub.
+ * tests/test_midi*.c.
  *
  * The signatures marked GLUE are called by src/engine/app.c and must keep
  * their shape; anything else may be added.
@@ -52,11 +52,20 @@ void bm_midi_parser_init(bm_midi_parser *p);
 /*
  * Feeds one byte.  Returns true when it completed a message (*out).
  * Handles running status, realtime bytes (0xF8..0xFF) in the middle of
- * other messages, and skips System Exclusive.
+ * other messages, and skips System Exclusive.  Undefined status bytes,
+ * stray data bytes and messages cut short are dropped without a trace; the
+ * next status byte puts the parser back in step.
  */
 bool bm_midi_parser_feed(bm_midi_parser *p, uint8_t byte, bm_midi_msg *out);
 
 /* ---- controller mapping and learn -------------------------------------- */
+
+/*
+ * A controller's value as a parameter value: gain and send through the
+ * fader taper (bm_cc_to_db), pan with 0 = -1, 64 = centre, 127 = +1,
+ * switches on from 64 up.
+ */
+float bm_midi_cc_to_value(bm_param param, uint8_t cc);
 
 /*
  * Who gets the results.  Called on the MIDI thread, and never while this
@@ -95,6 +104,9 @@ int bm_midi_control_set_mappings(bm_midi_control *mc, const bm_midi_mapping *map
  * GLUE.  Arms learn: the next Control Change on any port is reported
  * through sink.learned with `target`'s strip_kind, strip_id, param and
  * index (its port, channel and cc fields are ignored).  NULL cancels.
+ * Controllers 120..127 are channel mode messages, not controllers: they are
+ * neither learned nor applied.  Arming while armed replaces the target.
+ * BM_ERR_UNSUPPORTED when MIDI input is not running.
  */
 int bm_midi_control_learn(bm_midi_control *mc, const bm_midi_mapping *target);
 
