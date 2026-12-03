@@ -178,9 +178,15 @@ There is one clock: the sample clock of the master card.
 - Wall-clock time (`bm_wallclock_ms`) is used for file metadata only, the
   monotonic clock (`bm_time_ns`) for pacing and for measuring drift. Neither
   is ever used to place audio.
-- Control changes take effect at block boundaries; with the default block of
-  256 frames at 48 kHz that is a resolution of 5.3 ms, and the ramps of
-  section 5 are longer than that.
+- Commands from the control queue (UI, MIDI) take effect at the next block
+  boundary; with the default block of 256 frames at 48 kHz that is a
+  resolution of 5.3 ms, and the ramps of section 5 are longer than that.
+- Replayed automation is sample-accurate. The engine hands a timed message
+  to the mixer in the block that contains its take frame, stamped with the
+  engine frame of that very sample (`engine frame of the block + (take
+  frame − take frame of the block)`), and the mixer starts the ramp on it.
+  A recorded fader move therefore plays back on the sample it was recorded
+  at, whatever the block size and wherever the play started.
 
 ## 7. One block
 
@@ -196,7 +202,8 @@ every block. The order is part of the contract.
    frame.
 3. **Replayed automation.** Take from the timed queue the messages whose take
    frame lies before the end of this block and apply them as origin
-   `AUTOMATION`; report each to the control side (`BM_EVT_PARAM`).
+   `AUTOMATION`, each handed to the mixer with the engine frame of its
+   sample (section 6); report each to the control side (`BM_EVT_PARAM`).
 4. **Take audio.** If playing: `bm_playback_rt_read` fills one buffer per
    matched track.
 5. **Sources.** For every track slot choose live input, take buffer or

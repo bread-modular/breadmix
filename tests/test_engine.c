@@ -54,6 +54,7 @@ typedef struct spy_state {
     bm_frames_t play_length;
     /* the block being processed, noted by the test's wrapper */
     const bm_audio_block *blk;
+    bm_frames_t blk_frame;                 /* its frame; stays after the block */
 } spy_state;
 
 static spy_state spy;
@@ -168,6 +169,7 @@ typedef struct fixture {
 static void process_wrapper(void *user, const bm_audio_block *blk)
 {
     spy.blk = blk;
+    spy.blk_frame = blk->frame;
     bm_engine_process(user, blk);
     spy.blk = NULL;
 }
@@ -532,6 +534,10 @@ BM_TEST(engine_plays_take_and_replays_automation)
     BM_CHECK_EQ_U(spy.param_msgs, params_before + 1);
     BM_CHECK_NEAR(spy.last_param.value.f, -10.0, 0);
     BM_CHECK_EQ_U(spy.last_param.origin, BM_ORIGIN_AUTOMATION);
+    /* The mixer gets it stamped with the ENGINE frame of its sample: take
+     * frame 1000 is the first sample of the play's first block. */
+    const bm_frames_t play_start = spy.blk_frame;
+    BM_CHECK_EQ_U(spy.last_param.frame, play_start);
     BM_REQUIRE(pop_event(&f, &ev));
     BM_CHECK_EQ_U(ev.type, BM_EVT_PARAM);
     BM_CHECK_EQ_U(ev.strip, 4);
@@ -547,6 +553,10 @@ BM_TEST(engine_plays_take_and_replays_automation)
     BM_CHECK_EQ_U(ev.type, BM_EVT_PARAM);
     BM_CHECK_NEAR(ev.value.f, -20.0, 0);
     BM_CHECK_EQ_U(ev.frame, 1256);
+    /* ... 44 samples into it, and that is where the mixer is told to
+     * start the change. */
+    BM_CHECK_EQ_U(spy.blk_frame, play_start + 4 * BLOCK);
+    BM_CHECK_EQ_U(spy.last_param.frame, play_start + 300);
     BM_CHECK_EQ_U(spy.auto_calls, 0);                  /* replay is never re-captured */
 
     /* The take ends after 20 blocks: the transport stops by itself. */

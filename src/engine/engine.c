@@ -273,8 +273,8 @@ static void rt_stop(bm_engine *e, bm_frames_t engine_frame, bool by_itself)
     rt_transport_event(e, engine_frame, e->pos, by_itself);
 }
 
-/* Applies one message at a block boundary.  `engine_frame` is the frame of
- * the block about to be processed. */
+/* Applies one message before a block is processed.  `engine_frame` is the
+ * frame of that block's first sample, e->pos its take frame. */
 static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame)
 {
     switch (m->type) {
@@ -286,7 +286,19 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
             else if (m->param == BM_PARAM_REC_ARM)
                 e->track[m->strip].armed = m->value.f >= 0.5f;
         }
-        if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
+        if (e->mod.mixer) {
+            if (m->frame == BM_FRAME_NOW) {
+                bm_mixer_rt_apply(e->mod.mixer, m);
+            } else {
+                /* A replayed change carries its take frame.  The mixer
+                 * works on engine frames: hand it the engine frame of the
+                 * same sample, so the change starts there and not at the
+                 * block boundary.  One that is late starts now. */
+                bm_ctl_msg at = *m;
+                at.frame = engine_frame + (m->frame > e->pos ? m->frame - e->pos : 0);
+                bm_mixer_rt_apply(e->mod.mixer, &at);
+            }
+        }
 
         /* Same counter as the audio handed to the recorder below. */
         if (e->state == BM_TRANSPORT_RECORDING && e->mod.automation &&
