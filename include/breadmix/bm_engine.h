@@ -48,10 +48,14 @@ typedef struct bm_engine_stats {
     uint64_t rec_dropped_frames;
     uint64_t ctl_dropped;          /* commands refused: control queue full */
     uint64_t timed_dropped;        /* the same for the timed queue */
-    uint64_t evt_dropped;          /* events lost: event queue full */
+    uint64_t evt_dropped;          /* events lost: event queue full.  Only */
+                                   /* BM_EVT_PARAM can be lost this way;   */
+                                   /* transport and insert-retired events  */
+                                   /* are held and delivered later.        */
     float    load;                 /* time in the callback / block period, */
                                    /* smoothed (meaningless in fast mode)  */
-    float    load_peak;            /* highest since the previous call */
+    float    load_peak;            /* highest since the last            */
+                                   /* bm_engine_reset_load_peak         */
     uint32_t transport_state;      /* bm_transport_state */
     bm_frames_t transport_frame;   /* take frame; where it stopped if stopped */
 } bm_engine_stats;
@@ -100,6 +104,19 @@ bool bm_engine_read_meters(bm_engine *e, bm_meter_snapshot *out);
 
 /* Any thread. */
 void bm_engine_get_stats(bm_engine *e, bm_engine_stats *out);
+
+/* Any thread.  Restarts `load_peak`.  The one reader that reports the peak
+ * (bm_app_get_status) calls it after bm_engine_get_stats; other readers of
+ * the stats leave the peak alone. */
+void bm_engine_reset_load_peak(bm_engine *e);
+
+/*
+ * Stream stopped (after the backend's stop).  Moves the events the realtime
+ * thread was still holding (see `evt_dropped`) into the event queue, so the
+ * consumer's next read sees them.  Returns how many could not be moved
+ * because the queue is full: read the queue and call again.
+ */
+uint32_t bm_engine_flush_events(bm_engine *e);
 
 #ifdef __cplusplus
 }

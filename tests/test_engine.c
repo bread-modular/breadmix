@@ -628,6 +628,105 @@ BM_TEST(engine_insert_handover)
     fixture_close(&f);
 }
 
+/* Transport changes and retired processors reach the control side even when
+ * the event queue is full when they happen. */
+BM_TEST(engine_holds_events_that_must_arrive)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    bm_ctlq *evq = bm_engine_event_queue(f.engine);
+    const uint32_t cap = bm_ctlq_capacity(evq);
+
+    /* Nobody reads: the queue fills up (the stream is stepped by hand, so
+     * this thread is the queue's only producer right now). */
+    bm_ctl_msg filler = { 0 };
+    filler.type = BM_EVT_PARAM;
+    uint32_t fillers = 0;
+    while (bm_ctlq_push(evq, &filler)) fillers++;
+    BM_CHECK_EQ_U(fillers, cap);
+    const uint64_t refused = bm_ctlq_dropped(evq);    /* the push that found it full */
+
+    /* A processor is retired and a play starts and ends at once. */
+    int new_proc, old_proc;
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_INSERT_SET;
+    m.strip_kind = BM_STRIP_TRACK;
+    m.strip = 3;
+    m.index = 1;
+    m.data.ptr = &new_proc;
+    spy.retire_next = &old_proc;
+    push(&f, &m);
+    spy.play_length = 0;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 1);
+    step(&f, 3);
+
+    bm_engine_stats st;
+    bm_engine_get_stats(f.engine, &st);
+    BM_CHECK_EQ_U(st.evt_dropped, 0);                 /* held, not lost */
+    BM_CHECK_EQ_U(st.transport_state, BM_TRANSPORT_STOPPED);
+    BM_CHECK(bm_ctlq_dropped(evq) > refused);         /* the queue did refuse them */
+
+    /* The reader catches up; the next block delivers them, in order. */
+    bm_ctl_msg ev;
+    uint32_t got = 0;
+    while (pop_event(&f, &ev)) {
+        BM_CHECK_EQ_U(ev.type, BM_EVT_PARAM);
+        got++;
+    }
+    BM_CHECK_EQ_U(got, cap);
+    step(&f, 1);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_INSERT_RETIRED);
+    BM_CHECK(ev.data.ptr == &old_proc);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_TRANSPORT);
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_PLAYING);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_TRANSPORT);
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
+    BM_CHECK(!pop_event(&f, &ev));
+
+    /* The stream stops with an event still held: bm_engine_flush_events
+     * hands it over once there is room. */
+    while (bm_ctlq_push(evq, &filler)) { }
+    spy.retire_next = &new_proc;
+    m.data.ptr = &old_proc;
+    push(&f, &m);
+    step(&f, 1);
+    BM_CHECK_EQ_I(f.backend->vt->stop(f.backend), BM_OK);
+    BM_CHECK_EQ_U(bm_engine_flush_events(f.engine), 1);   /* still no room */
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(bm_engine_flush_events(f.engine), 0);
+    void *retired = NULL;
+    while (pop_event(&f, &ev))
+        if (ev.type == BM_EVT_INSERT_RETIRED) retired = ev.data.ptr;
+    BM_CHECK(retired == &new_proc);
+    bm_engine_get_stats(f.engine, &st);
+    BM_CHECK_EQ_U(st.evt_dropped, 0);
+    fixture_close(&f);
+}
+
+/* The load peak is restarted by bm_engine_reset_load_peak only: readers of
+ * the statistics do not take it away from each other. */
+BM_TEST(engine_load_peak_is_reset_explicitly)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, false));
+    step(&f, 20);
+    bm_engine_stats a, b;
+    bm_engine_get_stats(f.engine, &a);
+    bm_engine_get_stats(f.engine, &b);
+    BM_CHECK(a.load_peak > 0.0f);
+    BM_CHECK(b.load_peak == a.load_peak);
+    bm_engine_reset_load_peak(f.engine);
+    bm_engine_get_stats(f.engine, &b);
+    BM_CHECK(b.load_peak == 0.0f);
+    fixture_close(&f);
+}
+
 /* A control thread and the audio thread at full speed: every command is
  * applied exactly once.  (Run under `make tsan` this is the data race test
  * of the queues and the statistics.) */
@@ -693,4 +792,6 @@ BM_TEST_MAIN("engine",
              BM_CASE(engine_records_armed_tracks_with_automation),
              BM_CASE(engine_plays_take_and_replays_automation),
              BM_CASE(engine_insert_handover),
+             BM_CASE(engine_holds_events_that_must_arrive),
+             BM_CASE(engine_load_peak_is_reset_explicitly),
              BM_CASE(engine_commands_from_another_thread))

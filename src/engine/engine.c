@@ -17,6 +17,7 @@
 #define TIMED_QUEUE_LEN 8192
 #define EVENT_QUEUE_LEN 4096
 #define METER_BACKLOG   8      /* snapshots kept for a slow reader */
+#define HELD_EVENTS     32     /* must-deliver events waiting for room */
 
 typedef struct rt_track {
     uint8_t  channels;         /* 0 = slot unused */
@@ -55,6 +56,9 @@ struct bm_engine {
     uint32_t     meter_count;
     bm_meter_snapshot snap;
     float        load_avg;
+    /* events that must not be lost, waiting for room in the event queue */
+    bm_ctl_msg   held[HELD_EVENTS];
+    uint32_t     held_n;
 
     /* ---- written by the realtime thread, read by anyone ---- */
     atomic_uint_fast64_t st_frames, st_blocks, st_xruns;
@@ -143,6 +147,7 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
     e->rec_n = 0;
     e->meter_count = 0;
     e->load_avg = 0.0f;
+    e->held_n = 0;
     memset(&e->io, 0, sizeof e->io);
 
     atomic_store(&e->st_frames, 0);
@@ -190,22 +195,63 @@ void bm_engine_get_stats(bm_engine *e, bm_engine_stats *out)
     out->timed_dropped = bm_ctlq_dropped(e->timed_q);
     out->evt_dropped = atomic_load_explicit(&e->st_evt_dropped, memory_order_relaxed);
     out->load = bits_float((uint32_t)atomic_load_explicit(&e->st_load_bits, memory_order_relaxed));
-    /* Reading the peak restarts it.  A peak that lands between the read and
-     * the reset is lost; for a display that is fine. */
-    out->load_peak = bits_float((uint32_t)atomic_exchange_explicit(
-        &e->st_load_peak_bits, float_bits(0.0f), memory_order_relaxed));
+    out->load_peak = bits_float((uint32_t)atomic_load_explicit(
+        &e->st_load_peak_bits, memory_order_relaxed));
     out->transport_state = (uint32_t)atomic_load_explicit(&e->st_transport_state, memory_order_relaxed);
     out->transport_frame = atomic_load_explicit(&e->st_transport_frame, memory_order_relaxed);
+}
+
+/* A peak that lands between the caller's read and this reset is lost; for
+ * a display that is fine. */
+void bm_engine_reset_load_peak(bm_engine *e)
+{
+    atomic_store_explicit(&e->st_load_peak_bits, float_bits(0.0f), memory_order_relaxed);
 }
 
 /* ------------------------------------------------------------------------
  * Realtime thread
  * --------------------------------------------------------------------- */
 
+/* An event the control side can do without (a replayed parameter change):
+ * dropped and counted when the event queue is full. */
 static void rt_event(bm_engine *e, const bm_ctl_msg *ev)
 {
     if (!bm_ctlq_push(e->evt_q, ev))
         atomic_fetch_add_explicit(&e->st_evt_dropped, 1, memory_order_relaxed);
+}
+
+/* Delivers the held events, oldest first, as far as the queue has room. */
+static void rt_flush_held(bm_engine *e)
+{
+    uint32_t done = 0;
+    while (done < e->held_n && bm_ctlq_push(e->evt_q, &e->held[done])) done++;
+    if (done == 0) return;
+    e->held_n -= done;
+    memmove(e->held, e->held + done, e->held_n * sizeof e->held[0]);
+}
+
+uint32_t bm_engine_flush_events(bm_engine *e)
+{
+    rt_flush_held(e);
+    return e->held_n;
+}
+
+/*
+ * An event the control side must get: a transport change (bm_app's state
+ * follows it) or a retired insert processor (it owns memory).  When the
+ * event queue is full the event is held here and delivered by a later
+ * block, after the events held before it.  Only when HELD_EVENTS of them
+ * are waiting, which means nobody has read the queue for a long time, is
+ * one lost and counted.
+ */
+static void rt_event_must(bm_engine *e, const bm_ctl_msg *ev)
+{
+    if (e->held_n == 0 && bm_ctlq_push(e->evt_q, ev)) return;
+    if (e->held_n < HELD_EVENTS) {
+        e->held[e->held_n++] = *ev;
+        return;
+    }
+    atomic_fetch_add_explicit(&e->st_evt_dropped, 1, memory_order_relaxed);
 }
 
 static void rt_transport_event(bm_engine *e, bm_frames_t engine_frame,
@@ -218,7 +264,7 @@ static void rt_transport_event(bm_engine *e, bm_frames_t engine_frame,
     ev.value.u = e->state;
     ev.aux = by_itself ? 1u : 0u;
     ev.data.u64 = take_frame;
-    rt_event(e, &ev);
+    rt_event_must(e, &ev);
 }
 
 static void rt_stop(bm_engine *e, bm_frames_t engine_frame, bool by_itself)
@@ -293,7 +339,7 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
             ev.strip = m->strip;
             ev.index = m->index;
             ev.data.ptr = retired;
-            rt_event(e, &ev);
+            rt_event_must(e, &ev);
         }
         break;
     }
@@ -373,6 +419,9 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
     if (blk->flags & BM_BLOCK_XRUN)
         atomic_fetch_add_explicit(&e->st_xruns, 1, memory_order_relaxed);
 
+    /* 0. Events an earlier block could not deliver. */
+    if (e->held_n) rt_flush_held(e);
+
     /* 1. Commands from the control side, then replayed automation. */
     bm_ctl_msg m;
     while (bm_ctlq_pop(e->ctl_q, &m)) rt_apply(e, &m, blk->frame);
@@ -443,7 +492,7 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
     /* 7. Meters, about BM_METER_RATE_HZ times a second. */
     e->meter_count += n;
     if (e->meter_count >= e->meter_interval) {
-        e->meter_count = 0;
+        e->meter_count %= e->meter_interval;   /* keep the remainder: the rate holds */
         bm_meter_snapshot *sn = &e->snap;
         if (e->mod.mixer) {
             bm_mixer_rt_collect_meters(e->mod.mixer, sn);
