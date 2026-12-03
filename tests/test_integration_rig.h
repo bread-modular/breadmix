@@ -283,6 +283,18 @@ static inline bool ir_is_recording(const bm_transport_info *t, void *user)
     return t->state == BM_TRANSPORT_RECORDING;
 }
 
+/* Steps until the engine itself plays (its position runs). */
+static inline bool ir_play_runs(irig *r)
+{
+    for (int i = 0; i < 20000; i++) {
+        bm_app_get_status(r->app, &r->st);
+        if (r->st.engine.transport_state == BM_TRANSPORT_PLAYING) return true;
+        if (!ir_step(r)) return false;
+        if (i % 4 == 3) bm_sleep_ns(200 * 1000);
+    }
+    return false;
+}
+
 /* A controller message on port 0, channel 1. */
 static inline bool ir_send_cc(irig *r, uint8_t cc, uint8_t value)
 {
