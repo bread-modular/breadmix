@@ -29,6 +29,10 @@ typedef struct options {
     const char *signal;
     const char *web_root;
     const char *sessions_root;
+    const char *device;        /* clock master; NULL = the backend's default */
+    const char *extra[BM_MAX_DEVICES - 1];   /* further input cards */
+    unsigned    n_extra;
+    bool        list_devices;
     double      duration;      /* seconds of audio; 0 = until stopped */
     unsigned    tracks;
     unsigned    inputs;        /* dummy backend; 0 = as many as tracks */
@@ -50,6 +54,9 @@ static void usage(FILE *f)
         "\n"
         "  --backend NAME     dummy | %s                      (default: dummy)\n"
         "  --mode MODE        dummy backend: realtime | fast     (default: realtime)\n"
+        "  --list-devices     print the backend's audio devices and exit\n"
+        "  --device ID        clock master, drives the outputs   (default: the backend's)\n"
+        "  --extra ID         a further input card, on its own clock; may be repeated\n"
         "  --duration SECS    stop after this much audio; 0 = run until Ctrl-C  (default: 0)\n"
         "  --tracks N         tracks to create, 0..%d            (default: 8)\n"
         "  --inputs N         dummy backend: input channels      (default: one per track)\n"
@@ -102,12 +109,19 @@ static int parse_args(int argc, char **argv, options *o)
         else if (!strcmp(a, "--exercise")) o->exercise = true;
         else if (!strcmp(a, "--verbose")) o->verbose = true;
         else if (!strcmp(a, "--quiet")) o->quiet = true;
+        else if (!strcmp(a, "--list-devices")) o->list_devices = true;
         else if (!val) ok = false;
         else if (!strcmp(a, "--backend")) { o->backend = val; took = true; }
         else if (!strcmp(a, "--mode")) { o->mode = val; took = true; }
         else if (!strcmp(a, "--signal")) { o->signal = val; took = true; }
         else if (!strcmp(a, "--web")) { o->web_root = val; took = true; }
         else if (!strcmp(a, "--sessions")) { o->sessions_root = val; took = true; }
+        else if (!strcmp(a, "--device")) { o->device = val; took = true; }
+        else if (!strcmp(a, "--extra")) {
+            ok = o->n_extra < BM_MAX_DEVICES - 1;
+            if (ok) o->extra[o->n_extra++] = val;
+            took = true;
+        }
         else if (!strcmp(a, "--duration")) { ok = parse_seconds(val, &o->duration); took = true; }
         else if (!strcmp(a, "--tracks")) { ok = parse_unsigned(val, BM_MAX_TRACKS, &o->tracks); took = true; }
         else if (!strcmp(a, "--inputs")) { ok = parse_unsigned(val, BM_MAX_INPUTS, &o->inputs); took = true; }
@@ -221,8 +235,18 @@ int main(int argc, char **argv)
     unsigned n_tracks = 0;
 
     bm_model *model = malloc(sizeof *model);
-    bm_audio_device_info dev[BM_MAX_DEVICES];
-    int n_dev = bm_app_list_audio_devices(app, dev, BM_MAX_DEVICES);
+    enum { MAX_LISTED = 64 };   /* a laptop alone has nine HDMI outputs */
+    static bm_audio_device_info dev[MAX_LISTED];
+    int n_dev = bm_app_list_audio_devices(app, dev, MAX_LISTED);
+    if (n_dev > MAX_LISTED) n_dev = MAX_LISTED;
+    if (o.list_devices) {
+        for (int i = 0; i < n_dev; i++)
+            printf("%-24s %2u in %2u out  %s%s%s\n", dev[i].id, (unsigned)dev[i].in_channels,
+                   (unsigned)dev[i].out_channels, dev[i].name,
+                   (dev[i].flags & BM_AUDIO_DEV_DEFAULT) ? "  [default]" : "",
+                   (dev[i].flags & BM_AUDIO_DEV_BUSY) ? "  [busy]" : "");
+        goto done;
+    }
     if (!model || n_dev < 1) {
         bm_log(BM_LOG_ERROR, "no audio device found by the \"%s\" backend", o.backend);
         exit_code = 1;
@@ -232,15 +256,38 @@ int main(int argc, char **argv)
     bm_settings settings = model->settings;
     settings.sample_rate = o.rate;
     settings.block_frames = o.block;
+
+    /* The devices of this run: the master (as asked for, else the one the
+     * backend suggests, else the first), then the further input cards. */
+    const bm_audio_device_info *used[BM_MAX_DEVICES];
+    unsigned n_used = 0, total_in = 0;
+    for (int i = 0; i < n_dev && n_used == 0; i++)
+        if (o.device ? !strcmp(dev[i].id, o.device) : (dev[i].flags & BM_AUDIO_DEV_DEFAULT) != 0)
+            used[n_used++] = &dev[i];
+    if (n_used == 0 && !o.device) used[n_used++] = &dev[0];
+    if (o.device) bm_strlcpy(settings.master.id, o.device, sizeof settings.master.id);
+    settings.n_extra = o.n_extra;
+    for (unsigned k = 0; k < o.n_extra; k++) {
+        memset(&settings.extra[k], 0, sizeof settings.extra[k]);
+        bm_strlcpy(settings.extra[k].id, o.extra[k], sizeof settings.extra[k].id);
+        for (int i = 0; i < n_dev; i++)
+            if (!strcmp(dev[i].id, o.extra[k]) && n_used < BM_MAX_DEVICES) used[n_used++] = &dev[i];
+    }
+    for (unsigned k = 0; k < n_used; k++) total_in += used[k]->in_channels;
     int rc = bm_app_set_settings(app, &settings);
 
-    /* One mono track per input of the first device, wrapping around. */
+    /* One mono track per input, master's first, wrapping around. */
     for (unsigned i = 0; rc == BM_OK && i < o.tracks; i++) {
         bm_input_ref in;
         memset(&in, 0, sizeof in);
-        if (dev[0].in_channels) {
-            bm_strlcpy(in.device, dev[0].id, sizeof in.device);
-            in.channel = (uint16_t)(i % dev[0].in_channels);
+        unsigned ch = total_in ? i % total_in : 0;
+        for (unsigned k = 0; k < n_used && total_in; k++) {
+            if (ch < used[k]->in_channels) {
+                bm_strlcpy(in.device, used[k]->id, sizeof in.device);
+                in.channel = (uint16_t)ch;
+                break;
+            }
+            ch -= used[k]->in_channels;
         }
         rc = bm_app_track_add(app, NULL, 1, &in, &track_ids[n_tracks]);
         if (rc == BM_OK) n_tracks++;
@@ -323,6 +370,11 @@ int main(int argc, char **argv)
                    transport_name(st.engine.transport_state),
                    (unsigned long long)st.audio.xruns, 100.0 * (double)st.engine.load,
                    100.0 * (double)st.engine.load_peak);
+            for (uint32_t k = 1; k < st.audio.n_devices; k++)
+                bm_log(BM_LOG_DEBUG, "  %s: %s, drift %+.1f ppm, buffer %u frames, resyncs %llu",
+                       info.device_ids[k], st.audio.dev[k].present ? "present" : "ABSENT",
+                       st.audio.dev[k].drift_ppm, (unsigned)st.audio.dev[k].buffer_frames,
+                       (unsigned long long)st.audio.dev[k].resyncs);
         }
         bm_sleep_ns(fast ? 1000 * 1000 : 10 * 1000 * 1000);
     }
