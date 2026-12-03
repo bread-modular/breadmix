@@ -452,9 +452,17 @@ Where the page in `web/` departs from or adds to the text above:
   mark, and what a take does not have is disabled. LIVE is the mixer only
   (ARRANGE is disabled) with no take selected in the list; LIVE is disabled,
   with a tooltip that says why, while playing and recording.
-- **Side panel** has four tabs (Session, Audio, MIDI, Status) and can be
-  closed; below 1101 px it is the drawer of section 2. The numbers that
-  matter during a take are also at the right end of the bar.
+- **Side panel**: the four tabs (Session, Audio, MIDI, Status) are its top
+  row, at the bar's height; no brand and no close button (the menu button
+  toggles it; below 1101 px it is the drawer of section 2, closed also by Esc
+  and the scrim). The Session tab is the session's name (click: its folder)
+  with New, Open, Save and Close as 26 px icon buttons, then the takes, which
+  take the rest of the height. At the bottom, on every tab, a footer with the
+  status tiles (ENGINE, CPU, XRUNS, DROPPED, DISK LEFT: `--surface-0` wells,
+  `--warning` when they should be looked at; click = their tab) and the
+  connection, engine and realtime badges. The bar has no status numbers; a
+  closed panel puts a `--warning` dot on the menu button for no connection,
+  a stopped engine or less than 10 min of disk.
 - **Meters** are elements moved by transforms, not canvases: cheaper in a
   browser without a GPU.
 

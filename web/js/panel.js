@@ -14,7 +14,7 @@ export class Panel {
     this.draft = null;                           // audio settings being edited, or null
     this.asked = false;
     for (const t of document.querySelectorAll(".tab")) t.onclick = () => this.show(t.dataset.tab);
-    $("sideClose").onclick = () => this.open(false);
+    $("sessBtn").onclick = () => this.#showPath(!this.pathShown);
     $("scrim").onclick = () => this.open(false);
     $("menu").onclick = () => this.open(!this.isOpen);
     $("sNew").onclick = () => this.#newSession();
@@ -68,13 +68,22 @@ export class Panel {
   session() {
     const { state, hello, transport } = this.app.store, s = state.session, busy = transport.state !== "stopped";
     setText($("sessionName"), s.open ? s.name : "No session open");
+    $("sessBtn").classList.toggle("none", !s.open);
     setText($("sDir"), s.open ? s.dir : `Sessions are kept in ${hello?.sessions_root ?? "–"}`);
     setTitle($("sDir"), s.open ? "The folder of this session" : "");
+    setTitle($("sessBtn"), s.open ? `${s.name}: click to show or hide its folder` : "Click to show where sessions are kept");
     $("sNew").disabled = $("sOpen").disabled = busy;
     $("sSave").disabled = !s.open;
     $("sClose").disabled = !s.open || busy;
     $("sNew").classList.toggle("primary", !s.open);
     $("sHint").hidden = s.open;
+  }
+
+  // The session's folder is shown on request: the name is what matters.
+  #showPath(on) {
+    this.pathShown = on;
+    $("sDir").hidden = !on;
+    $("sessBtn").setAttribute("aria-expanded", on);
   }
 
   takes() {
@@ -84,6 +93,7 @@ export class Panel {
     this.takesSig = sig;
     // the one that is being recorded is not always in the list yet
     const list = t.state === "recording" ? [...takes.filter((k) => k.take !== chosen), { take: chosen, now: true, recording: true }] : takes;
+    setText($("takeCount"), takes.length ? String(takes.length) : "");
     if (!list.length) { box.replaceChildren(el("div", "pempty", state?.session.open ? "No takes yet. Arm tracks (R) and press REC." : "Open a session to see its takes.")); return; }
     box.replaceChildren(...[...list].reverse().map((k) => {
       const b = btn("slotrow", "", () => this.#showTake(k.take), stopped ? "Show this take in the arrangement view, with its mix" : "Stop first, then choose another take");

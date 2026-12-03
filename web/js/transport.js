@@ -81,6 +81,8 @@ export class Transport {
     const left = s.disk.seconds_left;
     put("sDisk", fmtLeft(left), left != null && left < 600, left == null ? "Recording time left: unknown (no session open, or no track armed)" : "Recording time left on this disk with the armed tracks");
     put("sEngine", s.engine.running ? `${+(s.engine.sample_rate / 1000).toFixed(1)} kHz` : "Stopped", !s.engine.running, s.engine.running ? `Engine running: ${s.engine.sample_rate} Hz, blocks of ${s.engine.block_frames}` : "The audio engine is stopped");
+    // with the panel closed, the menu button carries a dot for what needs action now (not old xruns)
+    $("menu").classList.toggle("statwarn", ["sDisk", "sEngine"].some((id) => $(id).classList.contains("warn")));
   }
 
   // The position of a meter frame.

@@ -31,20 +31,25 @@ playing and mixing. To end BreadMix, press Ctrl-C in its terminal.
 
 The bar at the top has, from left to right: REC, to the start, play, stop, the
 position (click it to type one), AUTOMATION, LEARN, the view
-switch MIXER / ARRANGE, status numbers (ENGINE, CPU, XRUNS, DROPPED, DISK) and
-the menu button. A SOLO button appears while something is soloed; click it to
+switch MIXER / ARRANGE and the menu button. A SOLO button appears while something is soloed; click it to
 clear every solo. The thin line under the bar is the position in the take:
 click or drag it to move.
 
 CPU is the share of each block's time that the engine needs. The dropouts of the
 clock master are counted in XRUNS.
 
-The menu button opens and closes the side panel. On a wide window it is open from
-the start. It has four tabs:
+The menu button opens and closes the side panel (on a narrow window also Esc or a
+click beside it). On a wide window it is open from the start. While it is closed, a
+yellow dot on the menu button says that something needs a look: no connection, the
+engine stopped, or less than ten minutes of disk left.
+
+The bottom of the side panel always shows the connection, the engine (with its
+Start / Stop button) and the status numbers ENGINE, CPU, XRUNS, DROPPED and DISK
+LEFT; click one for its tab. Above them are four tabs:
 
 | Tab | For |
 |---|---|
-| Session | make, open, save and close sessions; the list of takes |
+| Session | the session's name (click it for its folder), icons to make, open, save and close sessions; the list of takes |
 | Audio | sound cards, sample rate, bit depth, block size, master outputs |
 | MIDI | learn, MIDI inputs, the list of mappings |
 | Status | load, xruns, disk, drift of each card, the log |
@@ -387,7 +392,7 @@ Size per mono track. A stereo track takes twice as much.
 So 16 mono tracks at 48 kHz / 24 bit need 8.3 GB per hour, and 66 GB for 8 hours.
 Waveform pictures add 0.6 %. The automation log takes 24 bytes per change.
 
-**DISK** in the top bar shows how long you can still record with the tracks that are
+**DISK LEFT** at the bottom of the side panel shows how long you can still record with the tracks that are
 armed. The page warns below ten minutes.
 
 **When the disk is nearly full,** the take ends by itself, while there is still room to

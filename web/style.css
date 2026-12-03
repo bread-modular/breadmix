@@ -77,12 +77,8 @@ body.side-open:not(.drawer) #app { grid-template-columns: minmax(0, 1fr) var(--s
 #time, #timeInput { width: 104px; text-align: right; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; border: 0; background: none; padding: 2px 4px; border-radius: 4px; flex: 0 0 auto; white-space: nowrap; cursor: text; }
 #timeInput { background: var(--surface-0); box-shadow: 0 0 0 1px var(--accent); }
 .bsp { flex: 1; min-width: 0; }
-.stat { border: 0; background: none; padding: 2px 5px; border-radius: 4px; cursor: pointer; display: grid; justify-items: end; gap: 1px; line-height: 1.1; flex: 0 0 auto; }
-.stat:hover { background: var(--surface-2); }
-.stat span { font-size: 8px; letter-spacing: 0.09em; color: var(--text-muted); }
-.stat b { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-secondary); white-space: nowrap; }
-.stat.warn b, .stat.warn span { color: var(--warning); }
-#barLink { flex: 0 0 auto; padding: 0 4px; }
+#menu { position: relative; }
+#menu.linkwarn::after, #menu.statwarn::after { content: ""; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
 #mockTag { font-size: 9px; font-weight: 700; letter-spacing: 0.08em; color: var(--accent-ink); background: var(--accent-dim); border-radius: 3px; padding: 1px 4px; flex: 0 0 auto; }
 
 #recTag { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: #fff; background: var(--critical); border-radius: 3px; padding: 3px 7px; white-space: nowrap; flex: 0 0 auto; }
@@ -323,13 +319,38 @@ body.learnmode [data-map] { cursor: crosshair; box-shadow: 0 0 0 1px var(--accen
 #learnBar.armed { border-color: var(--accent); }
 #learnBar.armed .dot { background: var(--accent); box-shadow: 0 0 6px var(--accent); animation: pulse 0.9s infinite; }
 
-/* ---- side panel */
-#side { background: var(--surface-1); border-left: 1px solid var(--line); display: none; flex-direction: column; gap: 12px; padding: 14px 14px 10px; min-height: 0; overflow: hidden; }
+/* ---- side panel: tabs on top, the session's takes in the middle, the engine's health at the bottom */
+#side { background: var(--surface-1); border-left: 1px solid var(--line); display: none; flex-direction: column; gap: 0; padding: 0; min-height: 0; overflow: hidden; }
 body.side-open #side { display: flex; }
-.brandrow { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.brand { font-size: 15px; font-weight: 700; letter-spacing: 0.08em; min-width: 0; }
-.brand small { display: block; color: var(--text-muted); font-weight: 400; letter-spacing: 0; font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#sideClose { width: 30px; height: 26px; padding: 0; flex: 0 0 30px; }
+#side > .tabs { padding: 0 10px; height: var(--bar-h); align-items: stretch; background: var(--surface-1); }
+#side > .tabs .tab { height: auto; }
+#tabs { padding: 12px 14px; }
+.sesshead { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.sessname { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; background: none; border: 0; padding: 4px 0; cursor: pointer; font-size: 14px; font-weight: 600; color: var(--text-primary); text-align: left; }
+.sessname span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sessname svg { flex: 0 0 auto; fill: none; stroke: var(--text-muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.12s; }
+.sessname[aria-expanded="true"] svg { transform: rotate(90deg); }
+.sessname:hover svg { stroke: var(--text-primary); }
+.sessname.none { color: var(--text-muted); font-weight: 400; font-size: 13px; }
+.sessacts { display: flex; gap: 0; flex: 0 0 auto; margin-right: -4px; }
+.sessacts .btn { width: 26px; height: 28px; padding: 0; background: none; border-color: transparent; color: var(--text-secondary); }
+.sessacts .btn:hover:enabled { background: var(--surface-2); border-color: var(--line); color: var(--text-primary); }
+.sessacts .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.sessacts .btn:disabled { opacity: 0.35; }
+.sessacts svg { stroke-width: 1.4; }
+#sDir { margin-top: -8px; padding: 6px 8px; background: var(--surface-0); border: 1px solid var(--line); border-radius: 4px; }
+#tab-session .sgroup.grow h4 .count { color: var(--text-muted); font-weight: 400; letter-spacing: 0; }
+#sideFoot { flex: 0 0 auto; display: grid; gap: 10px; padding: 10px 14px 12px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-0) 45%, var(--surface-1)); }
+#sideFoot .badges { display: grid; gap: 7px; }
+#sideFoot .badge { min-height: 20px; font-size: 11.5px; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.stat { border: 1px solid var(--line); background: var(--surface-0); padding: 5px 7px; border-radius: 4px; cursor: pointer; display: grid; justify-items: start; gap: 3px; line-height: 1.1; min-width: 0; text-align: left; }
+.stat.wide { grid-column: span 2; }
+.stat:hover { border-color: var(--text-muted); }
+.stat span { font-size: 9px; font-weight: 600; letter-spacing: 0.09em; color: var(--text-muted); }
+.stat b { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.stat.warn { border-color: color-mix(in srgb, var(--warning) 45%, var(--line)); }
+.stat.warn b, .stat.warn span { color: var(--warning); }
 .sgroup { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 .sgroup.grow { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
 .sgroup h4 { margin: 0; font-size: 10px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); display: flex; justify-content: space-between; align-items: center; }
@@ -416,13 +437,11 @@ dialog::backdrop { background: #0009; }
 
 /* ---- less room: the bar sheds words before numbers */
 @media (max-width: 1400px) { #viewSeg button { font-size: 0; padding: 0 6px; } #viewSeg button::after { font-size: 11px; } #viewMixer::after { content: "MIX"; } #viewArrange::after { content: "ARR"; } #auto { font-size: 0; } #auto::after { content: "AUTO"; font-size: 11px; } #auto, #viewSeg button { display: inline-flex; align-items: center; justify-content: center; text-box: normal; } #modeSeg button { padding: 0 6px; } }
-@media (max-width: 1240px) { #sEngine { display: none; } }
-@media (min-width: 1101px) and (max-width: 1200px) { body.side-open #sCpu, body.side-open #sDrop { display: none; } }
 @media (max-width: 1100px) { .arrcap { display: none; } #arrTools { gap: 4px; } #arrTools .arrsep { margin: 0 1px; } }
-@media (max-width: 1000px) { #sCpu { display: none; } #take { flex-basis: 110px; width: 110px; } .tg { padding: 0 7px; } .stat { padding: 2px 3px; } }
-@media (max-width: 860px) { #sCpu, #sXrun, #sDrop { display: none; } #toStart { display: none; } #recTag { font-size: 0; padding: 0; } #take { flex-basis: 96px; width: 96px; } }
+@media (max-width: 1000px) { #take { flex-basis: 110px; width: 110px; } .tg { padding: 0 7px; } }
+@media (max-width: 860px) { #toStart { display: none; } #recTag { font-size: 0; padding: 0; } #take { flex-basis: 96px; width: 96px; } }
 @media (max-width: 740px) { #learnBtn { display: none; } }
-@media (max-width: 560px) { #takeBarHint { visibility: hidden; } #sDisk, #take, #mockTag { display: none; } }
+@media (max-width: 560px) { #takeBarHint { visibility: hidden; } #take, #mockTag { display: none; } }
 @media (max-height: 640px) { .strip { min-height: 300px; } #mixer { overflow-y: auto; } }
 
 /* ---- fingers */

@@ -134,6 +134,7 @@ function controlMenu(key, at) {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
+    else if (document.body.classList.contains("drawer") && app.panel.isOpen) app.panel.open(false);
   }
   // T: LIVE / TAKE.  Tab (or V) switches between the mixer and the arrangement in a take and while recording;
   // in LIVE, which is the mixer only, Tab does nothing.  In a field, a dialog or a menu Tab stays the way from
@@ -172,9 +173,10 @@ function showLink(link) {
   if (link === "synced" && linkBefore !== "quiet") { app.client.call("takes.get").catch(() => {}); app.arrange?.refresh(); }
   linkBefore = link;
   const [text, cls] = LINK[link], rec = app.store.transport.state === "recording";
-  for (const id of ["link", "barLink"]) $(id).className = `badge ${cls}`;
+  $("link").className = `badge ${cls}`;
   setText($("linkText"), text);
-  $("barLink").title = text;
+  // the status lives in the side panel: a closed panel still says when something is wrong
+  $("menu").classList.toggle("linkwarn", cls === "warn");
   document.body.classList.toggle("offline", link !== "synced" && link !== "quiet");
   const usable = link === "synced" || link === "quiet";
   for (const id of ["mixer", "arrange", "controlsBox", "tabs"]) $(id).inert = !usable;
