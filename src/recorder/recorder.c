@@ -325,20 +325,27 @@ static void check_space(bm_recorder *r)
     }
 }
 
-/* Every flush interval: samples to the OS, headers up to date, files
- * synced.  From then on a crash cannot take those frames away. */
+/*
+ * Every flush interval: samples to the OS, headers up to date, files
+ * synced.  From then on a crash cannot take those frames away.
+ *
+ * All files get their samples first (plain writes, quick) and only then
+ * are synced one after the other (slow): if the process is killed during
+ * the syncs, no file is a whole flush interval behind the others, and the
+ * common length the recovery pass cuts to is the newest one.
+ */
 static void periodic(bm_recorder *r)
 {
     if (r->failed) return;
     const uint64_t now = bm_time_ns();
     if (now - r->last_flush_ns >= (uint64_t)r->cfg.flush_interval_ms * 1000000ull) {
         r->last_flush_ns = now;
-        for (uint32_t t = 0; t < r->n_tracks; t++) {
-            int rc = bm_rf64_flush(r->w[t]);
-            if (rc != BM_OK) {
-                take_abort(r, rc, false);
-                return;
-            }
+        int rc = BM_OK;
+        for (uint32_t t = 0; rc == BM_OK && t < r->n_tracks; t++) rc = bm_rf64_drain(r->w[t]);
+        for (uint32_t t = 0; rc == BM_OK && t < r->n_tracks; t++) rc = bm_rf64_flush(r->w[t]);
+        if (rc != BM_OK) {
+            take_abort(r, rc, false);
+            return;
         }
         check_space(r);
     } else if (r->bytes_since_check >= r->reserve / 4) {
