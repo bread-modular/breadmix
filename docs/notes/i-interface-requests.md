@@ -29,3 +29,11 @@ Each in a commit of its own:
   (3, 14, 15, 18), `UI_STYLE.md` (8), `README.md`.
 - `web/index.html`, `style.css`, `js/main.js`, `js/mock.js`: the view's
   markup, styles, wiring and mock.
+- `tests/test_midi_e2e.c` (phase f's file): the fault hook is set while no
+  daemon thread runs.
+- `tests/web/browser.mjs`: three steps wait for a condition instead of reading
+  the page at once or after a fixed delay. "Connection lost" failed now and
+  then on `main` too (the fader's box is painted with the next animation
+  frame), the track's subtitle once on this branch (same kind of race). The
+  long press had failed in an earlier run; it could not be made to fail again
+  and its cause is not known.
