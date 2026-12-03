@@ -36,8 +36,8 @@ development machine).
   counter as the audio.
 - **Playback.** Play, stop and seek of a recorded take through the same
   mixer, with the automation replayed into the mixer and the controls left
-  alone. Each track chooses
-  live input or recorded take as its source. No overdubbing: the transport is
+  alone. With a take selected the tracks are that take, with none their
+  live inputs. No overdubbing: the transport is
   either recording or playing, never both.
 - **No effects**, but every strip has an insert chain with a fixed
   block-processing interface (section 12).
@@ -693,7 +693,7 @@ A play starts every take track on the same frame of the same block. A
 track's source is live × g_live + take × g_take + previous input × g_old,
 each g moving in a straight line over 10 ms: a fade-in at play, a fade-out
 before the transport stops (the stop is carried out when it is over), a
-crossfade when the source switch is thrown or a track's input is changed,
+crossfade when the source changes (LIVE / TAKE) or a track's input is changed,
 and a fade of a removed track's signal while the mixer fades the strip.
 While nothing moves the mixer is handed the buffers themselves.
 
@@ -734,19 +734,16 @@ While nothing moves the mixer is handed the buffers themselves.
   values at the transport's position: read from the log through a reader of
   its own at every select, seek and stop (`mix_follow_locked`), and from
   `BM_EVT_PARAM` while the take plays. The page shows either this or the
-  model: **LIVE / TAKE** (`web/js/modes.js`), a choice of each page that the
-  daemon does not know. MIDI controllers always move the model.
+  model: **LIVE / TAKE** (`web/js/modes.js`), which is whether a take is
+  selected (`tp.take`), the same on every page. MIDI controllers always move the model.
 - Replayed changes are not captured again; with `transport.set`
   `automation: false` nothing is replayed and nothing is held.
 
-**Live listening.** A track plays the take only if its source is `take`,
-a take is playing and the take has a file for it; a track on `live` gets
-its input at all times: stopped, recording, and while a take plays.
-When a play starts from a stop and **no** track stands on `take`, `bm_app`
-switches every track the take has a file for to `take` and back to `live`
-when the transport has stopped (`monitor_take_locked`, `monitor_inputs_locked`
-in `app.c`). A switch the user throws meanwhile stays as it is. The session
-file is saved with the switches as the user left them.
+**Live listening.** A track's source is not a choice of its own:
+`sources_follow_locked` in `app.c` puts every track on `live` while no take is
+selected and while recording, and on `take` otherwise. A track on `take` is
+silent unless the take plays and has a file for it. The session file is saved
+with every track on `live`, and a session opens with no take selected.
 
 ## 12. Insert slots
 

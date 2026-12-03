@@ -45,7 +45,7 @@ program". The name is right: it is a missing permission.
 4. Is MST on, or does a send go to a bus that is up?
 5. Is the master up and not muted?
 6. Are "Master out L" and "Master out R" the outputs you listen to?
-7. Is the track on TAKE? Then the input is not heard.
+7. Is the top bar on TAKE? Then the inputs are not heard. Stop and go to LIVE.
 8. Was BreadMix started without `--backend alsa`? Then it uses test signals and
    throws the output away. The Audio tab shows the backend.
 
@@ -93,20 +93,18 @@ when you want. Details: [SOUND_CARDS.md, section 9](SOUND_CARDS.md#9-a-card-that
 
 ## Play is silent
 
-- A track on IN plays its input, not the take. If one track is on TAKE, the others stay on
-  IN. Put every track on TAKE that you want to hear, or put all on IN and press play again.
 - A track that was not armed has no file in the take.
 - "unsupported": the take has another sample rate than the engine. Set the engine to that
   rate on the Audio tab.
 
 ## I move a fader and hear no change
 
-A take plays and AUTOMATION is on: you hear the take's own mix, and your live one after
-the stop. To change the take itself, switch from LIVE to TAKE in the top bar. To hear
-the take through the live mix, switch AUTOMATION off and press play again.
+You moved a MIDI controller while a take plays with AUTOMATION on: you hear the take's own
+mix, and your live one in LIVE. To change the take itself, use the controls on the page. To
+hear the take through the live mix, switch AUTOMATION off and press play again.
 
-In TAKE with the transport stopped you hear the inputs through the live mix: changes
-to the take are heard when it plays.
+In TAKE with the transport stopped the tracks are silent: changes to the take are heard
+when it plays.
 
 ## No MIDI device is listed
 

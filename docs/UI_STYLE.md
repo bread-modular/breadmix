@@ -375,8 +375,7 @@ section 3 with stereo meters.
    ("USB 1", "USB 3+4"; click to choose device and channel).
 2. Strip buttons: **M** (mute → `--critical` when on, like the reference's
    OFF), **S** (solo → `--accent`), **R** (record arm → `--critical` when
-   armed; it pulses only while recording), and a two-way `.seg` **IN /
-   TAKE** for the source.
+   armed; it pulses only while recording).
 3. Sends: one row per bus: a 30 px knob (`svg.knob`, narrow size), the bus
    name as caption, the level in a value box on hover or focus. A send at
    −60 dB reads `off` and its knob is dimmed (`opacity: 0.35`).
@@ -445,7 +444,9 @@ Where the page in `web/` departs from or adds to the text above:
   "RECORDING TAKE n" and changes the window title and icon.
 - **LIVE / TAKE** is a `.seg` in the bar, before MIXER / ARRANGE. In TAKE an
   amber line under the bar names the take, changed controls have an amber
-  mark, and what a take does not have is disabled.
+  mark, and what a take does not have is disabled. LIVE is the mixer only
+  (ARRANGE is disabled) with no take selected in the list; LIVE is disabled,
+  with a tooltip that says why, while playing and recording.
 - **Side panel** has four tabs (Session, Audio, MIDI, Status) and can be
   closed; below 1101 px it is the drawer of section 2. The numbers that
   matter during a take are also at the right end of the bar.
@@ -469,7 +470,7 @@ mode and the right-click menu of a control are the same in both views.
 the take `select` and DELETE TAKE…; DELETE, UNDO, REDO; FIT, zoom − +, FOLLOW,
 AUTO LANES, lane height − +; then the time in view or selected, 11 px muted
 tabular). The take `select` is here and not in the transport bar; what the
-mixer shows of a take is its mix, behind LIVE / TAKE (7.1); a 26 px ruler (`--surface-1`, lines of `--text-muted`
+mixer shows of a take is its mix (LIVE / TAKE, 7.1); a 26 px ruler (`--surface-1`, lines of `--text-muted`
 at labels, `--line` between, 10 px labels `h:mm:ss` with the decimals the
 zoom needs); the lanes; an 18 px map of the whole take (`--track`, the take
 as a grey block, a live one `--critical`, the window in view as an amber
@@ -477,12 +478,11 @@ frame), which is also the horizontal scroll bar.
 
 **Headers.** A fixed column of 204 px, `--surface-1`, one block per strip in
 the mixer's order: tracks, buses, master (buses and master on a slightly
-lighter ground). Name as `.sname` at 11 px; under it **M S R** and the IN /
-TAKE `.seg`, the mixer's own controls at 20 px height; at the right edge the
+lighter ground). Name as `.sname` at 11 px; under it **M S R**, the mixer's own controls at 20 px height; at the right edge the
 meters of the strip (3 px input, 4 px output), full height. A `▸` / `▾` folds
 the automation lanes. The header's lower edge is a grip for the lane height
 (28–260 px; default 66, buses and master 32); below 50 px the header is one
-row without the source switch.
+row.
 
 **Clips.** `--surface-2` with a 13 px title bar (`--surface-3`: "Take 3 ·
 20:14", 10 px) and 1 px edges in `--text-muted`. Waveform in `--level`: sound

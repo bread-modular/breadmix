@@ -414,9 +414,7 @@ What a user has to be told, because the page does not say it by itself:
 
 - Sessions live under `~/BreadMix` (`--sessions`); a take is a directory of
   WAV files that any editor opens; `automation.mid` next to them.
-- The source switch IN / TAKE of a track, and what Play does when none is
-  on TAKE (it plays the take on every recorded track and puts the switches
-  back).
+- LIVE / TAKE: the inputs with no take selected, the recorded tracks with one.
 - Playing stops at the end of a take; a take recorded at another sample
   rate is not played.
 - The session saves itself at the start and end of a take, on close and on

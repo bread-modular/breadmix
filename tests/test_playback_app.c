@@ -71,7 +71,7 @@ static void poll(afix *f)
             }
 }
 
-/* A session with four mono tracks, hard left, listening to the take. */
+/* A session with four mono tracks, hard left. */
 static bool afix_open(afix *f, bm_dummy_pace pace)
 {
     memset(f, 0, sizeof *f);
@@ -92,7 +92,6 @@ static bool afix_open(afix *f, bm_dummy_pace pace)
         bm_input_ref in = { "dummy:0", (uint16_t)i };
         if (bm_app_track_add(f->app, NULL, 1, &in, &f->id[i]) != BM_OK) return false;
         bm_app_set_param(f->app, BM_STRIP_TRACK, f->id[i], BM_PARAM_PAN, 0, -1.0f, BM_ORIGIN_UI, 0);
-        bm_app_set_param(f->app, BM_STRIP_TRACK, f->id[i], BM_PARAM_SOURCE, 0, 1.0f, BM_ORIGIN_UI, 0);
     }
     if (bm_app_session_save(f->app) != BM_OK) return false;
     if (bm_app_engine_start(f->app) != BM_OK) return false;
@@ -353,10 +352,13 @@ BM_TEST(several_takes_on_the_timeline)
     BM_REQUIRE(make_take(&f, 1, 20000, RATE, t0));
     BM_REQUIRE(make_take(&f, 2, 30000, RATE, t0 + 2000));
     BM_REQUIRE(make_take(&f, 3, 10000, RATE, t0 + 2100));
-    /* The session is opened as a user would: the newest take is selected. */
+    /* The session is opened as a user would: no take is selected. */
     BM_REQUIRE(bm_app_session_open(f.app, f.session) == BM_OK);
     poll(&f);
     bm_transport_info ti;
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_U(ti.take, 0);
+    BM_REQUIRE(bm_app_take_select(f.app, 3) == BM_OK);
     bm_app_get_transport(f.app, &ti);
     BM_CHECK_EQ_U(ti.take, 3);
     BM_CHECK_EQ_U(ti.take_start, 50000);
@@ -760,6 +762,7 @@ BM_TEST(deleted_parts_are_silent)
      * the samples back exactly: the files were never touched. */
     BM_REQUIRE(bm_app_session_open(f.app, f.session) == BM_OK);
     advance(&f, 10);
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
     BM_REQUIRE(bm_app_play(f.app, 19000) == BM_OK);
     BM_REQUIRE(until_playing_from(&f, 19000, &off));
     advance(&f, 30);
@@ -786,6 +789,7 @@ BM_TEST(deleted_parts_are_silent)
     BM_REQUIRE(bm_app_session_open(f.app, f.session) == BM_OK);
     advance(&f, 10);
     BM_CHECK_EQ_I(f.n_warn, 0);
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
     BM_REQUIRE(bm_app_play(f.app, 19000) == BM_OK);
     BM_REQUIRE(until_playing_from(&f, 19000, &off));
     advance(&f, 30);
@@ -1101,7 +1105,7 @@ BM_TEST(record_then_play)
     bm_app_get_transport(f.app, &ti);
     BM_CHECK_EQ_U(ti.state, BM_TRANSPORT_RECORDING);
     BM_CHECK_EQ_U(ti.recording_take, 1);
-    /* Armed tracks hear their inputs while they are recorded. */
+    /* Every track is its input while a take is recorded. */
     bm_app_get_model(f.app, f.model);
     for (uint32_t i = 0; i < f.model->n_tracks; i++)
         BM_CHECK_EQ_U(f.model->tracks[i].source, BM_SOURCE_LIVE);

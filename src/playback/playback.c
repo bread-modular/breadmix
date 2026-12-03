@@ -981,19 +981,6 @@ bool bm_playback_wait_ready(bm_playback *pb, uint32_t timeout_ms)
     return ready;
 }
 
-uint64_t bm_playback_matched_slots(bm_playback *pb)
-{
-    uint64_t mask = 0;
-    if (!pb) return 0;
-    bm_mutex_lock(pb->lock);
-    for (uint32_t f = 0; pb->open && f < pb->n_files; f++) {
-        const int slot = atomic_load_explicit(&pb->slot_of[f], memory_order_acquire);
-        if (slot >= 0 && slot < 64) mask |= 1ull << slot;
-    }
-    bm_mutex_unlock(pb->lock);
-    return mask;
-}
-
 bool bm_playback_locate_taken(bm_playback *pb)
 {
     if (!pb) return true;

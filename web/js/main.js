@@ -134,7 +134,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
   }
-  // T: live mix / mix of the take.  V switches between the mixer and the arrangement (Tab stays what it is in every page: the
+  // T: LIVE / TAKE.  V switches between the mixer and the arrangement (Tab stays what it is in every page: the
   // way from control to control).  The arrangement's own keys work where no control wants them.
   if (app.views.current === "arrange" && !e.target.closest?.("input, textarea, dialog, .popover") && !document.querySelector("dialog[open]") && !app.learn.mode && app.arrange.sel.key(e)) { e.preventDefault(); return; }
   const typing = e.target.closest?.("input, select, textarea, dialog, .popover, [role=slider]");
@@ -220,7 +220,7 @@ function onMessage(r, m) {
       diskWarned = low;
       break;
     }
-    case "takes": transport.takes(); panel.takes(); arrange.transport(); break;
+    case "takes": transport.takes(); modes.update(); panel.takes(); arrange.transport(); break;
     case "sessions": panel.onSessions?.(m); break;
     case "notice": toast(m.msg, m.level); break;
   }

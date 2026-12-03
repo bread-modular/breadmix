@@ -325,6 +325,8 @@ try {
   await step("track 3 is disarmed with its R button; REC records the others while the controller and the mouse move", async () => {
     await clickOn(`${strip(ids[2])}.querySelector(".mb.arm")`, "R");
     await f.until(`breadmix.store.values.get("track:${ids[2]}:arm") === 0`, "track 3 disarmed");
+    // muted: it is not in the take, so the play could not sound like the recording with it
+    await f.click(`#mixer [data-map="track:${ids[2]}:mute"]`);
     const frames0 = w.frames.length;
     await f.click("#rec");
     await state("recording");
@@ -441,10 +443,10 @@ try {
 
   // ---------------------------------------------------------------- 5: playback
 
-  await step("Play: no switch is thrown first; the recorded tracks sound from the take with its moves, the mixer's faders stay", async () => {
+  await step("Play: the recorded tracks sound from the take with its moves, the mixer's faders stay", async () => {
     await f.key("v");
     await f.until(`!document.getElementById("mixer").hidden || document.getElementById("arrange").hidden`, "the mixer again");
-    ok(await S(`breadmix.store.state.tracks.every((t) => t.source === "live")`), "a track is on TAKE before anybody played");
+    await f.until(`breadmix.store.transport.take === 1 && breadmix.store.state.tracks.every((t) => breadmix.store.values.get("track:" + t.id + ":source") === 1)`, "the new take, on every track");
     await f.click("#toStart");
     await f.until("breadmix.store.transport.frame === 0", "the start");
     const controls = () => S(`JSON.stringify([...breadmix.store.values].filter(([k]) => /:(gain|pan|mute|solo|send:\\d+)$/.test(k)))`), before = await controls();
@@ -453,7 +455,6 @@ try {
     await state("playing");
     ok(await S(`document.body.classList.contains("playing") && document.getElementById("rec").disabled`), "REC is offered during a play");
     ok((await w.call("transport.record")).code === "state", "a recording was accepted during a play: overdubbing");
-    await f.until(`[${ids[0]}, ${ids[1]}, ${ids[3]}].every((i) => breadmix.store.values.get("track:" + i + ":source") === 1) && breadmix.store.values.get("track:${ids[2]}:source") === 0`, "the recorded tracks on TAKE, the unrecorded one on IN");
     // the controller moved track 1's fader in the take; the one in the mixer stays, like every control
     await f.until(`breadmix.transport.frame > ${Math.round(2.5 * RATE)}`, "the play to go on", 8000);
     await f.shot(join(shots, "acceptance-playing.png"));
@@ -474,20 +475,14 @@ try {
     }
     ok(compared > 80, `only ${compared} meter frames to compare`);
     ok(off <= compared * 0.03, `the master's level differs from the recording's in ${off} of ${compared} meter frames (worst ${worst.toFixed(2)} dB)`);
-    // and the room is heard again
-    await f.until(`breadmix.store.state.tracks.every((t, i) => breadmix.store.values.get("track:" + t.id + ":source") === 0)`, "the tracks back on their inputs");
     return `${compared} meter frames of the play within 1.5 dB of the recording's (worst ${worst.toFixed(2)} dB)`;
   });
 
-  await step("live inputs stay with the user's choice: a switch thrown to TAKE by hand, and the others play along live", async () => {
-    await clickOn(`[...${strip(ids[0])}.querySelectorAll(".srcrow button")].find((b) => b.textContent === "TAKE")`, "TAKE on track 1");
-    await f.until(`breadmix.store.values.get("track:${ids[0]}:source") === 1`, "track 1 on TAKE");
+  await step("a seek while it plays; LIVE brings every input back", async () => {
     await f.click("#play");
     await state("playing");
     await sleep(500);
-    ok((await value(`track:${ids[1]}:source`)) === 0 && (await value(`track:${ids[3]}:source`)) === 0, "a switch moved although the user had chosen");
-    const l = await w.levels(300);
-    ok(l.tracks[1].in > -7 && l.tracks[0].in > -7, "the live track or the take track is silent");
+    ok(await S(`document.getElementById("modeLive").disabled`), "LIVE is offered while playing");
     // a click on the seek line while it plays
     const r = await S(`(() => { const r = document.getElementById("seek").getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`);
     await f.click([Math.round(r[0] + r[2] * 0.3), Math.round(r[1] + r[3] / 2)]);
@@ -495,11 +490,13 @@ try {
     ok((await tp()).state === "playing", "the seek stopped the play");
     await f.click("#stop");
     await state("stopped");
-    await clickOn(`[...${strip(ids[0])}.querySelectorAll(".srcrow button")].find((b) => b.textContent === "IN")`, "IN on track 1");
-    await f.until(`breadmix.store.values.get("track:${ids[0]}:source") === 0`, "track 1 on IN");
+    await f.click("#modeLive");
+    await f.until(`breadmix.store.transport.take === 0 && breadmix.store.state.tracks.every((t) => breadmix.store.values.get("track:" + t.id + ":source") === 0)`, "every track on its input");
   });
 
   await step("a second client pulls at the transport while the page does: both end with the same, and it is what was asked last", async () => {
+    await f.click("#modeTake");
+    await f.until("breadmix.store.transport.take === 1", "the take");
     for (let i = 0; i < 12; i++) {
       await Promise.all([f.click(i % 2 ? "#stop" : "#play"), w.call(i % 3 ? "transport.seek" : "transport.stop", i % 3 ? { frame: (i * 7919 * 48) % takeFrames } : {}), w.call(i % 2 ? "transport.play" : "transport.stop")]);
     }
@@ -536,7 +533,7 @@ try {
     ok((await S(`document.querySelector("dialog[open] .sesslist .slotname").textContent`)) === "Acceptance", "the session in the list");
     await clickOn(`document.querySelector("dialog[open] .sesslist .slotrow")`, "the session");
     await f.until("breadmix.store.state.session.open && breadmix.store.state.tracks.length === 4", "the session to be open", 10000);
-    await f.until("breadmix.store.takes.length === 1 && breadmix.store.transport.take === 1", "its take");
+    await f.until("breadmix.store.takes.length === 1 && breadmix.store.transport.take === 0", "its take, not selected");
     const s = await S("breadmix.store.state"), m = await S("breadmix.store.midi.mappings");
     ok(s.buses.length === 3 && s.tracks[2].channels === 2 && s.tracks[2].arm === false && s.tracks[3].input.device === "dummy:1", "the tracks are not as they were");
     ok(s.engine.running && s.engine.extra.length === 1 && s.engine.inputs.length === 2, "the second card is not open");
@@ -550,6 +547,8 @@ try {
   });
 
   await step("the take plays again in the new daemon, with its automation; the arrangement view has it at once", async () => {
+    await f.click("#modeTake");
+    await f.until("breadmix.store.transport.take === 1", "the take");
     await f.click("#play");
     await state("playing");
     await f.until("breadmix.transport.frame > 24000", "the position to run", 8000);

@@ -395,7 +395,8 @@ BM_TEST(app_transport_preconditions)
     BM_CHECK_EQ_I(bm_app_record(f.app), BM_ERR_STATE);       /* no session open */
     BM_CHECK_EQ_I(bm_app_play(f.app, 0), BM_ERR_NOT_FOUND);  /* no take selected */
     BM_CHECK_EQ_I(bm_app_seek(f.app, 100), BM_ERR_NOT_FOUND);
-    BM_CHECK_EQ_I(bm_app_take_select(f.app, 0), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_select(f.app, 0), BM_OK);      /* LIVE, as it was */
+    drain(&f, BM_APP_EVT_TRANSPORT, NULL);
     BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
     BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 2), 2);
     bm_app_get_transport(f.app, &ti);

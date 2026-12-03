@@ -172,8 +172,7 @@ class Strip {
     if (kind !== "master") row.append(this.#keep(controls.toggle(this.key("solo"), "mb solo", "S", "Solo")));
     if (kind === "track") {
       row.append(this.#keep(controls.toggle(this.key("arm"), "mb arm", "R", "Record arm: the next take records this track")));
-      const seg = this.#keep(controls.seg(this.key("source"), ["IN", "TAKE"], ["Hear the live input", "Hear the recorded take"]));
-      this.root.append(row, el("div", "srcrow", seg));
+      this.root.append(row);
       // sends
       this.sends = el("div", "sends");
       this.addSend = btn("mini addsend", "+ send", () => this.#addSend(), "Add a send: creates a new bus, and every track gets a send to it");

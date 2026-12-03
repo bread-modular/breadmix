@@ -322,19 +322,4 @@ export class Controls {
     b.dataset.help = title;
     return { node: b, view };
   }
-
-  // One of two: the source switch.
-  seg(key, labels, titles) {
-    const box = el("div", "seg"), buttons = labels.map((t, i) => {
-      const b = el("button", "", t);
-      b.type = "button";
-      b.title = titles[i];
-      b.addEventListener("click", () => this.set(key, i, null));
-      box.append(b);
-      return b;
-    });
-    const view = { lock: (off) => buttons.forEach((b) => { b.disabled = off; }), show: (v) => buttons.forEach((b, i) => { b.classList.toggle("sel", i === v); b.setAttribute("aria-pressed", i === v); }) };
-    this.bind(key, box, view);
-    return { node: box, view };
-  }
 }

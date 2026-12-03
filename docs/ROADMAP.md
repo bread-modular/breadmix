@@ -335,7 +335,6 @@ Found while these documents were written. The code was not changed.
 ## 7. Out of scope by decision
 
 - **Overdubbing.** Recording and playing at the same time is refused on purpose, in the engine,
-  in `bm_app` and in the protocol. A track on IN can be heard while a take plays, but it is
-  not recorded.
+  in `bm_app` and in the protocol. While a take plays the live inputs are not heard.
 - **Recording the master.** Only tracks are recorded, before their faders.
   A mix is made by playing the take.

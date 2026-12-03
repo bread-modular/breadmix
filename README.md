@@ -24,8 +24,8 @@ BreadMix is written in C11 and uses no third-party libraries.
   solo moves are recorded with the audio, on the same sample clock.
 - **Playback.** A take plays through the same mixer, with the fader, mute and
   solo moves of the recording. The controls in the mixer stay where you have
-  them. **LIVE / TAKE** in the top bar switches between your mixer and the mix
-  of the take, where you can mute, solo and level the take afterwards.
+  them. **LIVE / TAKE** in the top bar switches between your mixer with the
+  live inputs and the take, which you can mute, solo and level afterwards.
 - **MIDI learn.** Faders, sends, pans, mutes and solos can follow a MIDI
   controller.
 - **Several input cards.** Further cards are matched to the clock of the
@@ -144,10 +144,9 @@ If another program holds the sound card, the page opens all the same. See
    Click R on the tracks you do not want.
 6. Click **REC**. Play something and move the fader.
 7. Click the stop button. The take is finished and selected.
-8. Click the play button. You hear the take with the moves you made. The
-   fader itself stays where it is. When the take ends you hear the inputs
-   again.
+8. Click the play button. You hear the take with the moves you made.
 9. Press **V** to see the take on the timeline. Press V again for the mixer.
+10. Stop, and click **LIVE** to hear the inputs again.
 
 The files are in `~/BreadMix/<session name>/takes/0001/`, one WAV file per
 track.

@@ -152,9 +152,6 @@ body.pinbuses #master { box-shadow: none; }
 body.recording .mb.arm.on { animation: pulse 1.1s ease-in-out infinite; }
 .mb.mst, .mb.pre { flex: 0 0 auto; height: 16px; padding: 0 3px; font-size: 8px; }
 .mb.mst.on, .mb.pre.on { color: var(--accent); border-color: var(--accent-dim); }
-.srcrow { padding: 0 5px 6px; }
-.srcrow .seg { display: flex; }
-.srcrow .seg button { flex: 1; padding: 0; font-size: 10px; }
 .strip.silent .sec.fad, .strip.silent .sname { opacity: 0.4; }
 
 .sec { border-top: 1px solid var(--line); padding: 6px 10px 7px; min-width: 0; }
@@ -301,12 +298,9 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .afold:hover { color: var(--text-primary); background: var(--surface-2); }
 .abtns { padding-left: 18px; }
 .abtns .mb { flex: 0 0 24px; height: 20px; padding: 0; }
-.abtns .seg { margin-left: 2px; }
-.abtns .seg button { height: 18px; padding: 0 5px; font-size: 10px; }
 .ahead.low .amain { flex-direction: row; justify-content: flex-start; align-items: center; gap: 2px; }
 .ahead.low .amain > .arow:first-child { flex: 1 1 0; }
 .ahead.low .abtns { padding-left: 2px; flex: 0 0 auto; }
-.ahead.low .abtns .seg { display: none; }
 .ameter { position: absolute; right: 4px; top: 4px; display: flex; gap: 2px; align-items: stretch; }
 .ameter .vmeter { height: 100%; }
 .agrip { position: absolute; left: 0; right: 0; height: 6px; cursor: ns-resize; touch-action: none; z-index: 1; }

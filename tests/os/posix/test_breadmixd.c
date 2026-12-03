@@ -493,7 +493,7 @@ BM_TEST(parameters_and_strips)
         { "track", "gain", "-6.5", -6.5 }, { "track", "pan", "-0.25", -0.25 },
         { "track", "mute", "1", 1 }, { "track", "mute", "false", 0 }, { "track", "solo", "true", 1 },
         { "track", "send", "-12.5", -12.5 }, { "track", "send_pre", "1", 1 },
-        { "track", "to_master", "0", 0 }, { "track", "source", "1", 1 }, { "track", "arm", "0", 0 },
+        { "track", "to_master", "0", 0 }, { "track", "arm", "0", 0 },
         { "bus", "gain", "3", 3 }, { "bus", "pan", "1", 1 }, { "bus", "mute", "true", 1 },
         { "bus", "solo", "1", 1 }, { "master", "gain", "-1", -1 }, { "master", "mute", "1", 1 },
         { "master", "gain", "-1000", -60 },
@@ -528,6 +528,7 @@ BM_TEST(parameters_and_strips)
     EXPECT(w, TRACK("\"p\":\"gain\",\"v\":\"0\""), "bad_request");
     EXPECT(w, TRACK("\"p\":\"gain\",\"v\":true"), "bad_request");
     EXPECT(w, TRACK("\"p\":5,\"v\":0"), "bad_request");
+    EXPECT(w, TRACK("\"p\":\"source\",\"v\":1"), "invalid");       /* follows the selected take */
 #undef TRACK
 
     bm_json *s = get_state(w);
@@ -535,7 +536,7 @@ BM_TEST(parameters_and_strips)
     BM_CHECK_NEAR(tc_num(s, "tracks.1.gain"), -6.5, 0);
     BM_CHECK(bm_json_bool(tc_path(s, "tracks.1.solo"), false));      /* booleans here */
     BM_CHECK(!bm_json_bool(tc_path(s, "tracks.1.arm"), true));
-    BM_CHECK_STR(tc_str(s, "tracks.1.source"), "take");
+    BM_CHECK_STR(tc_str(s, "tracks.1.source"), "live");
     BM_CHECK_NEAR(tc_num(s, "tracks.1.sends.2.bus"), bus, 0);
     BM_CHECK_NEAR(tc_num(s, "tracks.1.sends.2.level"), -12.5, 0);
     BM_CHECK(bm_json_bool(tc_path(s, "tracks.1.sends.2.pre"), false));

@@ -20,6 +20,7 @@ try {
   await f.viewport(1600, 900);
   await f.open(`${url}/?test=1`);
   await f.until("window.breadmix?.client.link === 'synced' && breadmix.store.state !== null", "the page to connect", 20000);
+  await f.until("!document.getElementById('viewArrange').disabled", "a take, or a recording", 600000);       // LIVE has no arrangement
   await f.click("#viewArrange");
   await f.eval("(breadmix.arrange.allLanes(true), 1)");
   await writeFile(report, `     ${f.info.browserName} ${f.info.browserVersion}, 1600 x 900, arrangement view, every automation lane unfolded\n`);

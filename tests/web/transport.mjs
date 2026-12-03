@@ -136,8 +136,6 @@ try {
     await f.eval(`(() => { const s = document.getElementById("take"); s.value = "1"; s.dispatchEvent(new Event("change")); })()`);
     await f.until("breadmix.store.transport.take === 1 && breadmix.store.transport.length > 0", "take 1 to be chosen");
     await f.until(`document.body.classList.contains("takemode")`, "the take's mix on the page");
-    await f.click("#modeLive");
-    await f.until(`!document.body.classList.contains("takemode")`, "the live mix");
     const t = await tp();
     length = t.length;
     ok(t.state === "stopped" && t.frame === 0 && t.take_start === 0 && length === takes[0].length, JSON.stringify(t));
@@ -145,28 +143,36 @@ try {
   });
 
   await step("Play: the clock and the line run, the take's fader is heard, the mixer's stays, the end stops it", async () => {
+    await f.click("#modeLive");
+    await f.until(`breadmix.store.transport.take === 0 && !document.body.classList.contains("takemode")`, "LIVE");
     await f.drag(`[data-map="track:${id}:gain"]`, 0, 40, { steps: 8 });
     await sleep(120);
     mix = await gain();
     ok(mix < -3 && mix > -30, `the drag left the fader at ${mix}`);
+    ok(await f.eval(`document.getElementById("play").disabled`), "Play is offered in LIVE");
+    await f.click("#modeTake");
+    await f.until("breadmix.store.transport.take === 1", "the take from before");
     await f.click("#play");
     await state("playing");
     ok(await f.eval(`document.body.classList.contains("playing") && document.getElementById("rec").disabled`), "the bar does not show it");
     ok((await call("transport.record")) !== "ok", "a recording started during playback");
-    const thumb = () => f.eval(`document.querySelector('[data-map="track:${id}:gain"]').getAttribute("aria-valuenow")`), now0 = await thumb();
+    ok(await f.eval(`document.getElementById("modeLive").disabled`) && (await call("take.select", { take: 0 })) !== "ok", "LIVE is offered while playing");
     await f.until(`breadmix.transport.frame > ${1.2 * RATE}`, "the position to run", 4000);
     const [db, at] = await heard();
     ok(db < -8, `the take's fader is heard at ${db} dB`);
     near(db, ramp(at / RATE), 1.5, `what is heard at frame ${at}`);
     near(await gain(), mix, 0.01, "the mixer's fader while the take plays");
-    ok(await thumb() === now0, `the fader on the page: ${now0} -> ${await thumb()}`);
     ok(await f.eval(`document.getElementById("seekFill").style.transform`) !== "scaleX(0.00000)", "the line");
     ok(await clock() !== "0:00:00.0", "the clock");
     await f.shot(join(shots, "transport-playing.png"));
     await state("stopped", 6000);
     near(await gain(), mix, 0.01, "the mixer's fader at the end of the take");
-    await sleep(150);
-    near((await heard())[0], mix, 0.3, "what is heard after the take");
+    await f.click("#modeLive");
+    await f.until("breadmix.store.transport.take === 0", "LIVE");
+    await sleep(200);
+    near((await heard())[0], mix, 0.3, "what is heard in LIVE after the take");
+    await f.click("#modeTake");
+    await f.until("breadmix.store.transport.take === 1", "the take");
   });
 
   await step("a click on the line while stopped: the position moves and no fader does", async () => {
@@ -200,29 +206,34 @@ try {
     near(await gain(), mix, 0.01, "the fader at the start");
   });
 
-  await step("a fader moved during a play: shown at once, heard after the stop", async () => {
+  await step("a live fader moved from elsewhere during a play: LIVE has it at once, it is heard there after the stop", async () => {
     await f.click("#play");
     await state("playing");
     await f.until(`breadmix.transport.frame > ${0.7 * RATE}`, "the position to run", 4000);
-    await f.drag(`[data-map="track:${id}:gain"]`, 0, -60, { steps: 8 });
+    ok(await call("param", { t: "track", id, p: "gain", v: mix + 6 }) === "ok", "param");
+    await f.eval("breadmix.client.call('state.get')");
     await sleep(120);
     const mine = await gain();
-    ok(mine > mix + 3, `the drag left it at ${mine}`);
+    ok(mine > mix + 3, `the move left it at ${mine}`);
     const [db, at] = await heard();
-    near(db, ramp(at / RATE), 1.5, `what is heard at frame ${at}, after the drag`);
+    near(db, ramp(at / RATE), 1.5, `what is heard at frame ${at}, after the move`);
     ok((await tp()).state === "playing", "no longer playing");
     near(await gain(), mine, 0.01, "the fader on the page");
     await f.click("#stop");
     await state("stopped");
     await sleep(200);
     near(await gain(), mine, 0.01, "the fader after Stop");
+    await f.click("#modeLive");
+    await f.until("breadmix.store.transport.take === 0", "LIVE");
+    await sleep(200);
     near((await heard())[0], mine, 0.3, "what is heard after Stop");
   });
 
   await step("TAKE: the fader shows the take, an edit is heard in it and not live, and is kept", async () => {
+    await f.click("#modeTake");
+    await f.until("breadmix.store.transport.take === 1", "the take");
     const live = await gain(), shown = () => f.eval(`breadmix.store.value("track:${id}:gain")`), key = `track:${id}:gain`;
     ok(await call("transport.seek", { frame: 2 * RATE }) === "ok", "seek");
-    await f.click("#modeTake");
     await f.until(`document.body.classList.contains("takemode") && Math.abs(breadmix.store.value("${key}") - ${ramp(2)}) < 0.5`, "the take's fader at 2 s");
     await f.click("#toStart");
     await f.until(`breadmix.store.value("${key}") === 0`, "the take's fader at the start");
@@ -240,7 +251,6 @@ try {
     await f.shot(join(shots, "transport-take-mode.png"));
     await state("stopped", 6000);
     await sleep(200);
-    near((await heard())[0], live, 0.3, "what is heard after the take");
     near(await shown(), mine, 0.01, "the edit after the take");
     await sleep(700);
     const file = JSON.parse(await readFile(join(root, "web transport", "takes", "0001", "mix.json"), "utf8"));
@@ -248,7 +258,12 @@ try {
     await f.click("#takeReset");
     await f.until(`breadmix.store.edited.size === 0 && breadmix.store.value("${key}") === 0`, "the recorded mix");
     await f.click("#modeLive");
+    await f.until("breadmix.store.mode === 'live'", "LIVE");
     near(await shown(), live, 0.01, "the live fader on the page");
+    await sleep(200);
+    near((await heard())[0], live, 0.3, "what is heard in LIVE");
+    await f.click("#modeTake");
+    await f.until("breadmix.store.transport.take === 1", "the take");
   });
 
   await step("Space plays and stops; a seek beyond the end is the end", async () => {

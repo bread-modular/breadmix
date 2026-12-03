@@ -20,7 +20,7 @@ export class Store {
     this.hello = null;
     this.state = null;
     this.values = new Map();
-    this.mode = "live";                // or "take": set by modes.js
+    this.mode = "live";                // or "take", whose values the controls show: set by modes.js
     this.takeValues = new Map();       // key -> number, of the selected take
     this.edited = new Set();           // those that were changed after the recording
     this.transport = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, sample_rate: 48000, automation: true };

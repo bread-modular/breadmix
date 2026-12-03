@@ -250,7 +250,9 @@ test("client: a held control is not fought, and is right again after it was let 
 test("client: in the mode take the same control edits the take and leaves the live mix", async () => {
   const server = new MockServer({ tracks: 4 }), a = join(server), b = join(server);
   try {
-    await until(() => a.client.link === "synced" && b.client.link === "synced" && b.store.takeValues.size > 0);
+    await until(() => a.client.link === "synced" && b.client.link === "synced");
+    await a.client.call("take.select", { take: 2 });
+    await until(() => b.store.takeValues.size > 0);
     const key = `track:${server.state.tracks[1].id}:gain`, live = server.state.tracks[1].gain;
     a.store.mode = b.store.mode = "take";
     a.client.hold(key);
