@@ -105,6 +105,18 @@ The page cache was warm for parts of this; it cannot be emptied without root.
    `playing` (200 ms pause per 8 MB read).
 5. Then delete the playback stand-ins in `test_arrange_rig.c`.
 
+## Tried with the branches of phases f and g
+
+On 2026-12-03, in throw-away merges of this branch with `phase3/midi`
+(5979f6d) and, separately, with `phase3/playback` (990d8d5, work in
+progress): the stand-ins yield to the real code (`nm` shows the strong
+symbols), `test_arrange*` pass, and so do all 17 steps of
+`tests/web/arrange.mjs`: live automation from the real capture, the playhead
+and the ruler with the real transport. Not tried: all three together. The
+only conflicts were the list of long tests in the Makefile and, with
+`phase3/midi`, the end of ARCHITECTURE.md (decisions 19-22 belong before
+section 18).
+
 ## Not done, not verified
 
 - No real sound card, no real MIDI controller, no real power cut, no spinning
