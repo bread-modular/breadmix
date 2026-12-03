@@ -5,6 +5,7 @@
 
 #include "../session/model_json.h"
 #include "breadmix/bm_session.h"
+#include "breadmix/bm_transport.h"
 #include "breadmix/bm_util.h"
 
 #include <stdlib.h>
@@ -206,6 +207,8 @@ void bm_msg_transport(bm_server *s, const bm_transport_info *t)
     key_uint(o, "recording_take", t->recording_take);
     key_uint(o, "sample_rate", t->sample_rate);
     key_bool(o, "automation", t->automation_replay);
+    key_uint(o, "take_start", t->take_start);
+    key_uint(o, "timeline_end", t->timeline_end);
     bm_json_end_object(o);
 }
 
@@ -355,6 +358,8 @@ void bm_msg_status(bm_server *s, const bm_status *st)
     bm_json_begin_object(o);
     key_uint(o, "underruns", st->play.underruns);
     key_float(o, "ring_fill", st->play.ring_fill);
+    key_uint(o, "underrun_frames", st->play.underrun_frames);
+    key_uint(o, "read_errors", st->play.read_errors);
     bm_json_end_object(o);
 
     bm_json_key(o, "queues");
@@ -403,12 +408,17 @@ void bm_msg_takes(bm_server *s)
     int got = list ? bm_session_list_takes(dir, list, n) : 0;
     if (got > n) got = n;
 
+    /* Where each take lies on the session timeline (bm_transport.h). */
+    bm_frames_t *starts = got > 0 ? calloc((size_t)got, sizeof *starts) : NULL;
+    if (starts) bm_timeline_layout(list, got, s->model->settings.sample_rate, starts);
+
     bm_json_out *o = begin(s, "takes");
     bm_json_key(o, "takes");
     bm_json_begin_array(o);
     for (int i = 0; i < got; i++) {
         bm_json_begin_object(o);
         key_uint(o, "take", list[i].number);
+        key_uint(o, "start", starts ? starts[i] : 0);
         key_int(o, "start_ms", list[i].start_unix_ms);
         key_uint(o, "length", list[i].length);
         key_uint(o, "sample_rate", list[i].sample_rate);
@@ -420,6 +430,7 @@ void bm_msg_takes(bm_server *s)
     bm_json_end_array(o);
     bm_json_end_object(o);
     free(list);
+    free(starts);
 }
 
 void bm_msg_notice(bm_server *s, uint8_t level, const char *text)

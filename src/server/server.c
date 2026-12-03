@@ -122,7 +122,9 @@ static bool same_transport(const bm_transport_info *a, const bm_transport_info *
 {
     return a->state == b->state && a->take == b->take && a->take_length == b->take_length &&
            a->recording_take == b->recording_take && a->sample_rate == b->sample_rate &&
-           a->automation_replay == b->automation_replay &&
+           a->automation_replay == b->automation_replay && a->take_start == b->take_start &&
+           /* while recording the timeline grows with the take: not news */
+           (a->state == BM_TRANSPORT_RECORDING || a->timeline_end == b->timeline_end) &&
            /* the running position is in the meter frames */
            (a->state != BM_TRANSPORT_STOPPED || a->frame == b->frame);
 }
@@ -265,7 +267,7 @@ static void send_meters(bm_server *s)
 static uint64_t trouble(const bm_status *st)
 {
     uint64_t n = st->audio.xruns + st->rec.dropped_blocks + st->rec.dropped_frames +
-                 st->play.underruns + st->engine.ctl_dropped + st->engine.evt_dropped +
+                 st->play.underruns + st->play.read_errors + st->engine.ctl_dropped + st->engine.evt_dropped +
                  st->automation_dropped + (st->rec.error != BM_OK ? 1 : 0);
     for (uint32_t i = 0; i < st->audio.n_devices && i < BM_MAX_DEVICES; i++)
         n += st->audio.dev[i].resyncs + (st->audio.dev[i].present ? 0 : 1);

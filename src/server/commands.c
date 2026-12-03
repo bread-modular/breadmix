@@ -420,6 +420,8 @@ static int cmd_transport_play(cmd *k)
     }
     int rc = bm_app_play(k->s->app, from);
     if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "no take is selected");
+    if (rc == BM_ERR_UNSUPPORTED)
+        return explain(k, rc, "the take was recorded at another sample rate");
     return explain_state(k, rc, true, false);
 }
 
@@ -430,11 +432,20 @@ static int cmd_transport_stop(cmd *k)
 
 static int cmd_transport_seek(cmd *k)
 {
+    /* Either a frame of the selected take, or a frame of the session
+     * timeline (which chooses the take as well). */
+    const bool by_take = bm_json_get(k->msg, "frame") != NULL;
+    const bool by_timeline = bm_json_get(k->msg, "timeline") != NULL;
+    if (by_take == by_timeline)
+        return explain(k, CMD_BAD_REQUEST, "give either \"frame\" or \"timeline\"");
     bm_frames_t frame;
-    int rc = get_frame(k, "frame", &frame);
+    int rc = get_frame(k, by_take ? "frame" : "timeline", &frame);
     if (rc != BM_OK) return rc;
-    rc = bm_app_seek(k->s->app, frame);
-    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "no take is selected");
+    rc = by_take ? bm_app_seek(k->s->app, frame) : bm_app_seek_timeline(k->s->app, frame);
+    if (rc == BM_ERR_NOT_FOUND)
+        return explain(k, rc, by_take ? "no take is selected" : "the session has no take");
+    if (rc == BM_ERR_UNSUPPORTED)
+        return explain(k, rc, "that take was recorded at another sample rate");
     return explain_state(k, rc, true, false);
 }
 
@@ -453,6 +464,8 @@ static int cmd_take_select(cmd *k)
     if (rc != BM_OK) return rc;
     rc = bm_app_take_select(k->s->app, take);
     if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no take %u", (unsigned)take);
+    if (rc == BM_ERR_UNSUPPORTED)
+        return explain(k, rc, "take %u was recorded at another sample rate", (unsigned)take);
     return explain_state(k, rc, true, false);
 }
 
