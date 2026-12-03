@@ -119,9 +119,9 @@ BM_TEST(two_pages_drive_the_transport)
     bm_json *m = tc_wait(a, "takes", 5000);
     BM_REQUIRE(m != NULL);
     BM_CHECK_EQ_U(bm_json_len(bm_json_get(m, "takes")), 2);
-    BM_CHECK_NEAR(tc_num(m, "takes.0.start"), 0, 0);
+    BM_CHECK_NEAR(tc_num(m, "takes.0.pos"), 0, 0);
     BM_CHECK_NEAR(tc_num(m, "takes.0.length"), 3 * RATE, 0);
-    BM_CHECK_NEAR(tc_num(m, "takes.1.start"), 3 * RATE, 0);
+    BM_CHECK_NEAR(tc_num(m, "takes.1.pos"), 3 * RATE, 0);
     bm_json_free(m);
 
     /* Opening the session selected the newest take; page A chooses take 1
