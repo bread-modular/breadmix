@@ -1,0 +1,457 @@
+// TEST AID, not part of the product: a pretend daemon that lives in the page.
+//
+// Open the page as  /?mock=1  (options: &tracks=8 &buses=2 &session=0 &engine=0).  It speaks
+// docs/PROTOCOL.md through objects that behave like a WebSocket, so everything above the
+// socket is the real page.  No sound card, no MIDI port and no file is touched.
+//
+// Nothing here may be imported by the rest of the page except through main.js's mock switch.
+
+import { PROTO, PARAMS, encodeMeters, keyTarget, paramKey, peakToLevel, stateValues } from "./protocol.js";
+import { DEFAULT_LIMITS, Taper, clamp } from "./levels.js";
+
+const ROOT = "/home/user/BreadMix";
+const CARDS = [
+  { id: "mock:Scarlett18i20:0", name: "Scarlett 18i20 USB", in: 18, out: 20, rates: [44100, 48000, 88200, 96000], default: true, busy: false },
+  { id: "mock:UMC1820:0", name: "UMC1820", in: 18, out: 20, rates: [44100, 48000, 96000], default: false, busy: false },
+  { id: "mock:PCH:0", name: "HDA Intel PCH: ALC287 Analog", in: 2, out: 2, rates: [44100, 48000, 96000, 192000], default: false, busy: true },
+];
+const PORTS = [{ id: "mock:nanoKONTROL2:0", name: "nanoKONTROL2" }, { id: "mock:LaunchControl:0", name: "Launch Control XL" }];
+const NAMES = ["Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room", "Bass DI", "Bass amp", "Gtr L", "Gtr R", "Keys", "Lead vox", "Vox 2", "Talkback"];
+
+class Fail extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+const copy = (x) => JSON.parse(JSON.stringify(x));
+
+export class MockServer {
+  constructor({ tracks = 8, buses = 2, session = true, engine = true } = {}) {
+    this.clients = new Set();
+    this.nextClient = 1;
+    this.down = false;                      // true: connections are refused
+    this.autoMidi = true;                   // answer "learn" with an invented controller
+    this.learnDelay = 900;
+    this.received = [];                     // every message the page sent (the newest 2000)
+    this.taper = new Taper(DEFAULT_LIMITS);
+    this.nextId = 1;
+    this.ccNext = 0;
+    this.engineFrame = 0;
+    this.load = 0.07;
+    this.xruns = 0;
+    this.dropped = 0;
+    this.freeBytes = 214748364800;
+    this.learn = null;
+    this.t0 = performance.now();
+    this.last = this.t0;
+    this.state = {
+      op: "state", rev: 1,
+      session: session ? { open: true, name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal` } : { open: false, name: "", dir: "" },
+      engine: {
+        running: false, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
+        master: { device: "", in_channels: 0 }, extra: [{ device: CARDS[1].id, in_channels: 0 }], out: [0, 1], inputs: [], outputs: 0,
+      },
+      tracks: [], buses: [], master: { gain: 0, mute: false },
+    };
+    for (let i = 0; i < buses; i++) this.#addBus();
+    for (let i = 0; i < tracks; i++) {
+      const stereo = i % 16 === 6;
+      const t = this.#addTrack(`${NAMES[i % 16]}${i >= 16 ? " " + (1 + (i >> 4)) : ""}`, stereo ? 2 : 1, { device: CARDS[(i >> 4) % 2].id, channel: i % 16 });
+      t.gain = [-3.5, -6, -8, -12, -5, -5, -9, -14][i % 8];
+      t.pan = [0, 0, 0, 0.3, -0.4, 0.4, 0, 0][i % 8];
+      if (t.sends[1]) t.sends[1].level = [-18, -12, -60, -60, -15, -15, -60, -9][i % 8];
+      t.arm = i % 8 !== 7;
+    }
+    this.mappings = tracks ? [{ port: PORTS[0].id, channel: 0, cc: 0, t: "track", id: this.state.tracks[0].id, p: "gain" },
+      { port: "", channel: 0, cc: 7, t: "master", p: "gain" }] : [];
+    if (this.mappings.length) this.ccNext = 1;
+    this.takes = session ? [
+      { take: 1, start_ms: Date.now() - 26 * 3600e3, length: 48000 * 754, sample_rate: 48000, tracks: 7, recording: false, recovered: false },
+      { take: 2, start_ms: Date.now() - 25 * 3600e3, length: 48000 * (11 * 3600 + 1834), sample_rate: 48000, tracks: 8, recording: false, recovered: true },
+      { take: 3, start_ms: Date.now() - 3 * 3600e3, length: 44100 * 61, sample_rate: 44100, tracks: 2, recording: false, recovered: false },
+    ] : [];
+    this.tr = { state: "stopped", frame: 0, take: session ? 2 : 0, length: session ? this.takes[1].length : 0, recording_take: 0, automation: true };
+    this.sessions = [
+      { name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, mtime_ms: Date.now() - 3 * 3600e3 },
+      { name: "Album sketches", dir: `${ROOT}/Album sketches`, mtime_ms: Date.now() - 9 * 86400e3 },
+      { name: "Live at the bakery", dir: `${ROOT}/Live at the bakery`, mtime_ms: Date.now() - 41 * 86400e3 },
+    ];
+    if (engine) this.#engineStart();
+    this.meterTimer = setInterval(() => this.#tick(), 1000 / 30);
+    this.statusTimer = setInterval(() => this.#broadcast(this.#status()), 1000);
+  }
+
+  destroy() { clearInterval(this.meterTimer); clearInterval(this.statusTimer); clearTimeout(this.learnTimer); this.drop(); }
+
+  // ---- the socket side: what `new WebSocket(...)` would return
+
+  socket() {
+    const server = this, sock = {
+      readyState: 0, binaryType: "blob", onopen: null, onmessage: null, onclose: null, onerror: null, id: 0,
+      send(text) { if (this.readyState === 1) setTimeout(() => server.#receive(sock, text), 1); },
+      close() { if (this.readyState < 2) { this.readyState = 3; server.clients.delete(sock); setTimeout(() => sock.onclose?.({ code: 1000 }), 0); } },
+    };
+    setTimeout(() => {
+      if (this.down || this.clients.size >= 8) { sock.readyState = 3; sock.onerror?.({}); sock.onclose?.({ code: 1006 }); return; }
+      sock.readyState = 1;
+      sock.id = this.nextClient++;
+      this.clients.add(sock);
+      sock.onopen?.({});
+      this.#send(sock, {
+        op: "hello", proto: PROTO, version: "mock", client: sock.id, limits: { ...DEFAULT_LIMITS }, sessions_root: ROOT,
+      });
+      this.#sendAll(sock);
+    }, 20);
+    return sock;
+  }
+
+  // Test hook: every connection breaks.
+  drop() { for (const c of [...this.clients]) c.close(); }
+
+  #send(sock, m) { const text = JSON.stringify(m); setTimeout(() => { if (sock.readyState === 1) sock.onmessage?.({ data: text }); }, 1); }
+  #broadcast(m, except) { for (const c of this.clients) if (c !== except) this.#send(c, m); }
+  #sendAll(sock) {
+    this.#send(sock, this.state);
+    this.#send(sock, this.#transport());
+    this.#send(sock, this.#midi());
+    this.#send(sock, { op: "devices", audio: CARDS, midi: PORTS });
+    this.#send(sock, this.#status());
+  }
+
+  #receive(sock, text) {
+    let m = null;
+    try { m = JSON.parse(text); } catch { /* below */ }
+    this.received.push(m);
+    if (this.received.length > 2000) this.received.splice(0, 1000);
+    const fail = (code, msg) => this.#send(sock, { op: "error", seq: m?.seq ?? null, code, msg });
+    if (!m || typeof m.op !== "string") return fail("bad_request", "not a JSON object with an op");
+    const f = this.ops[m.op];
+    if (!f) return fail("unknown_op", `unknown op "${m.op}"`);
+    try {
+      const extra = f.call(this, m, sock) || {};
+      if (m.seq !== undefined) this.#send(sock, { op: "ack", seq: m.seq, ...extra });
+    } catch (e) {
+      if (!(e instanceof Fail)) throw e;
+      fail(e.code, e.message);
+    }
+  }
+
+  // ---- messages
+
+  #transport() { return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate }; }
+  #midi() { return { op: "midi", learn: this.learn, mappings: this.mappings }; }
+  #changed() { this.state.rev++; this.#broadcast(copy(this.state)); }
+  #notice(level, msg) { this.#broadcast({ op: "notice", level, msg }); }
+
+  #status() {
+    const e = this.state.engine, armed = this.state.tracks.filter((t) => t.arm).reduce((n, t) => n + t.channels, 0);
+    const rate = armed * e.sample_rate * (e.bit_depth / 8), rec = this.tr.state === "recording";
+    return {
+      op: "status",
+      engine: { running: e.running, backend: e.backend, realtime: false, sample_rate: e.sample_rate, block_frames: e.block_frames, frames: Math.floor(this.engineFrame), xruns: this.xruns, load: e.running ? this.load : 0, load_peak: e.running ? this.load * 2.6 : 0 },
+      devices: e.inputs.map((d, i) => ({ id: d.device, present: true, drift_ppm: i ? -14.2 : 0, resyncs: 0, buffer: i ? 310 : 0 })),
+      rec: { active: rec, frames: rec ? Math.floor(this.tr.frame) : 0, bytes: rec ? Math.floor(this.tr.frame * armed * (e.bit_depth / 8)) : 0, dropped_blocks: this.dropped ? 1 : 0, dropped_frames: this.dropped, ring_fill: rec ? 0.02 : 0, ring_fill_peak: rec ? 0.11 : 0, error: null, armed_channels: armed },
+      disk: { known: true, free_bytes: this.freeBytes, seconds_left: this.state.session.open && rate ? this.freeBytes / rate : null },
+      play: { underruns: 0, ring_fill: this.tr.state === "playing" ? 0.5 : 0 },
+      queues: { commands_dropped: 0, events_dropped: 0, automation_dropped: 0 },
+    };
+  }
+
+  // ---- the clock, the meters, the replayed automation
+
+  #tick() {
+    const now = performance.now(), dt = (now - this.last) / 1000, e = this.state.engine, t = (now - this.t0) / 1000;
+    this.last = now;
+    if (!e.running) return;
+    this.engineFrame += dt * e.sample_rate;
+    this.load = 0.07 + 0.01 * Math.sin(t / 3);
+    if (this.tr.state !== "stopped") this.tr.frame += dt * e.sample_rate;
+    if (this.tr.state === "playing") {
+      if (this.tr.frame >= this.tr.length) { this.#stop(); return; }
+      if (this.tr.automation) this.#automate();
+    }
+    if (this.tr.state === "recording") this.freeBytes -= dt * e.sample_rate * 3 * this.state.tracks.filter((x) => x.arm).length;
+    const { tracks, buses, master } = this.state, gain = (db) => (db <= -60 ? 0 : Math.pow(10, db / 20));
+    const levels = new Int16Array(4 * tracks.length + 2 * buses.length + 2), busSum = buses.map(() => 0);
+    const solo = tracks.some((x) => x.solo);
+    let sum = 0, k = 0;
+    tracks.forEach((s, i) => {
+      const beat = 0.5 + 0.5 * Math.abs(Math.sin(t * (1.1 + (i % 7) * 0.37) + i)) ** 6, hit = Math.random() < 0.004 ? 1.6 : 1;
+      const dead = !s.input.device && s.source === "live";
+      const amp = dead ? 0 : Math.min(1, beat * (0.25 + ((i * 7) % 10) / 14) * (0.8 + 0.2 * Math.random()) * hit);
+      const on = !s.mute && (!solo || s.solo), out = on ? amp * gain(s.gain) : 0, th = ((s.pan + 1) * Math.PI) / 4;
+      levels[k++] = peakToLevel(amp);
+      levels[k++] = s.channels === 2 ? peakToLevel(amp * 0.85) : peakToLevel(0);
+      levels[k++] = peakToLevel(out * Math.cos(th));
+      levels[k++] = peakToLevel(out * Math.sin(th));
+      if (s.to_master) sum += out * out;
+      s.sends.forEach((d, j) => { busSum[j] += ((on ? amp : 0) * (d.pre ? 1 : gain(s.gain)) * gain(d.level)) ** 2; });
+    });
+    buses.forEach((b, j) => {
+      const out = b.mute || (buses.some((x) => x.solo) && !b.solo) ? 0 : Math.sqrt(busSum[j]) * gain(b.gain);
+      sum += out * out;
+      levels[k++] = peakToLevel(out * 0.7);
+      levels[k++] = peakToLevel(out * 0.66);
+    });
+    const m = master.mute ? 0 : Math.sqrt(sum) * gain(master.gain) * 0.6;
+    levels[k++] = peakToLevel(m);
+    levels[k++] = peakToLevel(m * 0.93);
+    const frame = encodeMeters({
+      state: this.tr.state, rev: this.state.rev, nTracks: tracks.length, nBuses: buses.length,
+      engineFrame: Math.floor(this.engineFrame), frame: this.tr.state === "stopped" ? 0 : Math.floor(this.tr.frame), levels,
+    });
+    for (const c of this.clients) if (c.readyState === 1) c.onmessage?.({ data: frame.slice(0) });
+  }
+
+  // "Recorded" moves: the first four faders ride slowly, the fourth track's mute toggles.
+  #automate() {
+    const s = this.tr.frame / this.state.engine.sample_rate;
+    this.state.tracks.slice(0, 4).forEach((x, i) => this.change({ t: "track", id: x.id, p: "gain" }, -14 + 12 * Math.sin(s * (0.8 + 0.3 * i) + i), "auto"));
+    const t4 = this.state.tracks[3];
+    if (t4) this.change({ t: "track", id: t4.id, p: "mute" }, Math.floor(s / 3) % 2, "auto");
+  }
+
+  // Sets a value the way the daemon does; also the test hook for "a controller moved".
+  change(target, v, src = "midi", from = null) {
+    const strip = target.t === "master" ? this.state.master : this.state[target.t === "track" ? "tracks" : "buses"].find((x) => x.id === target.id);
+    if (!strip) throw new Fail("not_found", `no ${target.t} with id ${target.id}`);
+    const asked = Number(v), p = target.p;
+    let put, now;
+    if (p === "send" || p === "send_pre") {
+      if (target.t !== "track") throw new Fail("invalid", `a ${target.t} has no ${p}`);
+      const d = strip.sends.find((x) => x.bus === target.bus);
+      if (!d) throw new Fail("not_found", `no bus with id ${target.bus}`);
+      now = p === "send" ? d.level : Number(d.pre);
+      put = (x) => { if (p === "send") d.level = x; else d.pre = !!x; };
+    } else {
+      if (!PARAMS[target.t].includes(p)) throw new Fail("invalid", `a ${target.t} has no ${p}`);
+      now = p === "source" ? Number(strip.source === "take") : Number(strip[p]);
+      put = (x) => { strip[p] = p === "source" ? (x ? "take" : "live") : p === "gain" || p === "pan" ? x : !!x; };
+    }
+    const val = p === "gain" || p === "send" ? clamp(asked, -60, 12) : p === "pan" ? clamp(asked, -1, 1) : asked ? 1 : 0;
+    if (val === now) return;
+    put(val);
+    this.#broadcast({ op: "param", ...keyTarget(paramKey(target)), v: val, src }, val === asked ? from : null);
+  }
+
+  // Test hook: a controller message arrives.
+  controller(port, channel, cc, value) {
+    if (this.learn) {
+      const key = paramKey(this.learn);
+      this.mappings = this.mappings.filter((x) => paramKey(x) !== key && !(x.cc === cc && x.channel === channel && (x.port === port || x.port === "")));
+      this.mappings.push({ port, channel, cc, ...this.learn });
+      this.learn = null;
+      this.#broadcast(this.#midi());
+      return;
+    }
+    const m = this.mappings.find((x) => x.cc === cc && x.channel === channel && (x.port === port || x.port === ""));
+    if (!m) return;
+    const v = m.p === "gain" || m.p === "send" ? this.taper.toDb(value / 127) : m.p === "pan" ? clamp((value - 64) / 63, -1, 1) : value >= 64 ? 1 : 0;
+    this.change(keyTarget(paramKey(m)), v, "midi");
+  }
+
+  // ---- model
+
+  #sendsOf() { return this.state.buses.map((b) => ({ bus: b.id, level: -60, pre: false })); }
+  #addTrack(name, channels, input) {
+    const t = {
+      id: this.nextId++, name: name || `Track ${this.state.tracks.length + 1}`, channels, input: input || { device: "", channel: 0 },
+      gain: 0, pan: 0, mute: false, solo: false, arm: true, to_master: true, source: "live", sends: this.#sendsOf(),
+    };
+    this.state.tracks.push(t);
+    return t;
+  }
+  #addBus(name) {
+    const b = { id: this.nextId++, name: name || `Bus ${this.state.buses.length + 1}`, gain: 0, pan: 0, mute: false, solo: false };
+    this.state.buses.push(b);
+    for (const t of this.state.tracks) t.sends.push({ bus: b.id, level: -60, pre: false });
+    return b;
+  }
+  #forget(t, id) {
+    const n = this.mappings.length;
+    this.mappings = this.mappings.filter((m) => !((m.t === t && m.id === id) || (t === "bus" && m.bus === id)));
+    if (this.mappings.length !== n) this.#broadcast(this.#midi());
+  }
+  #find(list, id, what) {
+    const i = this.state[list].findIndex((x) => x.id === id);
+    if (i < 0) throw new Fail("not_found", `no ${what} with id ${id}`);
+    return i;
+  }
+  #noRec() { if (this.tr.state === "recording") throw new Fail("state", "not while recording"); }
+  #stopped() { if (this.tr.state !== "stopped") throw new Fail("state", "the transport is not stopped"); }
+
+  #engineStart() {
+    const e = this.state.engine, devs = [e.master, ...e.extra].map((d) => (d.device === "" ? CARDS.find((c) => c.default) : CARDS.find((c) => c.id === d.device)));
+    devs.forEach((d, i) => {
+      if (!d) throw new Fail("not_found", `no audio device ${[e.master, ...e.extra][i].device}`);
+      if (d.busy) throw new Fail("busy", `${d.name} is in use by another program`);
+      if (!d.rates.includes(e.sample_rate)) throw new Fail("unsupported", `${d.name} cannot run at ${e.sample_rate} Hz`);
+    });
+    e.running = true;
+    e.inputs = devs.map((d, i) => ({ device: d.id, name: d.name, channels: [e.master, ...e.extra][i].in_channels || d.in, latency: i ? 612 : e.block_frames }));
+    e.outputs = devs[0].out;
+    this.engineFrame = 0;
+  }
+  #engineStop() { Object.assign(this.state.engine, { running: false, inputs: [], outputs: 0 }); }
+
+  #stop() {
+    const was = this.tr.state;
+    if (was === "stopped") return;
+    this.tr.state = "stopped";
+    if (was === "recording") {
+      const e = this.state.engine, length = Math.floor(this.tr.frame), take = this.tr.recording_take;
+      this.takes.push({ take, start_ms: Date.now() - (length / e.sample_rate) * 1000, length, sample_rate: e.sample_rate, tracks: this.state.tracks.filter((t) => t.arm).length, recording: false, recovered: false });
+      Object.assign(this.tr, { take, length, frame: 0, recording_take: 0 });
+    }
+    this.#broadcast(this.#transport());
+    if (was === "recording") this.#broadcast({ op: "takes", takes: this.takes });
+  }
+
+  ops = {
+    "ping": (m, c) => { this.#send(c, { op: "pong", t: m.t }); },
+    "state.get": (m, c) => { this.#send(c, this.state); this.#send(c, this.#transport()); this.#send(c, this.#midi()); this.#send(c, this.#status()); },
+    "param": (m, c) => {
+      if (typeof m.v !== "number" && typeof m.v !== "boolean") throw new Fail("bad_request", "v must be a number");
+      this.change(m, m.v, "ui", c);
+    },
+
+    "track.add": (m) => {
+      this.#noRec();
+      if (this.state.tracks.length >= DEFAULT_LIMITS.tracks) throw new Fail("full", "there are 64 tracks already");
+      const t = this.#addTrack(m.name, m.channels || 1, m.input);
+      this.#changed();
+      return { id: t.id };
+    },
+    "track.remove": (m) => { this.#noRec(); this.state.tracks.splice(this.#find("tracks", m.id, "track"), 1); this.#changed(); this.#forget("track", m.id); },
+    "track.set": (m) => {
+      this.#noRec();
+      const t = this.state.tracks[this.#find("tracks", m.id, "track")];
+      for (const k of ["name", "channels", "input"]) if (m[k] !== undefined) t[k] = m[k];
+      this.#changed();
+    },
+    "track.move": (m) => {
+      this.#noRec();
+      const [t] = this.state.tracks.splice(this.#find("tracks", m.id, "track"), 1);
+      this.state.tracks.splice(m.index, 0, t);
+      this.#changed();
+    },
+    "bus.add": (m) => {
+      this.#noRec();
+      if (this.state.buses.length >= DEFAULT_LIMITS.buses) throw new Fail("full", "there are 8 buses already");
+      const b = this.#addBus(m.name);
+      this.#changed();
+      return { id: b.id };
+    },
+    "bus.remove": (m) => {
+      this.#noRec();
+      this.state.buses.splice(this.#find("buses", m.id, "bus"), 1);
+      for (const t of this.state.tracks) t.sends = t.sends.filter((s) => s.bus !== m.id);
+      this.#changed();
+      this.#forget("bus", m.id);
+    },
+    "bus.set": (m) => { this.#noRec(); this.state.buses[this.#find("buses", m.id, "bus")].name = m.name; this.#changed(); },
+
+    "devices.get": (m, c) => { this.#send(c, { op: "devices", audio: CARDS, midi: PORTS }); },
+    "engine.set": (m) => {
+      this.#stopped();
+      const e = this.state.engine, old = copy(e), was = e.running;
+      for (const k of ["sample_rate", "bit_depth", "block_frames", "master", "extra", "out"]) if (m[k] !== undefined) e[k] = m[k];
+      if (was) {
+        this.#engineStop();
+        try { this.#engineStart(); } catch (err) { this.state.engine = old; throw err; }
+      }
+      this.#changed();
+    },
+    "engine.start": () => { if (this.state.engine.running) throw new Fail("state", "the engine is running"); this.#engineStart(); this.#changed(); },
+    "engine.stop": () => { this.#stop(); this.#engineStop(); this.#changed(); },
+
+    "transport.record": () => {
+      this.#stopped();
+      if (!this.state.engine.running) throw new Fail("state", "the engine is not running");
+      if (!this.state.session.open) throw new Fail("state", "no session is open");
+      if (!this.state.tracks.some((t) => t.arm)) throw new Fail("invalid", "no track is armed");
+      Object.assign(this.tr, { state: "recording", frame: 0, recording_take: Math.max(0, ...this.takes.map((t) => t.take)) + 1 });
+      this.#broadcast(this.#transport());
+    },
+    "transport.play": (m) => {
+      if (this.tr.state === "recording") throw new Fail("state", "recording");
+      if (!this.state.engine.running) throw new Fail("state", "the engine is not running");
+      const t = this.takes.find((x) => x.take === this.tr.take);
+      if (!t) throw new Fail("not_found", "no take is selected");
+      if (t.sample_rate !== this.state.engine.sample_rate) throw new Fail("unsupported", `take ${t.take} was recorded at ${t.sample_rate} Hz`);
+      if (m.from !== undefined) this.tr.frame = m.from;
+      this.tr.state = "playing";
+      this.#broadcast(this.#transport());
+    },
+    "transport.stop": () => { this.#stop(); },
+    "transport.seek": (m) => {
+      if (this.tr.state === "recording") throw new Fail("state", "not while recording");
+      if (!this.tr.take) throw new Fail("not_found", "no take is selected");
+      this.tr.frame = clamp(m.frame, 0, this.tr.length);
+      this.#broadcast(this.#transport());
+    },
+    "transport.set": (m) => { this.tr.automation = !!m.automation; this.#broadcast(this.#transport()); },
+    "take.select": (m) => {
+      this.#stopped();
+      const t = this.takes.find((x) => x.take === m.take);
+      if (!t) throw new Fail("not_found", `no take ${m.take}`);
+      Object.assign(this.tr, { take: t.take, length: t.length, frame: 0 });
+      this.#broadcast(this.#transport());
+    },
+    "takes.get": (m, c) => { this.#send(c, { op: "takes", takes: this.takes }); },
+
+    "midi.learn": (m) => {
+      const target = keyTarget(paramKey(m));
+      if (!stateValues(this.state).has(paramKey(m))) throw new Fail("not_found", "no such control");
+      if (m.p === "source" || m.p === "arm") throw new Fail("invalid", `${m.p} cannot be learned`);
+      this.learn = target;
+      this.#broadcast(this.#midi());
+      clearTimeout(this.learnTimer);
+      if (this.autoMidi) this.learnTimer = setTimeout(() => this.controller(PORTS[0].id, 0, this.ccNext++ % 120, 64), this.learnDelay);
+    },
+    "midi.learn.cancel": () => { clearTimeout(this.learnTimer); this.learn = null; this.#broadcast(this.#midi()); },
+    "midi.unmap": (m) => {
+      const n = this.mappings.length;
+      this.mappings = this.mappings.filter((x) => paramKey(x) !== paramKey(m));
+      if (this.mappings.length === n) throw new Fail("not_found", "no controller is mapped to it");
+      this.#broadcast(this.#midi());
+    },
+
+    "session.list": (m, c) => { this.#send(c, { op: "sessions", root: ROOT, sessions: this.sessions }); },
+    "session.new": (m) => {
+      this.#stopped();
+      if (!m.name && !m.dir) throw new Fail("bad_request", "name or dir is needed");
+      if (m.name?.includes("/") || (m.dir && !m.dir.startsWith("/"))) throw new Fail("invalid", "a name cannot contain a slash");
+      const dir = m.dir || `${ROOT}/${m.name}`, name = dir.split("/").pop();
+      if (this.sessions.some((s) => s.dir === dir)) throw new Fail("exists", `${dir} already holds something`);
+      this.sessions.unshift({ name, dir, mtime_ms: Date.now() });
+      this.state.session = { open: true, name, dir };
+      if (m.sample_rate) this.state.engine.sample_rate = m.sample_rate;
+      if (m.bit_depth) this.state.engine.bit_depth = m.bit_depth;
+      this.takes = [];
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      this.#changed();
+      this.#broadcast({ op: "takes", takes: this.takes });
+      this.#broadcast(this.#transport());
+    },
+    "session.open": (m) => {
+      this.#stopped();
+      const s = this.sessions.find((x) => x.dir === m.dir);
+      if (!s) throw new Fail("not_found", `${m.dir} is not a session`);
+      this.state.session = { open: true, name: s.name, dir: s.dir };
+      this.takes = [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
+      Object.assign(this.tr, { take: 1, length: this.takes[0].length, frame: 0 });
+      this.#changed();
+      this.#broadcast(this.#midi());
+      this.#broadcast(this.#transport());
+      this.#broadcast({ op: "takes", takes: this.takes });
+      this.#notice("warning", "Take 1 was cut short by a crash and has been repaired");
+    },
+    "session.save": () => { if (!this.state.session.open) throw new Fail("state", "no session is open"); },
+    "session.close": () => {
+      this.#stopped();
+      this.state.session = { open: false, name: "", dir: "" };
+      this.takes = [];
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      this.#changed();
+      this.#broadcast({ op: "takes", takes: [] });
+      this.#broadcast(this.#transport());
+    },
+  };
+}
