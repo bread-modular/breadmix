@@ -30,6 +30,7 @@ export class Firefox {
       'user_pref("toolkit.telemetry.enabled", false);', 'user_pref("app.update.enabled", false);', 'user_pref("browser.startup.page", 0);',
       'user_pref("network.captive-portal-service.enabled", false);', 'user_pref("network.connectivity-service.enabled", false);',
       'user_pref("ui.prefersReducedMotion", 0);',
+      'user_pref("focusmanager.testmode", true);',   // a headless window is never focused: without this no focus event fires
     ].join("\n"));
     f.proc = spawn(bin, ["--headless", "--no-remote", "--profile", f.profile, "--remote-debugging-port", "0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
     const ws = await new Promise((resolve, reject) => {

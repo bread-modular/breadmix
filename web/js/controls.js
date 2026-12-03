@@ -281,7 +281,7 @@ export class Controls {
     const view = { plain: true, show: (v) => { if (!typing) { const t = s.text(v); if (input.value !== t) input.value = t; } } };
     // the press itself must not place the caret: what is typed replaces the old value
     input.addEventListener("mousedown", (e) => { if (document.activeElement !== input && e.button === 0) { e.preventDefault(); input.focus(); input.select(); } });
-    input.addEventListener("focus", () => { typing = true; });
+    for (const t of ["focus", "input"]) input.addEventListener(t, () => { typing = true; });
     const finish = (apply) => {
       if (!typing) return;
       typing = false;
