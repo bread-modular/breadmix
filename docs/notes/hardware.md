@@ -357,9 +357,10 @@ for 10 s in every `make test` on a machine that has the cards.
   needs one sound in the inputs of both cards, and only one card has
   inputs. What is verified is each half: the corrector's delay is constant
   and reported (its buffer is steered on time stamps, not on its content),
-  and on the simulated cards a tone through a card 400 ppm off arrives
-  whole and at the reported latency (`sim_two_cards`, and phase a's
-  measurements in `a-alsa.md`).
+  on the simulated cards a tone through a card 400 ppm off arrives
+  whole (`sim_two_cards`), and `test_resample_drift.c` measures the delay
+  through the corrector against the reported latency by demodulating a
+  tone, to a thousandth of a frame.
 - **Drift of the size USB cards have.** These two crystals are 2.5 ppm
   apart; 20 to 100 ppm is common between USB interfaces. Larger drifts run
   on simulated cards only (±400 ppm) and in `test_resample_drift.c`.
