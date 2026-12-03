@@ -6,7 +6,8 @@ the page, the seams between the modules, and the long runs. Commits are
 named by their subject (`git log --grep`), as in the other notes.
 
 Files of phase 4b (the ALSA audio backend, the Linux MIDI backend) were not
-changed.
+changed. Phase 4b was merged first; this branch was rebased onto it
+(section 4, "Phase 4b, merged before this").
 
 ## 1. The open items of `docs/notes/`
 
@@ -117,7 +118,8 @@ a long test.
     seams between the modules found"): the engine stopped before a take's
     first block closed the take at the length of the take before; a new
     session restarted the count of plays, so the engine dropped the first
-    automation of a later play; a card that went away was not said; a
+    automation of a later play; a card that went away was not said (phase
+    4b found the same; its notice is the one that stayed, section 4); a
     session saved during a play was saved with the tracks on TAKE; the
     open session's path compared as text; `engine.set` with the engine
     stopped left the timeline in the old rate; an armed track without an
@@ -157,9 +159,8 @@ for the goodbye; a status message can be on its way).
 - `breadmixd` goes on and serves the page when the card cannot be opened
   (defect 5), and `--tracks` without a number means one per input, at most
   8: both change what a hardware script sees when a card is busy.
-- A card that goes away or comes back is now a notice on the page
-  (`bm_audio_stats.present`, polled with the status): worth a look with a
-  real unplug.
+- A card that goes away or comes back is now a notice on the page: both
+  phases had made one, 4b's stayed (section 4).
 
 ## 4. The seams, as read
 
@@ -191,13 +192,23 @@ for the goodbye; a status message can be on its way).
   (a-alsa.md, "Losing a device") is that the engine's clock runs on: the
   take goes on with silence on the lost card's tracks, stays sample-aligned
   and ends cleanly on Stop. `bm_app` now says that the card went and when
-  it is back (defect 12). With a simulated card only; a real unplug is
-  4b's.
+  it is back (defect 12). With a fake kernel and simulated cards only, here
+  and in phase 4b (hardware.md, section 6).
 - **Transport commands in quick succession from two windows.** Every
   command is carried out on the server thread in the order of arrival; one
   that meets a transport that is still stopping is refused with a sentence
   (defect 10), not queued. Acceptance step 14 does it with a second client
   and checks that both end with the same state.
+
+- **Phase 4b, merged before this.** Git merged the two without a conflict
+  and the result did not compile: both phases had found that nobody says
+  when a card goes away, and both had added a `dev_gone` to `bm_app` and a
+  notice. 4b's stayed (`watch_devices_locked`, every 100 ms, tested by
+  `kernel_take_while_cards_go`, its sentences in PROTOCOL.md 4.9); this
+  phase's, made while the status was put together, was taken out of its
+  commit, so that every commit builds. The other file both changed,
+  `src/server/commands.c`, has both changes: the sentences for a card that
+  cannot be opened, and the one for a transport that is still stopping.
 
 ## 5. The long runs
 
@@ -219,8 +230,8 @@ faster than real time with the disk setting the pace):
   browser, while `make san` ran on the same machine. Everything in the
   tables below passed; its last step, the frame rate of the page on the
   finished session, did not (37 to 57 frames a second with the CPUs busy,
-  against the 60 of run 1) and was repeated alone: section 5, last
-  paragraph.
+  against the 60 of run 1) and was repeated: "Runs 4 to
+  7" below.
 
 | | run 1 | run 2 | run 3 |
 |---|---|---|---|
@@ -321,12 +332,64 @@ full", 4 valid files of equal length, and Record refused afterwards
 files; the session file could not be saved and the view had no waveform
 for it, both said in the log, nothing else failed.
 
-**Run 4, the repeat with nothing else running.** RUN4_PENDING
+**Runs 4 to 7: the repeats in clean clones** (`make all`, `test`, `san`,
+`tsan`, `test-long`, one after the other).
+
+- **Run 4**, before the rebase: `test`, `tsan` and `test-long` passed, with
+  60 frames a second where run 3 had 37 to 57, although `make san` and
+  `make tsan` of another tree ran during the first part of its
+  `test-long`. `make san` failed on one check: 88 open files at the end of
+  the short take against 87 early in it. Not a leak: the arrangement view
+  looks through the growing session every 30 ms and has a file open for a
+  moment each time, and the test counted once. Both counts are now taken
+  when the number stands still, and have to be equal ("tests: the open
+  files of the long take are equal again…", with what the trace showed and
+  what is inferred); 40 of 40 sanitized runs 87 and 87 afterwards.
+- **Run 5**, with that: `test`, `san` and `tsan` passed; its `test-long` was
+  stopped by hand when phase 4b reached `main`, since the tree to be merged
+  was then another one.
+- **Run 6**, the plain rebase: did not compile (section 4, "Phase 4b, merged
+  before this").
+- **Run 7**, the rebased branch with that put right, nothing else of this
+  phase running: **all five targets passed**. It is the evidence for the
+  merge. A clean clone once more, and all targets, because the rebase
+  brought 4b's changes to `src/` under this phase's: what had passed before
+  was another program. Only this file was changed after it.
+
+Run 7's `make test-long`, the whole daemon with the browser: recorded in
+328.5 s (91 x), 0 blocks and 0 moves dropped, ring and log queue at most
+50 % full; 16 of 16 files past 4 GiB and RF64, 25 920 000 000 samples equal;
+147 656 400 moves and 500 key frames on their frames, 147 656 526 `.mid`
+events on their ticks; played back whole at 266 x, 5 624 868 blocks, 0
+differ; 3333 blocks from 6 other places and 3741 from a new daemon, 0
+differ, 0 underruns; open files 88 and 88; memory 222 MB and 586 MB.
+Undisturbed blocks 5 621 851: mean 19.7 µs, 99.99 % under 57.5 µs, worst
+200.0 µs; 3149 with the CPU taken away, worst 232.9 µs; 0 waits, 0 page
+faults. The finished session in the browser: 60.0 frames a second at every
+zoom, also at 2560 x 1440.
+
+Run 7's `kill -9`: 40 kills of `breadmixd` (24 in the middle of a take, 8
+while it was started, 8 while it was closed), 40 takes looked at, 39
+repaired, 1 closed in time, 11 without audio, every one valid: 66.0 million
+samples exact, 11 567 automation records in order. Lost at the end of a
+take killed in its middle: 222 ms on average, 453 ms at worst; the
+automation ends at most 37 ms before the audio. `test_automation_kill`: 120
+kills, 114 logs, 1 230 587 moves exact, at most 506.7 ms of audio lost.
+`test_recover_crash`: 600 kills with a 100 ms flush interval, 495 takes
+recovered (94 of them empty, the pass itself killed 188 times), 172.0 ms
+lost at worst and 19.6 ms on average, 438.4 million samples exact; 48 kills
+with 2 s, 43 takes recovered (13 empty), 504.0 ms at worst and 179.7 ms on
+average, 180.7 million samples exact. The full disks behaved as above
+(the 4-track take ended by itself after 12.1 s, 11.8 s had been shown).
+
+The web tests on the same tree: `logic` and `timeline` 23, `browser.mjs` 28,
+`transport.mjs` 10, `acceptance.mjs` 18, `arrange.mjs` 17 passed, 0 failed.
 
 ## 6. Not verified
 
 - **Real sound cards, real MIDI controllers, real unplugging, realtime
-  priority**: phase 4b. Everything here is the dummy backends.
+  priority**: phase 4b, with what it could not verify in hardware.md,
+  section 11. Everything here is the dummy backends.
 - **Hearing.** "What was heard" is the mixer's output compared block for
   block; nobody listened.
 - **Real time for hours.** The 8 hour takes were recorded about 100 times
