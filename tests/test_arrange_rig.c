@@ -7,13 +7,10 @@
  *   test_arrange_rig --serve ..  a daemon on the dummy backend for the
  *                                browser tests (tests/web/arrange.mjs)
  *
- * On `main` the automation capture and the playback module are stubs, so
- * nothing could be recorded through bm_app at all.  This file brings STAND-
- * INS for the two, as WEAK definitions: when the real modules are there
- * and linked, theirs are used, and the stand-ins can be deleted.  The
- * capture stand-in is also the shortest description of what the view needs
- * from the real one: the log's records handed to the OS a few times a
- * second.
+ * The automation capture is the real one.  On `main` the playback module is
+ * still a stub, so no take could be selected: this file brings a STAND-IN for
+ * it, as WEAK definitions.  When the real module is there and linked, its
+ * functions are used, and the stand-in is to be deleted.
  */
 #include "bm_test.h"
 #include "bm_test_util.h"
@@ -30,153 +27,6 @@
 #include <stdatomic.h>
 
 #define STAND_IN __attribute__((weak))
-
-/* ------------------------------------------------------------------------
- * Automation capture: a queue, a thread, the log of SESSION_FORMAT.md 6
- * --------------------------------------------------------------------- */
-
-struct bm_automation {
-    bm_automation_config cfg;
-    bm_ctlq       *q;
-    bm_thread     *thread;
-    atomic_bool    stop;
-    atomic_uint_fast64_t now;          /* newest take frame seen */
-    bm_model       model;              /* values as they change: for key frames */
-    autolog_writer log;
-    uint64_t       next_key;
-    uint64_t       last;
-};
-
-STAND_IN bm_automation *bm_automation_create(const bm_automation_config *cfg)
-{
-    bm_automation *a = calloc(1, sizeof *a);
-    if (!a) return NULL;
-    a->cfg = *cfg;
-    a->q = bm_ctlq_create(16384);
-    return a;
-}
-
-STAND_IN void bm_automation_destroy(bm_automation *a)
-{
-    if (!a) return;
-    bm_ctlq_destroy(a->q);
-    free(a);
-}
-
-static void put_one(bm_automation *a, uint64_t frame, uint8_t flags, uint8_t kind, uint32_t id, uint8_t param,
-                    float v, uint32_t bus)
-{
-    bm_auto_event e = { frame, id, kind, param, flags, 0, v, bus };
-    alw_put(&a->log, &e);
-}
-
-static void key_frame(bm_automation *a, uint64_t frame)
-{
-    const bm_model *m = &a->model;
-    for (uint32_t i = 0; i < m->n_tracks; i++) {
-        const bm_track_model *t = &m->tracks[i];
-        put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_TRACK, t->id, BM_PARAM_GAIN, t->gain_db, 0);
-        put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_TRACK, t->id, BM_PARAM_PAN, t->pan, 0);
-        put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_TRACK, t->id, BM_PARAM_MUTE, t->mute, 0);
-        put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_TRACK, t->id, BM_PARAM_SOLO, t->solo, 0);
-        for (uint32_t b = 0; b < m->n_buses; b++)
-            put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_TRACK, t->id, BM_PARAM_SEND,
-                    t->sends[m->buses[b].slot].level_db, m->buses[b].id);
-    }
-    for (uint32_t i = 0; i < m->n_buses; i++) {
-        put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_BUS, m->buses[i].id, BM_PARAM_GAIN, m->buses[i].gain_db, 0);
-        put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_BUS, m->buses[i].id, BM_PARAM_MUTE, m->buses[i].mute, 0);
-    }
-    put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, m->master.gain_db, 0);
-    put_one(a, frame, BM_AUTO_KEYFRAME, BM_STRIP_MASTER, 0, BM_PARAM_MUTE, m->master.mute, 0);
-}
-
-static void write_queued(bm_automation *a)
-{
-    bm_ctl_msg m;
-    while (bm_ctlq_pop(a->q, &m)) {
-        while (m.frame >= a->next_key) {
-            key_frame(a, a->next_key);
-            a->next_key += 60ull * a->cfg.sample_rate;
-        }
-        int idx = 0;
-        uint32_t id = 0, bus = 0;
-        if (m.strip_kind == BM_STRIP_TRACK) {
-            idx = bm_model_find_track_slot(&a->model, m.strip);
-            if (idx < 0) continue;
-            id = a->model.tracks[idx].id;
-        } else if (m.strip_kind == BM_STRIP_BUS) {
-            idx = bm_model_find_bus_slot(&a->model, m.strip);
-            if (idx < 0) continue;
-            id = a->model.buses[idx].id;
-        }
-        if (m.param == BM_PARAM_SEND) {
-            const int b = bm_model_find_bus_slot(&a->model, m.index);
-            if (b < 0) continue;
-            bus = a->model.buses[b].id;
-        }
-        bm_model_set_param(&a->model, (bm_strip_kind)m.strip_kind, (uint32_t)idx, (bm_param)m.param, m.index,
-                           m.value.f);
-        put_one(a, m.frame, 0, m.strip_kind, id, m.param, m.value.f, bus);
-    }
-    alw_flush(&a->log);                /* to the OS: this is what makes it live */
-}
-
-static void writer(void *arg)
-{
-    bm_automation *a = arg;
-    while (!atomic_load(&a->stop)) {
-        write_queued(a);
-        bm_sleep_ns(100 * 1000000ull);
-    }
-}
-
-STAND_IN int bm_automation_start(bm_automation *a, const char *take_dir, const bm_model *model,
-                                 const uint8_t take_uuid[16], int64_t start_unix_ms)
-{
-    a->model = *model;
-    a->next_key = 60ull * a->cfg.sample_rate;
-    if (!alw_open(&a->log, take_dir, a->cfg.sample_rate, take_uuid, start_unix_ms)) return BM_ERR_IO;
-    key_frame(a, 0);
-    alw_flush(&a->log);
-    atomic_store(&a->stop, false);
-    a->thread = bm_thread_create("rig-auto", BM_PRIO_NORMAL, writer, a);
-    return a->thread ? BM_OK : BM_ERR;
-}
-
-STAND_IN void bm_automation_rt_capture(bm_automation *a, bm_frames_t take_frame, const bm_ctl_msg *msg)
-{
-    bm_ctl_msg m = *msg;
-    m.frame = take_frame;
-    bm_ctlq_push(a->q, &m);
-}
-
-STAND_IN int bm_automation_stop(bm_automation *a, bm_frames_t take_frames)
-{
-    (void)take_frames;
-    if (!a->thread) return BM_ERR_STATE;
-    atomic_store(&a->stop, true);
-    bm_thread_join(a->thread);
-    a->thread = NULL;
-    write_queued(a);
-    return alw_close(&a->log) ? BM_OK : BM_ERR_IO;
-}
-
-STAND_IN uint64_t bm_automation_dropped(bm_automation *a)
-{
-    (void)a;
-    return 0;
-}
-
-STAND_IN int bm_automation_export_mid(const char *take_dir, uint32_t sample_rate, const bm_model *model,
-                                      uint32_t take_number)
-{
-    (void)take_dir;
-    (void)sample_rate;
-    (void)model;
-    (void)take_number;
-    return BM_OK;
-}
 
 /* ------------------------------------------------------------------------
  * Playback: a position and an end, no sound

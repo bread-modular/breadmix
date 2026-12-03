@@ -15,7 +15,7 @@ neighbours have to deliver.
 | `web/js/timeline.js` `tiles.js` `raster.js` `arrange.js` | arithmetic, tile cache, painting, the view |
 | `web/js/mock_arrange.js` | the routes for `?mock=1` |
 | `tests/test_arrange_peaks.c` `_auto.c` `_server.c`, `test_arrange.c` | unit tests |
-| `tests/test_arrange_rig.c` | the whole daemon with stand-ins for capture and playback; `--serve` for the browser tests |
+| `tests/test_arrange_rig.c` | the whole daemon with a stand-in for playback; `--serve` for the browser tests |
 | `tests/test_arrange_long.c` | 8 h × 16 tracks (`make test-long`) |
 | `tests/web/arrange.mjs` `timeline.test.js` | browser and Node tests |
 
@@ -79,19 +79,19 @@ ALSA work:
 
 The page cache was warm for parts of this; it cannot be emptied without root.
 
-## What the automation capture (phase f) has to deliver
+## What the view needs from the automation capture (phase f, on `main`)
+
+Delivered; listed so that it stays so.
 
 1. `automation.bmal` exactly as in SESSION_FORMAT.md 6, records in
    non-decreasing frame order, key frames once a minute (they are also what
    keeps finding "the value before this range" short).
 2. **Records handed to the OS a few times a second** (`bm_file_write`, no
-   sync needed): that alone makes the automation live in the view. Whole
-   records or pieces, both are fine. The stand-in in `test_arrange_rig.c`
-   does it every 100 ms.
+   sync needed): that alone makes the automation live in the view.
 3. Nothing else: no call, no event. MIDI badges come from the mappings the
    page already has.
-4. Then delete the capture stand-ins at the top of `test_arrange_rig.c`
-   (weak symbols; they yield to the real ones where those are linked).
+
+`test_arrange_rig` and `tests/web/arrange.mjs` run on the real capture.
 
 ## What playback (phase g) has to deliver
 
@@ -103,19 +103,16 @@ The page cache was warm for parts of this; it cannot be emptied without root.
    in another take; no new command.
 4. The view throttles its background work while `transport.state` is
    `playing` (200 ms pause per 8 MB read).
-5. Then delete the playback stand-ins in `test_arrange_rig.c`.
+5. Then delete the playback stand-in in `test_arrange_rig.c`.
 
-## Tried with the branches of phases f and g
+## Tried with the branch of phase g
 
-On 2026-12-03, in throw-away merges of this branch with `phase3/midi`
-(5979f6d) and, separately, with `phase3/playback` (990d8d5, work in
-progress): the stand-ins yield to the real code (`nm` shows the strong
-symbols), `test_arrange*` pass, and so do all 17 steps of
-`tests/web/arrange.mjs`: live automation from the real capture, the playhead
-and the ruler with the real transport. Not tried: all three together. The
-only conflicts were the list of long tests in the Makefile and, with
-`phase3/midi`, the end of ARCHITECTURE.md (decisions 19-22 belong before
-section 18).
+On 2026-12-03, in a throw-away merge of this branch (before phase f was on
+`main`) with `phase3/playback` (990d8d5, work in progress): the stand-in yields
+to the real code (`nm` shows the strong symbols), `test_arrange*` pass, and so
+do all 17 steps of `tests/web/arrange.mjs`, with the playhead and the ruler on
+the real transport. Capture and playback together with the view were not
+tried. The only conflict was the list of long tests in the Makefile.
 
 ## Not done, not verified
 
