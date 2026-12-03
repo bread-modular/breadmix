@@ -112,7 +112,8 @@ static uint64_t le64(const uint8_t *p)
 /*
  * Step 4.  Cuts automation.bmal to whole records, then drops from the end
  * every record that is not valid, lies at or after frame `len`, or goes
- * back in time.  *records is what remains.  A log with a bad header is
+ * back in time, and finally everything from the first record on that is not
+ * valid or goes back in time.  *records is what remains.  A log with a bad header is
  * renamed out of the way.
  */
 static int recover_autolog(const char *take_dir, uint64_t len, uint64_t *records)
@@ -174,6 +175,29 @@ static int recover_autolog(const char *take_dir, uint64_t len, uint64_t *records
                 break;
             }
             n--;
+        }
+    }
+
+    /* And from the start: the log ends at the first record that is not one.
+     * A power cut can leave a hole of zeros between records that did reach
+     * the disk, and what stands behind it must not be read as if nothing
+     * were missing. */
+    uint64_t before = 0;
+    for (uint64_t i = 0; i < n;) {
+        const uint64_t batch = n - i < WINDOW ? n - i : WINDOW;
+        const size_t bytes = (size_t)batch * BMAL_RECORD;
+        const int64_t rd = bm_file_pread(f, buf, bytes, BMAL_HEADER + i * BMAL_RECORD);
+        if (rd != (int64_t)bytes) {
+            free(buf);
+            bm_file_close(f);
+            return rd < 0 ? (int)rd : BM_ERR_IO;
+        }
+        for (const uint8_t *rec = buf; rec < buf + bytes; rec += BMAL_RECORD, i++) {
+            if (!(rec[14] & 0x80) || le64(rec) < before) {
+                n = i;
+                break;
+            }
+            before = le64(rec);
         }
     }
     free(buf);
