@@ -689,8 +689,8 @@ confirms, locate and play.
 mappings to `bm_midi_control`.
 
 **MIDI learn** (`bm_app_midi_learn`): arm `bm_midi_control_learn(target)`;
-the MIDI module reports the next controller through its sink; `bm_app`
-stores the mapping (one controller per parameter, one parameter per
+the MIDI module reports the next controller through its sink, on the MIDI
+thread, which only leaves it there; at the next poll `bm_app` stores the mapping (one controller per parameter, one parameter per
 controller) and passes the table back with `bm_midi_control_set_mappings`.
 A mapped controller arrives through the sink and takes the same path as a UI
 change (model, control queue, event), so it is smoothed, broadcast and

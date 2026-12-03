@@ -308,7 +308,9 @@ Rules:
   records are fixed-size and ordered, the group is found by binary search.
   At a clean stop the groups stand at every interval up to the end of the
   take. A crash may leave the last ones out, and a reader must not count on
-  them: it takes the last group there is at or before *F*.
+  them: it takes the last *complete* group at or before *F*. A group is
+  complete when it has as many records as the one at frame 0; only the last
+  one in the file can be cut short, and recovery removes it.
 - **Frame 0.** The key frame at frame 0 is written before the recording
   starts. Faders that moved in the meantime are in ordinary records at
   frame 0 behind it. The state at frame 0 is therefore the key frame *and*
@@ -389,7 +391,11 @@ touched.
    `≥ L`, or whose frame is smaller than its predecessor's; then, scanning
    from the start, cut at the first record that is not valid or whose frame
    is smaller than its predecessor's (a power cut can leave a hole of zeros
-   between records that did reach the disk); cut the file there and sync. If the header is not valid the log is renamed
+   between records that did reach the disk). If a record was not valid, the
+   last one kept is dropped too when it lies across a 4096 byte boundary of
+   the file with only zeros behind it (its first half was written, the rest
+   was not). A last key frame with fewer records than the one at frame 0 is
+   dropped. Cut the file there and sync. If the header is not valid the log is renamed
    `automation.bmal.damaged` and the take has no automation.
 5. Write `RECOVERED` (atomically): a short text file, for people:
 

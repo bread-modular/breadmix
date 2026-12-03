@@ -25,6 +25,9 @@ This file has what was measured, what was changed elsewhere and what is open.
   - Ordinary records can stand at **frame 0**, behind the key frame. The
     state at frame 0 is both together. A timeline should not draw them as
     moves.
+  - A key frame group counts only when complete (as many records as the one
+    at frame 0). The last one may be cut short in a log that is being
+    written or was not repaired; recovery removes it.
   - After a crash the last key frame groups may be missing. "The last group
     at or before F" always works; computing a group's place from the
     interval alone does not.
@@ -74,7 +77,8 @@ Each its own commit.
    of a take; `bm_app_take_export_mid`. `include/breadmix/bm_app.h`: that
    function, and a comment.
 2. `src/server/commands.c`: `take.export_midi`.
-3. `src/recorder/recover.c`: the log is also scanned from the start.
+3. `src/recorder/recover.c`: the log is also scanned from the start; an
+   incomplete last key frame and a record torn at a page boundary are cut.
 4. `web/js/panel.js`, `web/js/mock.js`: a take's MIDI link has a missing file
    made first. Everything else about learn was already there and works.
 5. `Makefile`: two more tests in `test-long`.
@@ -95,8 +99,8 @@ Each its own commit.
 - `.mid` export runs on the server thread, at the end of a take also under
   `bm_app`'s `lock`: the page waits for it (6 s for the 8 hours above, not
   noticeable for a normal take); audio and controllers do not.
-- While learn is armed and an operation holds `lock`, the MIDI thread waits
-  for it in `midi_learned`. Only the move that is learned is concerned.
+- A caught controller becomes a mapping at the next `bm_app_poll` (the
+  server's next tick); moves in between do nothing yet.
 - No pick-up mode, no 14-bit controllers (the first half of a pair is what
   learn catches), no NRPN, no MIDI 2.0 (UMP) nodes, no controller feedback.
 - Two identical controllers get their ids by the order of plugging in.
