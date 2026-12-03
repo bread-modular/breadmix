@@ -335,6 +335,16 @@ typedef struct bm_status {
 
 void bm_app_get_status(bm_app *app, bm_status *out);
 
+/*
+ * How full the recorder's ring is (0..1; 0 when nothing is recorded), for
+ * the thread that delivers the blocks and for nobody else: the dummy
+ * backend's throttle paces a faster-than-real-time take with it.  It takes
+ * no lock (bm_app holds its own while it stops the stream and waits for
+ * that very thread), and the modules it looks at exist for as long as the
+ * stream does.
+ */
+float bm_app_stream_record_fill(bm_app *app);
+
 #ifdef __cplusplus
 }
 #endif

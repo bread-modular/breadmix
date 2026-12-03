@@ -168,7 +168,8 @@ static const char *transport_name(uint32_t state)
 
 /* Fast mode: the stream goes only as fast as the disk takes a recording
  * (bm_audio_dummy.h, `throttle`).  Called on the backend's thread between
- * blocks; looks at the recorder every so often. */
+ * blocks; looks at the recorder every so often.  Without a lock: bm_app
+ * holds its own while it stops the stream and waits for this thread. */
 typedef struct pace {
     bm_app  *app;
     uint32_t calls;
@@ -179,10 +180,8 @@ static bool pace_throttle(void *user)
 {
     pace *p = user;
     if (!p->app) return true;
-    if (!p->full && p->calls++ % 32u) return true;
-    static bm_status st;                  /* this thread's alone */
-    bm_app_get_status(p->app, &st);
-    p->full = st.rec.active && st.rec.ring_fill > 0.5f;
+    if (!p->full && p->calls++ % 16u) return true;
+    p->full = bm_app_stream_record_fill(p->app) > 0.5f;
     return !p->full;
 }
 

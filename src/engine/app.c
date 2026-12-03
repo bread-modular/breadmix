@@ -2437,3 +2437,12 @@ void bm_app_get_status(bm_app *a, bm_status *out)
     }
     bm_mutex_unlock(a->lock);
 }
+float bm_app_stream_record_fill(bm_app *a)
+{
+    bm_recorder *r = a->recorder;       /* set before the stream starts, cleared after it ended */
+    if (!r) return 0.0f;
+    bm_recorder_stats st;
+    bm_recorder_get_stats(r, &st);
+    return st.active ? st.ring_fill : 0.0f;
+}
+
