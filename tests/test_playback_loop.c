@@ -226,12 +226,15 @@ BM_TEST(cuts_inside_a_loop_stay_silent)
     fixture_close(&f);
 }
 
-static uint32_t drain_timed(fixture *f, bm_ctl_msg *out, uint32_t max)
+/* What the reader queued for the play of `epoch`.  Messages of an earlier
+ * play that the reader pushed before it took up a locate are left out, as
+ * the engine leaves them out. */
+static uint32_t drain_timed(fixture *f, bm_ctl_msg *out, uint32_t max, uint32_t epoch)
 {
     uint32_t n = 0;
     bm_ctl_msg m;
     while (bm_ctlq_pop(f->timed, &m))
-        if (n < max) out[n++] = m;
+        if (m.aux == epoch && n < max) out[n++] = m;
     return n;
 }
 
@@ -266,7 +269,7 @@ BM_TEST(automation_comes_round_with_the_loop)
         BM_REQUIRE(wait_for(&f, pos));
         bm_playback_block blk = { pos, 256, f.bufs, 0, false };
         bm_playback_rt_read(f.pb, &blk);
-        n += drain_timed(&f, m + n, 256 - n);
+        n += drain_timed(&f, m + n, 256 - n, 9);
     }
     /* What must have come, in this order, up to the play's frame le + 4 L:
      * the state at 0, the first round, then every round: the gain back to
@@ -313,7 +316,7 @@ BM_TEST(automation_comes_round_with_the_loop)
         BM_REQUIRE(wait_for(&f, pos));
         bm_playback_block blk = { pos, 256, f.bufs, 0, false };
         bm_playback_rt_read(f.pb, &blk);
-        n += drain_timed(&f, m + n, 256 - n);
+        n += drain_timed(&f, m + n, 256 - n, 10);
     }
     BM_REQUIRE(n >= 6);
     BM_CHECK_EQ_U(m[0].frame, 13000);
