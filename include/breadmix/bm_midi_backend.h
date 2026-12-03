@@ -82,6 +82,15 @@ bm_midi_backend *bm_midi_rawmidi_create(void);
  */
 bm_midi_backend *bm_midi_dummy_create(void);
 
+/*
+ * Dummy backend, a test aid for a daemon that runs as a process of its
+ * own: from now on every byte that is appended to the file `path` (which
+ * need not exist yet) arrives as input on port 0, within a few
+ * milliseconds.  A thread of the backend reads the file; it ends with the
+ * backend.  Call it once, before or after start.
+ */
+int bm_midi_dummy_follow(bm_midi_backend *b, const char *path);
+
 /* BM_ERR_STATE unless started; BM_ERR_INVALID for a port other than 0, 1. */
 int bm_midi_dummy_inject(bm_midi_backend *b, uint32_t port, const uint8_t *bytes, size_t n);
 
