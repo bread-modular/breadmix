@@ -148,6 +148,7 @@ BM_TEST(audio_thread_never_waits_for_the_disk)
     tr.fail_from_ms = 2200;
     tr.fail_to_ms = 2500;
     snprintf(tr.fail_name, sizeof tr.fail_name, "track-%04u.wav", (unsigned)tracks[2].id);
+    tr.t0 = bm_time_ns();                        /* before the reader thread can look at it */
     bm_fs_set_read_hook(trouble_cb, &tr);        /* nobody is reading: nothing is located */
 
     BM_REQUIRE(bm_playback_locate(pb, 0, 1, false) == BM_OK);
@@ -157,7 +158,6 @@ BM_TEST(audio_thread_never_waits_for_the_disk)
     m.aux = 1;
     BM_CHECK(push(te.engine, &m));
     BM_REQUIRE(backend->vt->start(backend) == BM_OK);
-    tr.t0 = bm_time_ns();
     BM_CHECK_EQ_I(bm_audio_dummy_wait(backend, 20000), BM_OK);
 
     bm_playback_stats st;
