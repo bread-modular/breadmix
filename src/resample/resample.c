@@ -129,6 +129,10 @@ bm_resampler *bm_resampler_create(uint32_t channels, uint32_t taps)
         return NULL;
     }
     build_table(rs->table, rs->taps);
+    /* calloc's pages are not there until written: write them now, not on
+     * the realtime thread */
+    volatile float *w = rs->work;
+    for (size_t i = 0; i < (size_t)channels * rs->cap; i += 256) w[i] = 0.0f;
     return rs;
 }
 

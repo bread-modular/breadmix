@@ -245,6 +245,15 @@ static void read_snapshot(bm_drift *d, push_snapshot *s)
     }
 }
 
+/* Writes to every page, so that the realtime threads never wait for the
+ * OS to map one (calloc and malloc hand out pages that are not there yet). */
+static void touch_pages(void *mem, size_t bytes)
+{
+    volatile unsigned char *p = mem;
+    for (size_t i = 0; i < bytes; i += 1024) p[i] = 0;
+    if (bytes) p[bytes - 1] = 0;
+}
+
 bm_drift *bm_drift_create(const bm_drift_config *cfg)
 {
     if (!cfg || cfg->channels == 0 || cfg->sample_rate == 0 || cfg->block_frames == 0)
@@ -298,6 +307,11 @@ bm_drift *bm_drift_create(const bm_drift_config *cfg)
     }
     d->latency = target + bm_resampler_latency(d->rs);
     d->state = ST_WAIT;
+    touch_pages(d->scratch, (size_t)d->scratch_frames * d->fsz);
+    bm_ring_span v[2];
+    bm_ring_write_vec(d->ring, v);          /* empty: the whole ring */
+    touch_pages(v[0].ptr, v[0].len);
+    touch_pages(v[1].ptr, v[1].len);
 
     atomic_init(&d->pub_seq, 0);
     atomic_init(&d->pub_valid_obs, 0);

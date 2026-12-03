@@ -37,7 +37,7 @@ typedef struct hw_probe {
     uint64_t next_frame, last_time, last_wall, first_time, first_wall;
     uint64_t wall_min, wall_max;
     double   wall_sum, wall_sq;
-    atomic_uint_fast64_t blocks, bad_frame, time_back, xrun_flags;
+    atomic_uint_fast64_t blocks, bad_frame, time_back, xrun_flags, off_clock;
     atomic_uint_fast32_t peak_bits[4];
     uint64_t end_time, end_wall;
 } hw_probe;
@@ -50,6 +50,9 @@ static void hw_process(void *user, const bm_audio_block *blk)
     if (blk->frame != p->next_frame) atomic_fetch_add(&p->bad_frame, 1);
     if (blocks && blk->time_ns < p->last_time) atomic_fetch_add(&p->time_back, 1);
     if (blk->flags & BM_BLOCK_XRUN) atomic_fetch_add(&p->xrun_flags, 1);
+    /* the block's time stamp is on the clock of bm_time_ns(), a little in
+     * the past (the driver's stamps are CLOCK_MONOTONIC) */
+    if (blk->time_ns > wall || wall - blk->time_ns > 500000000ull) atomic_fetch_add(&p->off_clock, 1);
     p->next_frame = blk->frame + blk->nframes;
 
     if (blocks == 0) {
@@ -88,6 +91,7 @@ static void hw_probe_init(hw_probe *p, uint32_t block)
     atomic_init(&p->bad_frame, 0);
     atomic_init(&p->time_back, 0);
     atomic_init(&p->xrun_flags, 0);
+    atomic_init(&p->off_clock, 0);
     for (int c = 0; c < 4; c++) atomic_init(&p->peak_bits[c], 0);
 }
 
@@ -290,6 +294,7 @@ BM_TEST(hw_duplex)
     BM_CHECK_EQ_U(st.frames, blocks * 256);
     BM_CHECK_EQ_U(atomic_load(&p.bad_frame), 0);
     BM_CHECK_EQ_U(atomic_load(&p.time_back), 0);
+    BM_CHECK_EQ_U(atomic_load(&p.off_clock), 0);
     BM_CHECK(st.dev[0].present);
     /* 3 s of audio, give or take start-up and a loaded machine */
     BM_CHECK(blocks * 256 > 48000 * 2 && blocks * 256 < 48000 * 4);

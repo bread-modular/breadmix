@@ -687,6 +687,15 @@ static void free_stream(alsa_backend *b)
     memset(&b->info, 0, sizeof b->info);
 }
 
+/* Writes to every page of a buffer the realtime threads will use, so that
+ * none of them is first mapped while audio runs. */
+static void touch_pages(void *mem, size_t bytes)
+{
+    volatile unsigned char *p = mem;
+    for (size_t i = 0; i < bytes; i += 1024) p[i] = 0;
+    if (bytes) p[bytes - 1] = 0;
+}
+
 static bm_drift *make_drift(const alsa_backend *b, const alsa_dev *d)
 {
     bm_drift_config dc;
@@ -818,10 +827,13 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
         d->cap_buf = d->cap ? calloc((size_t)block * d->cap_ch, MAX_SAMPLE_BYTES) : NULL;
         d->play_buf = d->play ? calloc((size_t)block * d->play_ch, MAX_SAMPLE_BYTES) : NULL;
         if ((d->cap && !d->cap_buf) || (d->play && !d->play_buf)) rc = BM_ERR_NOMEM;
+        if (rc == BM_OK && d->cap) touch_pages(d->cap_buf, (size_t)block * d->cap_ch * MAX_SAMPLE_BYTES);
+        if (rc == BM_OK && d->play) touch_pages(d->play_buf, (size_t)block * d->play_ch * MAX_SAMPLE_BYTES);
         if (rc == BM_OK && k > 0) {
             d->fbuf = calloc((size_t)block * d->in_ch, sizeof(bm_sample_t));
             d->drift = make_drift(b, d);
             if (!d->fbuf || !d->drift) rc = BM_ERR_NOMEM;
+            else touch_pages(d->fbuf, (size_t)block * d->in_ch * sizeof(bm_sample_t));
         }
     }
     free(list);
@@ -868,6 +880,8 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
         free_stream(b);
         return BM_ERR_NOMEM;
     }
+    touch_pages(b->in_buf, (size_t)(n_in ? n_in : 1) * block * sizeof(bm_sample_t));
+    touch_pages(b->out_buf, (size_t)(si->n_out ? si->n_out : 1) * block * sizeof(bm_sample_t));
     for (uint32_t c = 0; c < n_in; c++) {
         b->in_w[c] = b->in_buf + (size_t)c * block;
         b->in_ptrs[c] = b->in_w[c];
