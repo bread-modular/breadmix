@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define RAW_BYTES   (1u << 20)   /* audio read in one go */
+#define RAW_BYTES   (256u << 10) /* audio read in one go */
 #define BIN_BYTES   4u           /* one min/max pair of one channel */
 #define OUT_BINS    1024u        /* bins buffered per level before a write */
 
