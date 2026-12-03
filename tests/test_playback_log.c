@@ -328,6 +328,55 @@ BM_TEST(logs_without_their_key_frames)
     }
 }
 
+/* A writer that died in the middle of a key frame group: the group is not
+ * one (SESSION_FORMAT.md 6.2), the state comes from the one before it. */
+BM_TEST(a_last_key_frame_group_cut_short)
+{
+    char dir[BM_PATH_LEN];
+    BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "pblog"));
+    const uint32_t iv = 60 * RATE;
+    enum { NP = 6 };
+    pbt_log w;
+    BM_REQUIRE(pbt_log_create(&w, dir, 1, RATE, iv));
+    float value[NP];
+    for (int g = 0; g < 3; g++) {
+        /* group g (the third one short), then every fader moves */
+        const int members = g == 2 ? 3 : NP;
+        for (int i = 0; i < members; i++) {
+            if (g == 0) value[i] = -10.0f - (float)i;
+            pbt_log_event(&w, (bm_frames_t)g * iv, BM_STRIP_TRACK, (uint32_t)i + 1, BM_PARAM_GAIN, 0,
+                          value[i], true);
+        }
+        if (g == 2) break;
+        for (int i = 0; i < NP; i++) {
+            value[i] = (float)(g * 10 + i);
+            pbt_log_event(&w, (bm_frames_t)g * iv + 1000u * (uint32_t)(i + 1), BM_STRIP_TRACK,
+                          (uint32_t)i + 1, BM_PARAM_GAIN, 0, value[i], false);
+        }
+    }
+    BM_REQUIRE(pbt_log_close(&w));
+
+    bm_replay_log *log = NULL;
+    BM_REQUIRE(bm_replay_log_open(&log, dir) == BM_OK);
+    const bm_frames_t at[] = { 2ull * iv, 2ull * iv + 5, 3ull * iv + 77, 2ull * iv - 1 };
+    for (size_t k = 0; k < sizeof at / sizeof at[0]; k++) {
+        bm_replay_seek_info info;
+        int n = bm_replay_log_seek(log, at[k], g_got, PBT_MAX_PARAMS, &info);
+        BM_CHECK_EQ_I(n, NP);
+        BM_CHECK(info.from_keyframe);
+        int seen = 0;
+        for (int i = 0; i < n; i++) {
+            const uint32_t id = g_got[i].strip_id;
+            if (id >= 1 && id <= NP && g_got[i].value == value[id - 1]) seen++;
+        }
+        BM_CHECK_EQ_I(seen, NP);
+        /* nothing follows: the short group is no change either */
+        BM_CHECK_EQ_I(bm_replay_log_peek(log, NULL), BM_ERR_NOT_FOUND);
+    }
+    bm_replay_log_close(log);
+    bm_test_rmtree(dir);
+}
+
 BM_TEST(small_and_damaged_logs)
 {
     char dir[BM_PATH_LEN], path[BM_PATH_LEN];
@@ -431,4 +480,5 @@ BM_TEST(small_and_damaged_logs)
 
 BM_TEST_MAIN("pb-log", BM_CASE(state_matches_a_scan_from_the_start),
              BM_CASE(seek_cost_does_not_grow_with_the_take),
-             BM_CASE(logs_without_their_key_frames), BM_CASE(small_and_damaged_logs))
+             BM_CASE(logs_without_their_key_frames),
+             BM_CASE(a_last_key_frame_group_cut_short), BM_CASE(small_and_damaged_logs))

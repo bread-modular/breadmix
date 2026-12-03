@@ -35,6 +35,7 @@ struct bm_replay_log {
     uint32_t header_bytes;
     uint32_t record_bytes;
     uint32_t interval;              /* key frame interval, frames */
+    uint32_t group0;                /* records in the key frame group at frame 0 */
     uint64_t n_records;             /* valid ones */
     uint64_t cursor;                /* next record for peek / advance */
 
@@ -179,6 +180,21 @@ int bm_replay_log_open(bm_replay_log **out, const char *take_dir)
     }
     l->n_records = lo;
     l->cache_n = 0;
+
+    /* How many records a complete key frame group has: as many as the one
+     * at frame 0 (SESSION_FORMAT.md 6.2).  A writer that died can leave the
+     * last group of the file short, and a seek must not start from it. */
+    while (l->group0 < l->n_records) {
+        bm_auto_event ev;
+        rc = record_at(l, l->group0, &ev);
+        if (rc != BM_OK) {
+            bm_replay_log_close(l);
+            return rc;
+        }
+        if (!(ev.flags & BM_AUTO_KEYFRAME) || ev.frame != 0) break;
+        l->group0++;
+    }
+    l->cache_n = 0;
     l->probes = 0;
     *out = l;
     return BM_OK;
@@ -313,6 +329,20 @@ int bm_replay_log_seek(bm_replay_log *l, bm_frames_t take_frame,
                     if (!(ev.flags & BM_AUTO_KEYFRAME) || ev.frame != group_frame) break;
                     last--;
                     scanned++;
+                }
+                /* A group cut short is none: look before it. */
+                uint64_t members = 0;
+                while (members < l->group0 && last + members < l->n_records) {
+                    bm_auto_event ev;
+                    rc = record_at(l, last + members, &ev);
+                    if (rc != BM_OK) return rc;
+                    if (!(ev.flags & BM_AUTO_KEYFRAME) || ev.frame != group_frame) break;
+                    members++;
+                }
+                if (members < l->group0) {
+                    hi = last;
+                    if (hi == 0) break;
+                    continue;
                 }
                 begin = last;
                 from_key = true;
