@@ -105,6 +105,7 @@ Other ways to start it:
 make run PORT=9000                              # another port
 make run OPEN=                                  # do not open a browser
 make run RUN_ARGS="--sessions /mnt/takes"       # keep sessions somewhere else
+make run RUN_ARGS="--tracks 16"                 # how many tracks to start with
 build/breadmixd --backend alsa --list-devices   # which sound cards are there
 build/breadmixd --backend alsa --device alsa:PCH:0
 build/breadmixd --help                          # every option
@@ -177,12 +178,20 @@ make clean      # removes build/, build-san/ and build-tsan/
 ```
 
 - `make test` opens the sound card for a few seconds if it is free.
-- `make test-long` needs about 80 GB free under `build/`. Its takes shorten
-  themselves when there is less. It deletes what it wrote.
+- `make test-long` records, kills, repairs and plays takes of hours through the
+  recorder, the automation log, the playback reader, the arrangement view and
+  the whole daemon. It needs about 80 GB free under `build/`. Its takes shorten
+  themselves when there is less. It takes about a quarter of an hour on an NVMe
+  drive and deletes what it wrote. With Node and Firefox installed, a browser
+  looks on.
 - `make CC=clang BUILD=build-clang test` uses another compiler and another
   directory.
 - `build/tests/test_ring` runs one test program, `build/tests/test_ring wrap`
   one case of it.
+- `build/breadmixd --backend dummy --mode fast --duration 3600 --tracks 16 --exercise --no-server`
+  runs an hour of test signals as fast as the CPU allows, with moving faders and
+  without the page. `--mode fast` needs `--duration`. With `--duration` the exit
+  status is 0 only if every frame was processed and nothing was dropped.
 - The tests of the page need Node 22 and Firefox and are not part of
   `make test`: [tests/web/README.md](tests/web/README.md).
 
