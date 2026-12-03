@@ -86,6 +86,163 @@ rtkit would not help as it is: asking it for realtime priority is a D-Bus
 call, and BreadMix speaks no D-Bus (no libraries). PipeWire gets its own
 priority that way; BreadMix needs the limit.
 
+## 3. Each device through the daemon
+
+### 3.1 What is negotiated
+
+`breadmixd --backend alsa --device <id>` at its defaults (48000 Hz, block
+256, 24-bit files), against `/proc/asound/card*/pcm*/sub0/{hw,sw}_params`
+while it ran (`build/hw/*.proc`):
+
+| Device | The daemon's log | The kernel |
+|---|---|---|
+| `alsa:PCH:0` | `2 in (S32_LE, of 2), 2 out (S32_LE, of 2), 48000 Hz, period 256, buffer 4096, linked` | capture and playback: `S32_LE`, 2 channels, `48000 (48000/1)`, `period_size 256`, `buffer_size 4096`, `avail_min 256`; both have the same `trigger_time` to the nanosecond (the link) |
+| `alsa:PCH:3` | `0 in, 8 out (S32_LE, of 8), 48000 Hz, period 256, buffer 4096` | `S32_LE`, 8 channels, 48000, 256 / 4096; `avail_min` = buffer − prefill (the thread is woken when the queue is down to the prefill) |
+| `alsa:NVidia:3` | the same | the same |
+
+They agree everywhere. The same for one HDMI device (`alsa:NVidia:7`, 8
+channels, S32_LE) at each of 32000 / 128, 44100 / 256, 48000 / 64,
+48000 / 1024, 96000 / 256 and 192000 / 512 (rate / block), six seconds
+each: the kernel has the rate, the block as period and 16 periods of
+buffer each time, and no xrun.
+
+- **Sample formats.** Both cards offer `S16_LE` and `S32_LE` only. The
+  backend takes the widest by itself; `hw_formats` in
+  `tests/os/linux/test_alsa.c` narrows the choice and runs the codec once
+  as each (results below). 24 bits in three bytes (`S24_3LE`, what USB
+  cards have) and in four (`S24_LE`) **do not exist on this machine**; they
+  run on the fake kernel (`kernel_formats`: each format alone, the widest
+  of several, a format BreadMix does not speak beside one it does) and on
+  the simulated cards, with a counter as the signal so that a byte out of
+  place shows. Not verified on a device.
+- **Rates.** The codec captures at 44100, 48000, 96000 and 192000 Hz but
+  plays at 48000 only, so as a duplex clock master it runs at 48000 Hz and
+  nothing else, and is listed with that one rate. Asking for another gives
+  `unsupported`, and the log says what the card has.
+- **Different channel counts for capture and playback, capture-only
+  cards, more than 2 inputs, a card that refuses the block as its
+  period**: not on this machine. On the fake kernel (`kernel_period_rules`:
+  a card with a fixed period, one with periods of whole milliseconds, one
+  with a small buffer) and the simulated cards (`sim_one_direction_masters`).
+  Playback-only masters are real here (HDMI) and work.
+- **Latency reported.** With the block at 256 and no realtime priority
+  (3.3): output 1024 frames (21.3 ms: the prefill), the master's inputs
+  256 (one block), the inputs of a further card 1112 frames (23.2 ms: its
+  drift buffer and the filter). With realtime priority it would be 512,
+  256 and 664. This is what the backend buffers; what the converters add
+  is not known to ALSA and not in the figure (measured in 3.5).
+
+### 3.2 Half an hour and more on each
+
+All at 48000 Hz, block 256 (5.33 ms), 24-bit files, normal priority (no
+realtime, section 2), master muted. "Block time" is what the audio thread
+needs for one block (read, engine, write); "block to block" is the time
+from one block to the next, nominally 5.33 ms: what is above that is how
+late the thread came.
+
+| Run | Devices | Length | xruns | Block time: mean / 99.99 % / worst | Block to block: 99.99 % / longest |
+|---|---|---|---|---|---|
+| A | `PCH:0` duplex, take of 2 tracks, **4 ms slack (as it was)** | 1863 s | **4** | 25 µs / 262 µs / 2.88 ms | — / 8.42 ms (without the four gaps that were xruns) |
+| A | `PCH:3`, 8 outputs, 4 ms slack | 1863 s | 0 | 22 µs / 49 µs / 1.11 ms | — / 10.62 ms |
+| B | `NVidia:3` master + `PCH:0` inputs, take of 2 tracks | 1309 s | 0 | 32 µs / 360 µs / 2.55 ms | 10.49 ms / 13.04 ms |
+| S | `PCH:3`, all 24 processors compiling beside it | 483 s | 0 | 24 µs / 180 µs / 2.27 ms | 10.49 ms / 12.34 ms |
+| C | `NVidia:3` master + `PCH:0` inputs, take of 2 tracks; the last 4 minutes with the compiler, the test suite and both sanitizer builds beside it | 1926 s | 0 | 27 µs / 213 µs / 1.93 ms | 9.44 ms / 15.59 ms |
+| C | `PCH:3` at the same time | 1928 s | 0 | 21 µs / 53 µs / 2.87 ms | 9.44 ms / 12.77 ms |
+| D | `PCH:0` duplex, take of 8 tracks, one hour | section 8 | | | |
+
+Runs B to D have the 12 ms of 3.3. The engine's load was 0.1 to 0.4 % of
+a block throughout (there is nothing to mix with every track muted; the
+16-track load is the integration phase's measurement, on the dummy
+backend). The disk never fell behind (`dropped_blocks` 0, the recorder's
+ring at most 2.3 % full, under the compiler's load).
+
+### 3.3 Fault: xruns without realtime priority, and resyncs under load
+
+The four xruns of run A came at 1427 s, 1718 s, 1737 s and 1740 s, with the
+engine at 0.3 % load: the audio thread was simply scheduled late. One block
+in ten thousand comes 4 to 5 ms late on this machine at normal priority,
+and the longest wait in half an hour was 7 to 10 ms (table above). The
+backend kept **4 ms** in hand: with a block of 256 the playback queue of a
+duplex master holds 5.3 ms at the moment the thread is due, so anything
+later is an underrun; the output-only master of run A escaped by 0.05 ms.
+
+Worse for a second card: its drift corrector kept half a period (2.7 ms)
+for a late capture thread. In run B that was enough while the machine was
+idle (13 minutes, no resync) and not at all when a compiler ran beside it:
+**184 resyncs in 8 minutes**, each one a dropout of a block or two on that
+card's inputs (187 silent blocks in the take's files).
+
+Fixed (commit "alsa: 12 ms in hand instead of 4 when the process gets no
+realtime priority"): the backend asks, with a probe thread, whether the
+process gets realtime priority; when not, the playback prefill and the
+drift corrector's target both have 12 ms of slack instead of 4 ms / half a
+period. The price is latency, reported as such (3.1), and only where there
+is no realtime priority; the status says "Realtime: no". Runs S, C and D
+are the check: no xrun and no resync, with every processor busy for part
+of them. `sim_late_threads` in `test_alsa_sim.c` is the test: both threads
+8 ms late every 17th and 23rd block (25 xruns and 40 resyncs in 2.5 s
+before, none after).
+
+12 ms is a measured figure for this machine and this kernel, not a
+guarantee: a thread at normal priority can wait longer (the longest seen
+was 10.3 ms late, in run C under load). The remedy that needs no slack is
+the realtime limit of section 2; **with realtime priority nothing could be
+measured here**.
+
+### 3.4 Other faults found on the way
+
+- **An output-only master could gain latency** (commit "alsa: a master
+  without capture writes only when its queue is down to the prefill"):
+  after a wake-up for another reason than the queue (a signal) it wrote a
+  block that then stayed in the queue for good. Not seen on the cards
+  (their queue stood at 500 to 540 frames after ten minutes); found by
+  reading, tested on the fake kernel with forty signals.
+- **The numbers were not there to be had**: the backend now measures its
+  own thread (commits "alsa: the audio thread measures its own timing" and
+  "… the time from block to block, and how late an xrun was found") and
+  logs the line the table above is made of when the stream stops.
+- **"Why not" was not said**: a failed open now names the card, the side
+  (capture or playback) and what the card has instead (commit "alsa: the
+  log says why a device could not be opened"); the page gets words for
+  the code (section 4).
+
+### 3.5 Is the sound right?
+
+There is no cable from an output to an input. What the hardware gives: the
+microphones hear the laptop's own loudspeakers, and they hear its fan.
+
+- **By tone** (`hw_round_trip`, `BM_HW_TONE_DB=-40`: three tones near 2.9
+  kHz, together at −40 dBFS, for 20 s; with the mixer as found that is
+  barely audible at the keyboard). The tones came back at −37.6 dBFS, 21 dB
+  above the noise beside them. Their phase against the engine's frame
+  counter, over 55 windows of 16384 frames, moved by at most 0.33, 0.34 and
+  0.44 rad, where one frame is 0.37 rad: **no frame was lost, repeated or
+  out of place on the way out and back in 18.8 s**, and no block (a block
+  of 256 would turn the first tone by a quarter of a circle). The round
+  trip took 117, 158 and 176 frames (2.4 to 3.7 ms) more than the reported
+  output latency in three runs: the converters and their filters, and the
+  scatter of a measurement in fan noise. At −50 dBFS, with the fan at full
+  speed, the tones were 6 dB above the noise and the test declined to judge.
+- **By the files** (`wavstat.py`, the 31-minute take of run A and the
+  32-minute take of run C): RIFF, 24-bit, all tracks of a take the same
+  length to the frame; no run of zeros longer than 2 samples, no silent and
+  no repeated block; the step from one sample to the next is the same at
+  block borders as anywhere else (ratio 0.9995 to 1.003: **no click at
+  period borders**); DC at −59 dBFS and below. The level says something
+  about the mixer, not about BreadMix: with `Capture` and `Internal Mic
+  Boost` at +30 dB each the microphones sit at −6 to −1.5 dBFS RMS on fan
+  noise and **8 to 18 % of all samples are at full scale**. That clipping
+  happens in the codec; the same numbers come from each sample format
+  (`hw_formats`: −1.3 dBFS RMS as S32_LE and −2.6 as S16_LE, a moment
+  apart; a mistake in a format's scaling would be 48 or 96 dB).
+- **Channel order**: not verifiable by signal (two microphones 2 to 5
+  samples apart that hear the same fan). On the fake kernel and the
+  simulated cards every channel carries its own counter, and a swap fails
+  the test.
+- **The four xruns of run A cannot be found in its files** by these means:
+  a gap of a few milliseconds in fan noise looks like fan noise. The
+  recorder's contract is that the gap is in the file as it was heard.
+
 ## 4. The sound server
 
 PipeWire 1.6.11 with WirePlumber runs in the user's session (`pipewire-pulse`
