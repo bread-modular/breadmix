@@ -1,0 +1,237 @@
+// Start-up and the wiring between the connection, the store and the views.
+
+import { Client } from "./client.js";
+import { Controls } from "./controls.js";
+import { Mixer } from "./strips.js";
+import { Panel } from "./panel.js";
+import { Store } from "./store.js";
+import { Transport } from "./transport.js";
+import { keyTarget, paramKey } from "./protocol.js";
+import { $, closePopover, menu, setText, toast } from "./ui.js";
+
+const query = new URLSearchParams(location.search);
+
+const app = {
+  store: new Store(),
+
+  // Runs a command; a failure is shown to the user.  Resolves with the ack or null.
+  async run(op, members, what) {
+    const slow = setTimeout(() => toast(`${what}: still waiting for the daemon…`), 5000);
+    try { return await app.client.call(op, members); }
+    catch (e) { toast(`${what}: ${e.message}`, "error"); return null; }
+    finally { clearTimeout(slow); }
+  },
+
+  // Scrolls a control into view and marks it for a moment.
+  reveal(key) {
+    if (document.body.classList.contains("drawer")) app.panel.open(false);
+    const n = document.querySelector(`[data-map="${CSS.escape(key)}"]`);
+    if (!n) return;
+    n.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+    n.focus({ preventScroll: true });
+    n.classList.add("flash");
+    setTimeout(() => n.classList.remove("flash"), 1500);
+  },
+};
+
+// ---- MIDI learn: a mode in which a click on a control arms it; also in the control's menu
+
+app.learn = {
+  mode: false,
+  setMode(on) {
+    this.mode = on;
+    document.body.classList.toggle("learnmode", on);
+    for (const id of ["learnBtn", "learnMode"]) { $(id).classList.toggle("on", on); $(id).setAttribute("aria-pressed", on); }
+    if (!on && app.store.midi.learn) this.cancel();
+    this.show();
+  },
+  arm(key) {
+    const l = app.store.midi.learn;
+    if (l && paramKey(l) === key) return this.cancel();
+    return app.run("midi.learn", keyTarget(key), "MIDI learn");
+  },
+  cancel() { return app.run("midi.learn.cancel", {}, "MIDI learn"); },
+  show() {
+    const l = app.store.midi.learn, bar = $("learnBar");
+    bar.hidden = !l && !this.mode;
+    bar.classList.toggle("armed", !!l);
+    const m = l && app.store.mapByKey.get(paramKey(l));
+    setText($("learnBarText"), l ? `${app.store.targetName(l)}: move a controller…` : "MIDI learn: click a fader, knob, M or S");
+    $("learnBarCancel").hidden = !l;
+    $("learnBarClear").hidden = !m;
+    if (m) setText($("learnBarClear"), `Remove CC ${m.cc}`);
+  },
+};
+
+$("learnBtn").onclick = () => app.learn.setMode(!app.learn.mode);
+$("learnBarCancel").onclick = () => app.learn.cancel();
+$("learnBarDone").onclick = () => app.learn.setMode(false);
+$("learnBarClear").onclick = async () => {
+  const l = app.store.midi.learn;
+  if (l && await app.run("midi.unmap", l, "Remove mapping")) app.learn.cancel();
+};
+
+// In learn mode the controls do not work: a press arms them.  The long press of a touch
+// screen and the right button open the control's menu in any mode.
+const main = $("mixer");
+const mapped = (e) => e.target.closest?.("[data-map]");
+let press = null, swallow = false;
+main.addEventListener("pointerdown", (e) => {
+  swallow = false;
+  const n = mapped(e);
+  if (!n) return;
+  if (app.learn.mode && e.button === 0) {
+    e.preventDefault();
+    e.stopPropagation();
+    swallow = true;
+    app.learn.arm(n.dataset.map);
+  } else if (e.pointerType !== "mouse" && e.isPrimary) {
+    const at = { x: e.clientX, y: e.clientY };
+    press = { at, timer: setTimeout(() => { press = null; swallow = true; controlMenu(n.dataset.map, at); }, 600) };
+  }
+}, true);
+const endPress = (e) => { if (press && (e.type !== "pointermove" || Math.hypot(e.clientX - press.at.x, e.clientY - press.at.y) > 8)) { clearTimeout(press.timer); press = null; } };
+for (const t of ["pointermove", "pointerup", "pointercancel"]) main.addEventListener(t, endPress, true);
+main.addEventListener("click", (e) => { if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
+main.addEventListener("wheel", (e) => { if (app.learn.mode && mapped(e)) e.stopPropagation(); }, true);
+main.addEventListener("keydown", (e) => {
+  const n = mapped(e);
+  if (n && app.learn.mode && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.stopPropagation(); app.learn.arm(n.dataset.map); }
+  else if (n && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) { e.preventDefault(); controlMenu(n.dataset.map, n); }
+}, true);
+main.addEventListener("contextmenu", (e) => {
+  const n = mapped(e);
+  if (!n) return;
+  e.preventDefault();
+  if (e.pointerType !== "touch") controlMenu(n.dataset.map, { x: e.clientX, y: e.clientY });
+});
+
+function controlMenu(key, at) {
+  const m = app.store.mapByKey.get(key), l = app.store.midi.learn, armed = l && paramKey(l) === key;
+  menu(at, [
+    app.store.targetName(keyTarget(key)),
+    armed ? ["Cancel MIDI learn", () => app.learn.cancel()] : ["Learn MIDI", () => app.learn.arm(key)],
+    m && [`Remove mapping (CC ${m.cc} ch ${m.channel + 1})`, () => app.run("midi.unmap", keyTarget(key), "Remove mapping")],
+  ]);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
+    if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
+  }
+  // Space plays and stops a take; it never ends a recording.
+  if (e.key === " " && !e.repeat && e.target === document.body && app.client.link === "synced") {
+    e.preventDefault();
+    const t = app.store.transport;
+    if (t.state === "playing") $("stop").click(); else if (t.state === "stopped" && t.take) $("play").click();
+  }
+});
+
+// ---- the connection
+
+const LINK = {
+  connecting: ["Connecting…", "warn"], synced: ["Connected", "on"], quiet: ["Daemon not answering", "warn"],
+  lost: ["Not connected", "warn"], incompatible: ["Other version", "warn"],
+};
+function showLink(link) {
+  const [text, cls] = LINK[link], rec = app.store.transport.state === "recording";
+  for (const id of ["link", "barLink"]) $(id).className = `badge ${cls}`;
+  setText($("linkText"), text);
+  $("barLink").title = text;
+  document.body.classList.toggle("offline", link !== "synced" && link !== "quiet");
+  const usable = link === "synced" || link === "quiet";
+  for (const id of ["mixer", "controlsBox", "tabs"]) $(id).inert = !usable;
+  $("banner").hidden = usable || (link === "connecting" && !app.store.state);
+  setText($("banner"), link === "incompatible"
+    ? `The daemon speaks protocol ${app.store.hello?.proto}, this page another one. Reload the page.`
+    : `Connection to the daemon lost: trying again…${rec ? " It was recording and goes on recording as long as it runs." : ""}`);
+  if (link !== "synced") closePopover();
+  if (app.transport && app.store.state) app.transport.update();
+  app.panel?.log(text, usable ? "info" : "warning");
+}
+
+let limitsSeen = "", diskWarned = false;
+function onMessage(r, m) {
+  const { store, controls, mixer, transport, panel, learn } = app;
+  controls.changed(r.keys);
+  switch (m.op) {
+    case "hello": {
+      const l = JSON.stringify(m.limits);
+      if (limitsSeen && limitsSeen !== l) mixer.clear();               // tapers and ranges are built into the controls
+      limitsSeen = l;
+      setText($("version"), m.version);
+      panel.log(`breadmixd ${m.version}, connection ${m.client}`);
+      break;
+    }
+    case "state":
+      mixer.update(m);
+      panel.session();
+      panel.audio();
+      panel.midi();
+      panel.takes();
+      transport.title = "";
+      transport.text = "";
+      break;
+    case "param":
+      if (m.p === "mute" || m.p === "solo") mixer.solo();
+      break;
+    case "transport": transport.update(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
+    case "midi": controls.tagAll(); panel.midi(); learn.show(); break;
+    case "devices": if (store.state) { panel.audio(); mixer.update(store.state); } panel.midi(); controls.tagAll(); break;
+    case "status": {
+      transport.status();
+      panel.status();
+      const left = m.disk.seconds_left, low = left != null && left < 600;
+      if (low && !diskWarned) toast("Less than ten minutes of recording fit on the disk", "warning", 15000);
+      diskWarned = low;
+      break;
+    }
+    case "takes": transport.takes(); panel.takes(); break;
+    case "sessions": panel.onSessions?.(m); break;
+    case "notice": toast(m.msg, m.level); break;
+  }
+}
+
+async function boot() {
+  let connect = () => new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  if (query.get("mock") === "1") {                                     // the only place that knows about the test aid
+    const { MockServer } = await import("./mock.js");
+    const num = (k, d) => (query.has(k) ? Number(query.get(k)) : d);
+    app.mock = new MockServer({ tracks: num("tracks", 8), buses: num("buses", 2), session: num("session", 1) === 1, engine: num("engine", 1) === 1 });
+    connect = () => app.mock.socket();
+    $("mockTag").hidden = false;
+    window.breadmix = app;                                             // for tests/web/browser.mjs
+  }
+  app.client = new Client({
+    connect, store: app.store,
+    on: {
+      message: onMessage, link: showLink,
+      meters: (f) => { app.mixer.frame(f); app.transport.position(f); },
+      error: (e, op) => { toast(`${op === "param" ? "A control could not be set" : "The daemon reports"}: ${e.message}`, "error"); },
+    },
+  });
+  app.controls = new Controls(app.client, app.store);
+  app.mixer = new Mixer(app);
+  app.panel = new Panel(app);
+  app.transport = new Transport(app);
+  $("addTrack").onclick = () => app.run("track.add", { channels: 1 }, "Add track");
+  $("addBus").onclick = () => app.run("bus.add", {}, "Add bus");
+  // mute and solo of this page change what is dimmed too
+  const set = app.controls.set.bind(app.controls);
+  app.controls.set = (key, v, from) => { set(key, v, from); if (key.endsWith(":mute") || key.endsWith(":solo")) app.mixer.solo(); };
+
+  let last = performance.now();
+  const loop = (now) => {
+    const dt = Math.min(100, Math.max(0, now - last));
+    last = now;
+    app.controls.tick(dt);
+    app.mixer.tick(now, dt);
+    app.transport.draw();
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+  showLink("connecting");
+  app.client.start();
+}
+
+boot();

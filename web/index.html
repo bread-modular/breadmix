@@ -1,23 +1,104 @@
 <!doctype html>
 <!--
-  PLACEHOLDER.  Phase (e) replaces this file with the BreadMix UI: one
-  vanilla HTML / CSS / JS page, no build step, served by breadmixd.
-  Look: docs/UI_STYLE.md.  Protocol: docs/PROTOCOL.md.
+  BreadMix: the page served by breadmixd.  Vanilla HTML / CSS / ES modules, no build step,
+  nothing loaded from anywhere else.  Look: docs/UI_STYLE.md.  Protocol: docs/PROTOCOL.md.
+  Without a daemon:  ?mock=1  (js/mock.js, a test aid).
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>BreadMix</title>
-<style>
-  :root { color-scheme: dark; }
-  body { margin: 0; height: 100vh; display: grid; place-items: center; background: #121211; color: #f0efec;
-         font: 13px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  b { letter-spacing: 0.08em; }
-  small { display: block; color: #8f8e85; margin-top: 4px; }
-</style>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231a1a19'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/main.js"></script>
 </head>
-<body>
-<div><b>BREADMIX</b><small>The mixer page is not built yet.</small></div>
+<body class="offline">
+<div id="app">
+<div id="main">
+  <header id="bar">
+    <div class="bgroup" id="controlsBox">
+      <button class="bbtn rec" id="rec" title="Record a new take with every armed track"><i></i>REC</button>
+      <button class="bbtn ico" id="toStart" aria-label="To the start" title="To the start of the take"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 2v8M10 2L5 6l5 4z" fill="currentColor"/></svg></button>
+      <button class="bbtn ico" id="play" aria-label="Play" title="Play the chosen take (Space)"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 1.5v9l7-4.5z" fill="currentColor"/></svg></button>
+      <button class="bbtn ico" id="stop" aria-label="Stop" title="Stop"><svg width="12" height="12" viewBox="0 0 12 12"><rect x="2" y="2" width="8" height="8" fill="currentColor"/></svg></button>
+      <button id="time" title="Position (h:mm:ss): click to type one">0:00:00.0</button>
+      <input id="timeInput" hidden aria-label="Go to position" autocomplete="off">
+      <b id="recTag" hidden></b>
+      <select class="vsel" id="take" aria-label="Take to play" title="The take to play"></select>
+      <button class="tg" id="auto" title="Automation: playing a take moves the faders as they were moved while recording">AUTOMATION</button>
+      <button class="tg" id="learnBtn" title="MIDI learn: click a control, then move a knob or fader on the MIDI controller">LEARN</button>
+      <button class="bbtn warn" id="soloOff" hidden>SOLO</button>
+    </div>
+    <span class="bsp"></span>
+    <span id="mockTag" hidden title="Test aid: no daemon, no audio. Everything on this page is invented.">MOCK</span>
+    <button class="stat" id="sEngine" title="Audio engine"><span>ENGINE</span><b>&ndash;</b></button>
+    <button class="stat" id="sCpu"><span>CPU</span><b>&ndash;</b></button>
+    <button class="stat" id="sXrun"><span>XRUNS</span><b>&ndash;</b></button>
+    <button class="stat" id="sDrop"><span>DROPPED</span><b>&ndash;</b></button>
+    <button class="stat" id="sDisk"><span>DISK</span><b>&ndash;</b></button>
+    <span class="badge warn" id="barLink"><span class="dot"></span></span>
+    <button class="bbtn ico" id="menu" aria-label="Side panel" aria-controls="side" title="Session, audio, MIDI, status"><svg width="14" height="12" viewBox="0 0 14 12"><path d="M1 1h12M1 6h12M1 11h12"/></svg></button>
+  </header>
+  <div id="seek" class="off" role="slider" tabindex="0" aria-label="Position in the take"><div id="seekFill"></div><span id="seekTip" hidden></span></div>
+  <div id="banner" role="alert" hidden></div>
+  <main id="mixer" inert>
+    <div id="tracks">
+      <div class="empty" id="empty" hidden>No tracks yet.<br>Add one, choose its input, arm it.</div>
+      <button class="adder" id="addTrack" title="Add a track">+<span>Track</span></button>
+    </div>
+    <div class="flow" aria-hidden="true">&rarr;</div>
+    <div id="buses"><button class="adder" id="addBus" title="Add a bus: every track gets a send to it">+<span>Bus</span></button></div>
+    <div id="master"></div>
+  </main>
+  <div id="learnBar" hidden><span class="dot"></span><span id="learnBarText"></span><button class="mini" id="learnBarClear" hidden></button><button class="mini" id="learnBarCancel" hidden>Cancel</button><button class="mini" id="learnBarDone">Done</button></div>
+</div>
+<div id="scrim"></div>
+<aside id="side" inert>
+  <div class="brandrow"><div class="brand">BREADMIX <small id="sessionName">&ndash;</small></div><button class="btn ico" id="sideClose" aria-label="Close the panel"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"/></svg></button></div>
+  <div class="sgroup">
+    <span class="badge warn" id="link"><span class="dot"></span><span id="linkText">Connecting&hellip;</span><small id="version"></small></span>
+    <span class="badge" id="engBadge"><span class="dot"></span><span id="engText">&ndash;</span><button class="mini" id="engToggle">Start</button></span>
+    <span class="badge warn" id="rtBadge" hidden title="The system did not give the audio thread realtime priority: dropouts are more likely"><span class="dot"></span>No realtime priority</span>
+    <span class="badge warn" id="learnBadge" hidden><span class="dot"></span><span id="learnText"></span><button class="mini" id="learnCancel">Cancel</button></span>
+  </div>
+  <div class="tabs" role="tablist" id="tabList">
+    <button class="tab" role="tab" data-tab="session">Session</button>
+    <button class="tab" role="tab" data-tab="audio">Audio</button>
+    <button class="tab" role="tab" data-tab="midi">MIDI<span class="count" id="mapCount"></span></button>
+    <button class="tab" role="tab" data-tab="status">Status</button>
+  </div>
+  <div id="tabs">
+    <div class="tabbody" id="tab-session" role="tabpanel">
+      <div class="sgroup">
+        <h4>Session</h4>
+        <div class="path" id="sDir"></div>
+        <div class="note" id="sHint">Recording needs an open session.</div>
+        <div class="two">
+          <button class="btn" id="sNew">New&hellip;</button><button class="btn" id="sOpen">Open&hellip;</button>
+          <button class="btn" id="sSave" title="Also saved by itself when a take starts and stops">Save</button><button class="btn" id="sClose">Close</button>
+        </div>
+      </div>
+      <div class="sgroup grow"><h4>Takes</h4><div id="takeList" class="scroll"></div></div>
+    </div>
+    <div class="tabbody" id="tab-audio" role="tabpanel" hidden>
+      <div class="sgroup"><h4>Backend</h4><div class="status"><span title="Chosen when the daemon is started (--backend)">Audio backend</span><b id="aBackend">&ndash;</b></div></div>
+      <div class="sgroup"><h4>Sound cards <button class="mini" id="aScan" title="Look again: a card plugged in later is found this way">Rescan</button></h4><div id="cardList"></div></div>
+      <div class="sgroup" id="aFormat"><h4>Format and output</h4></div>
+      <div class="applybar"><span class="badge warn" id="aDirty" hidden><span class="dot"></span>Not applied yet</span><div class="two"><button class="btn" id="aRevert">Revert</button><button class="btn" id="aApply">Apply</button></div></div>
+    </div>
+    <div class="tabbody" id="tab-midi" role="tabpanel" hidden>
+      <button class="btn" id="learnMode" title="Click a control, then move a knob or fader on the MIDI controller">MIDI learn</button>
+      <div class="sgroup"><h4>Input ports</h4><div id="portList" class="sgroup"></div></div>
+      <div class="sgroup"><h4>Mappings</h4><div id="mapList" class="sgroup"></div></div>
+    </div>
+    <div class="tabbody" id="tab-status" role="tabpanel" hidden>
+      <div class="status" id="statusTable"></div>
+      <div id="log" aria-label="Log"></div>
+    </div>
+  </div>
+</aside>
+</div>
 </body>
 </html>
