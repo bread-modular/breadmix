@@ -1,6 +1,7 @@
 // The transport bar: record, play, stop, the clock, the seek line, the take selector, and
 // the compact status numbers at its right end.
 
+import { drag } from "./drag.js";
 import { clamp01, fmtLeft, fmtTime, parseTime } from "./levels.js";
 import { $, fillSelect, setText, setTitle } from "./ui.js";
 
@@ -139,17 +140,13 @@ export class Transport {
       setText(tip, fmtTime(frameAt(e), this.rate, false));
       tip.style.left = `${Math.max(28, Math.min(e.clientX - r.left, r.width - 28))}px`;
     };
-    s.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || !this.canSeek) return;
-      e.preventDefault();
-      s.focus({ preventScroll: true });
-      try { s.setPointerCapture(e.pointerId); } catch { /* scripted */ }
-      this.seeking = frameAt(e);
-      show(e);
+    drag(s, {
+      can: () => this.canSeek,
+      start: (e) => { s.focus({ preventScroll: true }); this.seeking = frameAt(e); show(e); },
+      move: (e) => { this.seeking = frameAt(e); },
+      end: (done) => { const f = this.seeking; this.seeking = null; if (done) { this.frame = f; this.seekTo(f); } },
     });
-    s.addEventListener("pointermove", (e) => { if (this.seeking !== null) this.seeking = frameAt(e); show(e); });
-    s.addEventListener("pointerup", () => { if (this.seeking === null) return; const f = this.seeking; this.seeking = null; this.frame = f; this.seekTo(f); });
-    s.addEventListener("pointercancel", () => { this.seeking = null; });
+    s.addEventListener("pointermove", show);         // also without a press
     s.addEventListener("pointerleave", () => { if (this.seeking === null) tip.hidden = true; });
     s.addEventListener("keydown", (e) => {
       const step = { ArrowLeft: -5, ArrowRight: 5, PageDown: -60, PageUp: 60 }[e.key];
