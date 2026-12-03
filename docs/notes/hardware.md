@@ -86,6 +86,81 @@ rtkit would not help as it is: asking it for realtime priority is a D-Bus
 call, and BreadMix speaks no D-Bus (no libraries). PipeWire gets its own
 priority that way; BreadMix needs the limit.
 
+## 4. The sound server
+
+PipeWire 1.6.11 with WirePlumber runs in the user's session (`pipewire-pulse`
+is not active, there is no PulseAudio and no JACK). It knows both cards; its
+default sink and source are the codec (`alsa:PCH:0`).
+
+**While nothing plays or records through it, PipeWire has the devices
+closed** (`/proc/asound/card*/pcm*/sub0/status`: `closed`): WirePlumber
+suspends a node a few seconds after its last stream ends. So the daemon
+opens the card without anybody being asked, and every run in this file was
+made that way, PipeWire untouched. While BreadMix has the card, PipeWire
+cannot open it: a desktop sound then does not play (it is not queued, and
+PipeWire is not harmed).
+
+**When PipeWire has the card**, the other way round. Tried with a stream of
+digital silence (`pw-play --volume 0` of a silent file), which made PipeWire
+open the codec's playback device (`state: RUNNING`, `owner_pid` = pipewire):
+
+- `breadmixd --list-devices` shows `alsa:PCH:0 … [busy]`, the page's device
+  list has `"busy":true` ("in use by another program" beside the device).
+  The capture side was free and could still be asked, so the channel counts
+  are right; had both been taken it would be listed as stereo (a-alsa.md).
+- Starting the engine on it fails with `busy`. The log says which side:
+  `alsa: alsa:PCH:0 (HDA Intel PCH: ALC287 Analog): its playback is in use
+  by another program. If that is the desktop's sound server (PipeWire,
+  PulseAudio), stop what plays or records there, or switch the card's
+  profile to "Off" in its mixer (pavucontrol; with PipeWire also: wpctl
+  status, then wpctl set-profile <card number> 0)`.
+- **In the page this was not clear, and was fixed**: `engine.set` answered
+  `{"code":"busy","msg":"busy"}` and the page showed "Audio settings: busy"
+  (its own wording for the code is used only when `msg` is empty, which it
+  never was). Now `msg` is "another program is using the sound card. If it
+  is the desktop's sound server (PipeWire), stop what plays there or set
+  the card's profile to Off in its mixer", and `access`, `not_found` and
+  `unsupported` have words too (commit in `src/server/commands.c`, phase
+  d's file). When the engine was running on another card it goes on running
+  there, as PROTOCOL.md says.
+
+**Asking PipeWire to let go of a card, and giving it back.** What was done,
+exactly, with the silent stream still playing:
+
+```sh
+wpctl status                       # Audio > Devices: "46. 800 Series Chipset Family Audio Context Engine (ACE) [alsa]"
+pw-cli enum-params 46 Profile      # index 1, "output:analog-stereo+input:analog-stereo": remember it
+pw-cli s 46 Profile '{ index: 0, save: false }'     # profile "off": PipeWire closes the card
+#   /proc/asound/card1/pcm0p/sub0/status: closed; wpctl status: no sink, no source
+#   breadmixd --list-devices: alsa:PCH:0 ... [default], and it runs on it
+pw-cli s 46 Profile '{ index: 1, save: false }'     # the card is PipeWire's again
+#   wpctl status: the sink and the source are back, both the default, volumes as before
+```
+
+`save: false` matters: `wpctl set-profile 46 0` (and the profile menu of
+pavucontrol) do the same with `save: true`, and WirePlumber then remembers
+"off" for that card in `~/.local/state/wireplumber/default-profile` across
+logins. That is the right thing for a user who gives an interface to
+BreadMix for good, and the wrong thing for a test: here nothing was saved
+(the state directory has no `default-profile` file, before or after), and
+the card was given back within the minute.
+
+**What a user has to do**, in order of preference:
+
+1. Nothing, if the card is one PipeWire is not using at the moment.
+2. For a card BreadMix should always have (the multi-channel interface): set
+   its profile to "Off" in the desktop's mixer once. PipeWire never opens it
+   again, and the laptop's own card stays the desktop's.
+3. To take the card the desktop uses, for a session: stop what plays, or
+   the `pw-cli` line above, and the second one afterwards.
+
+**What the daemon cannot do**: take the card away from PipeWire by itself.
+The polite way is the device reservation protocol
+(`org.freedesktop.ReserveDevice1` on the session bus, which makes
+WirePlumber close the card and keep away while the name is held); it needs
+a D-Bus client, which is a library or a few hundred lines of protocol.
+Until then the daemon says what is in the way and what to do, as above.
+
 ## 6. A card that goes away
 
 A cable cannot be pulled from here, the machine has no card that can be
