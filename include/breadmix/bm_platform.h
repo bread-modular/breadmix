@@ -156,6 +156,8 @@ int bm_file_pwrite(bm_file *f, const void *buf, size_t n, uint64_t offset);
 int64_t bm_file_seek(bm_file *f, int64_t offset, int whence);
 /* Size in bytes or a negative bm_err. */
 int64_t bm_file_size(bm_file *f);
+/* Cuts the file to `size` bytes, or extends it with zero bytes (as a hole
+ * where the file system has them: no data is written). */
 int bm_file_truncate(bm_file *f, uint64_t size);
 /* Returns when the file's data is on the disk (fdatasync). */
 int bm_file_sync(bm_file *f);
@@ -186,6 +188,52 @@ int bm_fs_list(const char *dir, bm_fs_list_fn fn, void *user);
 
 /* The user's home directory, without a trailing slash. */
 int bm_fs_home(char *buf, size_t buflen);
+
+/*
+ * Fault injection, for tests of the code that must survive a full or
+ * failing disk (the recorder, the recovery pass).  While a hook is set it
+ * is asked before every operation below that changes the disk, on the
+ * thread that makes the call:
+ *
+ *   it returns BM_OK      the operation is carried out as usual;
+ *   it returns a bm_err   the operation fails with that error and does
+ *                         nothing, except that a BM_FS_OP_WRITE first
+ *                         writes the leading bytes the hook allowed (a
+ *                         disk that fills up in the middle of a write).
+ *
+ * BM_FS_OP_FREE_BYTES is asked after the real call: `size` holds the true
+ * answer and the hook may replace it (a small disk without having one).
+ * The hook may also sleep (a slow disk).  It must not call the file
+ * functions itself.
+ */
+typedef enum bm_fs_op {
+    BM_FS_OP_OPEN = 0,     /* bm_file_open with BM_FILE_WRITE or _CREATE     */
+    BM_FS_OP_WRITE,        /* bm_file_write, bm_file_pwrite                  */
+    BM_FS_OP_TRUNCATE,     /* bm_file_truncate; `offset` = the new size      */
+    BM_FS_OP_SYNC,         /* bm_file_sync                                   */
+    BM_FS_OP_MKDIR,        /* bm_fs_mkdir_p                                  */
+    BM_FS_OP_REMOVE,       /* bm_fs_remove                                   */
+    BM_FS_OP_RENAME,       /* bm_fs_rename; `path` = the old name            */
+    BM_FS_OP_SYNC_DIR,     /* bm_fs_sync_dir                                 */
+    BM_FS_OP_FREE_BYTES    /* bm_fs_free_bytes                               */
+} bm_fs_op;
+
+typedef struct bm_fs_fault {
+    bm_fs_op    op;
+    const char *path;      /* the file or directory the call is about        */
+    uint64_t    offset;    /* WRITE: where (UINT64_MAX = at the file         */
+                           /* position); TRUNCATE: the new size              */
+    uint64_t    size;      /* WRITE: bytes asked for.  A hook that fails the */
+                           /* call may lower it to the bytes that are still  */
+                           /* written; left alone, none are.                 */
+                           /* FREE_BYTES: see above                          */
+} bm_fs_fault;
+
+typedef int (*bm_fs_fault_fn)(void *user, bm_fs_fault *fault);
+
+/* Sets the hook (NULL removes it).  Only while no other thread is inside a
+ * file function: before the threads under test start, after they ended. */
+void bm_fs_set_fault_hook(bm_fs_fault_fn fn, void *user);
 
 /* ------------------------------------------------------------------------
  * Sockets (TCP over IPv4, for the HTTP / WebSocket server)

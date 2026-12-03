@@ -369,8 +369,38 @@ void bm_cond_broadcast(bm_cond *c)
  * --------------------------------------------------------------------- */
 
 struct bm_file {
-    int fd;
+    int  fd;
+    char path[];   /* as given to bm_file_open (for the fault hook) */
 };
+
+/* Fault injection (bm_fs_set_fault_hook).  The pair is written only while
+ * no file function runs; the atomic makes the common case, no hook, one
+ * load. */
+static _Atomic(bm_fs_fault_fn) g_fault_fn;
+static void *g_fault_user;
+
+void bm_fs_set_fault_hook(bm_fs_fault_fn fn, void *user)
+{
+    atomic_store(&g_fault_fn, (bm_fs_fault_fn)0);
+    g_fault_user = user;
+    atomic_store(&g_fault_fn, fn);
+}
+
+/* BM_OK = go on.  *size is the request's byte count (or the value a
+ * FREE_BYTES hook may replace) and may be NULL. */
+static int fault_check(bm_fs_op op, const char *path, uint64_t offset, uint64_t *size)
+{
+    bm_fs_fault_fn fn = atomic_load_explicit(&g_fault_fn, memory_order_acquire);
+    if (!fn) return BM_OK;
+    bm_fs_fault ft = { op, path, offset, size ? *size : 0 };
+    const uint64_t asked = ft.size;
+    int rc = fn(g_fault_user, &ft);
+    if (size) {
+        if (op != BM_FS_OP_WRITE) *size = ft.size;
+        else if (rc != BM_OK) *size = ft.size < asked ? ft.size : 0;   /* the part still written */
+    }
+    return rc;
+}
 
 int bm_file_open(bm_file **out, const char *path, unsigned flags)
 {
@@ -387,18 +417,25 @@ int bm_file_open(bm_file **out, const char *path, unsigned flags)
     if (flags & BM_FILE_EXCL) oflags |= O_EXCL;
     if (flags & BM_FILE_APPEND) oflags |= O_APPEND;
 
+    if (flags & (BM_FILE_WRITE | BM_FILE_CREATE)) {
+        int frc = fault_check(BM_FS_OP_OPEN, path, 0, NULL);
+        if (frc != BM_OK) return frc;
+    }
+
     int fd;
     do {
         fd = open(path, oflags, 0644);
     } while (fd < 0 && errno == EINTR);
     if (fd < 0) return map_errno(errno);
 
-    bm_file *f = malloc(sizeof *f);
+    const size_t plen = strlen(path) + 1;
+    bm_file *f = malloc(sizeof *f + plen);
     if (!f) {
         close(fd);
         return BM_ERR_NOMEM;
     }
     f->fd = fd;
+    memcpy(f->path, path, plen);
     *out = f;
     return BM_OK;
 }
@@ -427,6 +464,10 @@ int64_t bm_file_read(bm_file *f, void *buf, size_t n)
 
 int bm_file_write(bm_file *f, const void *buf, size_t n)
 {
+    uint64_t allowed = n;
+    const int frc = fault_check(BM_FS_OP_WRITE, f->path, UINT64_MAX, &allowed);
+    if (frc != BM_OK) n = (size_t)allowed;   /* the part that still "fits" */
+
     size_t done = 0;
     while (done < n) {
         ssize_t r = write(f->fd, (const char *)buf + done, n - done);
@@ -436,7 +477,7 @@ int bm_file_write(bm_file *f, const void *buf, size_t n)
         }
         done += (size_t)r;
     }
-    return BM_OK;
+    return frc;
 }
 
 int64_t bm_file_pread(bm_file *f, void *buf, size_t n, uint64_t offset)
@@ -456,6 +497,10 @@ int64_t bm_file_pread(bm_file *f, void *buf, size_t n, uint64_t offset)
 
 int bm_file_pwrite(bm_file *f, const void *buf, size_t n, uint64_t offset)
 {
+    uint64_t allowed = n;
+    const int frc = fault_check(BM_FS_OP_WRITE, f->path, offset, &allowed);
+    if (frc != BM_OK) n = (size_t)allowed;
+
     size_t done = 0;
     while (done < n) {
         ssize_t r = pwrite(f->fd, (const char *)buf + done, n - done,
@@ -466,7 +511,7 @@ int bm_file_pwrite(bm_file *f, const void *buf, size_t n, uint64_t offset)
         }
         done += (size_t)r;
     }
-    return BM_OK;
+    return frc;
 }
 
 int64_t bm_file_seek(bm_file *f, int64_t offset, int whence)
@@ -486,6 +531,9 @@ int64_t bm_file_size(bm_file *f)
 
 int bm_file_truncate(bm_file *f, uint64_t size)
 {
+    const int frc = fault_check(BM_FS_OP_TRUNCATE, f->path, size, NULL);
+    if (frc != BM_OK) return frc;
+
     int rc;
     do {
         rc = ftruncate(f->fd, (off_t)size);
@@ -495,6 +543,9 @@ int bm_file_truncate(bm_file *f, uint64_t size)
 
 int bm_file_sync(bm_file *f)
 {
+    const int frc = fault_check(BM_FS_OP_SYNC, f->path, 0, NULL);
+    if (frc != BM_OK) return frc;
+
     int rc;
     do {
 #if defined(__APPLE__)
@@ -526,6 +577,9 @@ int bm_fs_mkdir_p(const char *path)
     size_t len = strlen(path);
     if (len >= BM_PATH_LEN) return BM_ERR_INVALID;
 
+    const int frc = fault_check(BM_FS_OP_MKDIR, path, 0, NULL);
+    if (frc != BM_OK) return frc;
+
     char tmp[BM_PATH_LEN];
     memcpy(tmp, path, len + 1);
     while (len > 1 && tmp[len - 1] == '/') tmp[--len] = '\0';
@@ -544,16 +598,23 @@ int bm_fs_mkdir_p(const char *path)
 
 int bm_fs_remove(const char *path)
 {
+    const int frc = fault_check(BM_FS_OP_REMOVE, path, 0, NULL);
+    if (frc != BM_OK) return frc;
     return remove(path) == 0 ? BM_OK : map_errno(errno);
 }
 
 int bm_fs_rename(const char *from, const char *to)
 {
+    const int frc = fault_check(BM_FS_OP_RENAME, from, 0, NULL);
+    if (frc != BM_OK) return frc;
     return rename(from, to) == 0 ? BM_OK : map_errno(errno);
 }
 
 int bm_fs_sync_dir(const char *dir)
 {
+    const int frc = fault_check(BM_FS_OP_SYNC_DIR, dir, 0, NULL);
+    if (frc != BM_OK) return frc;
+
     int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return map_errno(errno);
     int rc = fsync(fd);
@@ -567,7 +628,7 @@ int bm_fs_free_bytes(const char *path, uint64_t *out)
     struct statvfs sv;
     if (statvfs(path, &sv) != 0) return map_errno(errno);
     *out = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
-    return BM_OK;
+    return fault_check(BM_FS_OP_FREE_BYTES, path, 0, out);
 }
 
 int bm_fs_list(const char *dir, bm_fs_list_fn fn, void *user)
