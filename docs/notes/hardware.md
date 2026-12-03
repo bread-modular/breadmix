@@ -35,7 +35,8 @@ The short version:
   (against `/proc/asound`), the sound (three quiet tones out of the
   loudspeakers and back through the microphones: no frame slipped), the
   drift between the two cards (−2.2 ppm by the corrector, −2.5 ppm by
-  the cards' clocks against the machine's), an hour's take (section 8).
+  the cards' clocks against the machine's; +0.2 ppm where both devices are
+  on one clock, section 5), an hour's take of 8 tracks (section 8).
 - What could not be checked at all: MIDI, USB cards, 24-bit sample formats,
   more than 2 inputs, a real unplug, realtime priority (the list is in
   section 11).
@@ -164,14 +165,16 @@ late the thread came.
 | S | `PCH:3`, all 24 processors compiling beside it | 483 s | 0 | 24 µs / 180 µs / 2.27 ms | 10.49 ms / 12.34 ms |
 | C | `NVidia:3` master + `PCH:0` inputs, take of 2 tracks; the last 4 minutes with the compiler, the test suite and both sanitizer builds beside it | 1926 s | 0 | 27 µs / 213 µs / 1.93 ms | 9.44 ms / 15.59 ms |
 | C | `PCH:3` at the same time | 1928 s | 0 | 21 µs / 53 µs / 2.87 ms | 9.44 ms / 12.77 ms |
-| D | `PCH:0` duplex, take of 8 tracks, one hour | section 8 | | | |
+| D | `PCH:0` duplex, take of 8 tracks, one hour (section 8) | 3663 s | 0 | 28 µs / 107 µs / 0.76 ms | 6.29 ms / 8.50 ms |
+| N | `PCH:3` master + `PCH:0` inputs (one clock, section 5), take of 2 tracks | 333 s | 0 | 34 µs / 360 µs / 0.66 ms | 6.29 ms / 6.78 ms |
 
-Runs B to D have the 12 ms of 3.3. The engine's load was 0.1 to 0.4 % of
+Runs B to D and N have the 12 ms of 3.3. The engine's load was 0.1 to 0.4 % of
 a block (there is nothing to mix with every track muted; the 16-track load
 is the integration phase's measurement, on the dummy backend); the "worst"
 column is the thread being taken off the processor in the middle of a
 block, once or twice in a run. The disk never fell behind (`dropped_blocks` 0, the recorder's
-ring at most 2.3 % full, under the compiler's load).
+ring at most 2.3 % full in runs A to C, under the compiler's load, and
+6.2 % in run D).
 
 ### 3.3 Fault: xruns without realtime priority, and resyncs under load
 
@@ -364,6 +367,22 @@ integral term *is* the reported figure), and nothing over- or underflowed in
 32 minutes. Run B before the fix: 13 minutes idle with −2.12 ppm and no
 resync, then 184 resyncs in 8 minutes of compiling (3.3).
 
+**The null test** (run N, 333 s, a take of 2 tracks): `alsa:PCH:3` (HDMI)
+as the master and the codec, `alsa:PCH:0`, as the further card. Both hang
+on the Intel controller and so on one clock: the drift is 0, whatever the
+corrector says beyond that is its own error. It said **+0.16 ppm** (mean of
+271 readings after the first minute; standard deviation of a reading
+2.1 ppm, all within −5.2 … +5.6 ppm; by 90-second stretches +0.43, +0.03
+and +0.08 ppm). No resync, no xrun; the buffer stood at 582 to 847 frames,
+in two places 256 frames apart (presumably the codec's period border lies near
+the master's wake-up and a reading falls on either side of it; that was not
+looked into). The files are both 15840000 frames (330.000 s), no silent or
+repeated block, no run of zeros, no step at block borders (1.0028, 0.9997).
+Before it has settled the corrector reads further off: −71 … +231 ppm in the
+first seconds, the last reading beyond ±20 ppm after 18 s, the last beyond
+±10 ppm after 24 s (231 ppm is 0.4 cent of pitch). So of the −2.2 ppm of
+run C at most a few tenths can be the corrector's own error.
+
 What a hand-made check adds: `hw_two_cards` in `test_alsa.c` runs this pair
 for 10 s in every `make test` on a machine that has the cards.
 
@@ -547,6 +566,38 @@ to `poll`, which is this path. Shutdown wakes the thread through its pipe
 whatever the ports do. No fault was found by reading; none of it was seen on
 a device.
 
+## 8. An hour on one card
+
+Run D: `alsa:PCH:0` as a duplex clock master (2 in, 2 out), 48000 Hz,
+block 256, 24-bit files, normal priority, with the 12 ms of 3.3, **8 mono
+tracks** armed on its 2 inputs (track 1, 3, 5, 7 on the first, 2, 4, 6, 8 on
+the second), one take, 16:08:51 to 17:09:53 local time on 2026-12-03
+(`build/hw/D-pch0-hour.*`).
+
+| | |
+|---|---|
+| Length | 3663.5 s of audio in 3663.49 s, 175847168 frames, 686903 blocks; the take is 3658.6 s (175611648 frames, the same in all 8 files; the rest is the time before and after it) |
+| xruns, dropped commands, dropped events | **0, 0, 0** (the daemon's last line); no notice was sent |
+| Recorder | `dropped_blocks` 0, `dropped_frames` 0; ring at most **6.2 %** full; 4.21 GB written |
+| Block time | mean 28.2 µs, 99 % 41 µs, 99.99 % 107 µs, worst 0.76 ms (of 5.33 ms); the engine's load at most 0.5 % of a block, one block at 14 % |
+| Block to block | 99.99 % 6.29 ms, longest 8.50 ms, which is 3.2 ms more than the period; at a wake-up at most 292 frames (6.1 ms) of capture were waiting beyond the block |
+| The card's clock | `clockwatch.py` over 3642 s: **+0.14 ppm** against `CLOCK_MONOTONIC_RAW` (run C said −0.15 for the same controller; the two differ by 0.3 ppm, which is what that measurement is good to) |
+| Files (`wavstat.py`) | 8 files of 526835072 bytes, RIFF, 24-bit: no silent block, no repeated block, no run of zeros longer than 2 samples, step at block borders against elsewhere 0.998 and 1.001, DC −62.0 and −63.0 dBFS, and about 18 % of all samples at full scale (the mixer's 60 dB of gain, section 3.5) |
+| The 8 tracks | the samples of tracks 3, 5, 7, 9 (by file name) are bit for bit the same, and so are those of 4, 6, 8, 10: one block of each input is written to every track that has it. The two inputs differ, as two microphones do (correlation 0.83 at a lag of 2 samples). |
+
+**What ran beside it.** This was meant to be a quiet hour and was not one:
+another chat was running tests on the machine. The load was written down
+only from the 25th minute on (`build/hw/D-loadavg.log`, a line every 20 s;
+108 lines from 16:34:01 to the end of the run): the one-minute load average
+(24 processors) was between 0.8 and 19.1, its median 3.4, with `make san`,
+`make tsan` and `make test-long` of that chat in the process list. Twice (16:35:21 and 16:43:02) `test_alsa`,
+which tries to open this card, was there as well; run D had it open,
+and had neither an xrun nor a notice. So the zeros above are for a machine
+in use, and the run is not a measurement of an idle one.
+
+This is an hour on **one** clock and with **no resampler in the path**: the
+long run of the two-clock path is the 32 minutes of run C (section 5).
+
 ## 9. How to make these numbers again
 
 ```sh
@@ -562,6 +613,10 @@ tools/hw/run.sh two 8791 "--device alsa:NVidia:3 --extra alsa:PCH:0" "--tracks 2
 python3 tools/hw/clockwatch.py 8791 1800 > build/hw/clock.jsonl &   # the master's clock against the machine's
 tools/hw/load.sh 240                                                # something for the machine to do meanwhile
 python3 tools/hw/wavstat.py build/hw/sessions/pch0/takes/0001       # what is in the files
+# an hour on one card, 8 tracks (run D, with clockwatch.py beside it)
+tools/hw/run.sh D-pch0-hour 8791 "--device alsa:PCH:0" "--tracks 8 --seconds 3660 --record"
+# the null test: one clock on both sides of the drift corrector (run N)
+tools/hw/run.sh N2-pch3-pch0 8792 "--device alsa:PCH:3 --extra alsa:PCH:0" "--tracks 2 --seconds 330 --record"
 ```
 
 `run.sh` writes `build/hw/NAME.daemon.log` (the daemon's last two lines
