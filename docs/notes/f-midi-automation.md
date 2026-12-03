@@ -81,6 +81,7 @@ Each its own commit.
    incomplete last key frame and a record torn at a page boundary are cut.
 4. `web/js/panel.js`, `web/js/mock.js`: a take's MIDI link has a missing file
    made first. Everything else about learn was already there and works.
+   `web/style.css`: two lines, so the clip label fits beside the CC badge.
 5. `Makefile`: two more tests in `test-long`.
 6. ARCHITECTURE.md, PROTOCOL.md, SESSION_FORMAT.md, README.md.
 
