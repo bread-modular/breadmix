@@ -156,6 +156,7 @@ typedef struct alsa_dev {
     uint32_t in_ch, out_ch;          /* of those, the ones the engine sees */
     uint32_t first_in;               /* index of its first flat input */
     alsa_caps caps_c, caps_p;        /* what the card said at the first open */
+    const char *failed;              /* which direction did not open ("capture" ...) */
     bm_audio_device_info cache;      /* for enumerate while we hold it */
 
     /* the streams: see `state` for who may touch them */
@@ -272,6 +273,7 @@ static int dev_open_streams(alsa_dev *d, uint32_t want_in, uint32_t want_out)
     const alsa_io *io = d->owner->io;
     int rc = BM_OK;
 
+    d->failed = "capture";
     if (d->want_cap) {
         uint32_t ch = d->cap_ch, fallback = 0;
         if (ch == 0) {
@@ -295,6 +297,7 @@ static int dev_open_streams(alsa_dev *d, uint32_t want_in, uint32_t want_out)
         if (d->cap_ch == 0) d->cap_ch = ch;
         else if (ch != d->cap_ch) rc = BM_ERR_UNSUPPORTED;   /* not the card it was */
     }
+    if (rc == BM_OK) d->failed = "playback";
     if (rc == BM_OK && d->want_play) {
         uint32_t ch = d->play_ch, fallback = 0;
         if (ch == 0) {
@@ -321,6 +324,7 @@ static int dev_open_streams(alsa_dev *d, uint32_t want_in, uint32_t want_out)
             else if (ch != d->play_ch) rc = BM_ERR_UNSUPPORTED;
         }
     }
+    if (rc == BM_OK) d->failed = NULL;
     if (rc == BM_OK && d->cap && d->play)
         d->linked = io->link(d->cap, d->play) == BM_OK;
     if (rc == BM_OK && d->cap && io->prepare(d->cap) != 0) rc = BM_ERR_IO;
@@ -943,6 +947,51 @@ static bm_drift *make_drift(const alsa_backend *b, const alsa_dev *d)
     return bm_drift_create(&dc);
 }
 
+/* Why the stream could not be opened, for the log: the error code that
+ * goes to the page says what, this says which card, which side and what
+ * the user can do. */
+static void log_open_failure(const alsa_backend *b, const alsa_dev *d, int rc)
+{
+    const char *side = d->failed ? d->failed : "stream";
+    const alsa_caps *caps = d->failed && d->failed[0] == 'p' ? &d->caps_p : &d->caps_c;
+    char rates[96] = "";
+    switch (rc) {
+    case BM_ERR_BUSY:
+        bm_log(BM_LOG_ERROR,
+               "alsa: %s (%s): its %s is in use by another program. If that is the desktop's "
+               "sound server (PipeWire, PulseAudio), stop what plays or records there, or switch "
+               "the card's profile to \"Off\" in its mixer (pavucontrol; with PipeWire also: "
+               "wpctl status, then wpctl set-profile <card number> 0)",
+               d->id, d->name, side);
+        break;
+    case BM_ERR_ACCESS:
+        bm_log(BM_LOG_ERROR,
+               "alsa: %s (%s): no permission to open its %s device: the user has to be in the "
+               "group \"audio\" or logged in at the machine itself",
+               d->id, d->name, side);
+        break;
+    case BM_ERR_UNSUPPORTED:
+        for (uint32_t i = 0; i < caps->n_rates; i++) {
+            char one[16];
+            snprintf(one, sizeof one, "%s%u", i ? ", " : "", (unsigned)caps->rates[i]);
+            if (strlen(rates) + strlen(one) < sizeof rates) memcpy(rates + strlen(rates), one, strlen(one) + 1);
+        }
+        bm_log(BM_LOG_ERROR,
+               "alsa: %s (%s): its %s side cannot run at %u Hz in blocks of %u with the channels "
+               "asked for (it has %u to %u channels; rates: %s)",
+               d->id, d->name, side, (unsigned)b->info.sample_rate, (unsigned)b->info.block_frames,
+               (unsigned)caps->ch_min, (unsigned)caps->ch_max, rates[0] ? rates : "none we can use");
+        break;
+    case BM_ERR_NOT_FOUND:
+        bm_log(BM_LOG_ERROR, "alsa: %s is not there (unplugged?)", d->id);
+        break;
+    default:
+        bm_log(BM_LOG_ERROR, "alsa: %s (%s): opening its %s failed: %s", d->id, d->name, side,
+               bm_strerror(rc));
+        break;
+    }
+}
+
 static const char *fmt_or_none(const alsa_dev *d, bool cap)
 {
     if (cap) return d->cap ? bm_pcm_format_name(d->cap_hw.format) : "-";
@@ -1005,6 +1054,7 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
             if (strcmp(list[i].id, id) == 0) desc = &list[i];
         if (!desc) {
             rc = id[0] ? BM_ERR_NOT_FOUND : BM_ERR_INVALID;
+            if (id[0]) bm_log(BM_LOG_ERROR, "alsa: %s is not there (unplugged?)", id);
             break;
         }
         for (uint32_t j = 0; j < k; j++)
@@ -1024,7 +1074,10 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
         b->n_dev = k + 1;
 
         rc = dev_open_streams(d, sel->in_channels, k == 0 ? cfg->out_channels : 0);
-        if (rc != BM_OK) break;
+        if (rc != BM_OK) {
+            log_open_failure(b, d, rc);
+            break;
+        }
         if (k == 0) {
             /* A card whose period is longer than the block hands over
              * several blocks at once: the prefill has to last that long. */
