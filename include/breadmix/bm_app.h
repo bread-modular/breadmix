@@ -213,7 +213,10 @@ int bm_app_session_close(bm_app *app);
 /* ---- MIDI mappings -------------------------------------------------------- */
 
 /* Arms "learn" for a parameter: the next controller that moves is bound to
- * it.  Queues BM_APP_EVT_MIDI now and again when the controller arrived. */
+ * it.  Queues BM_APP_EVT_MIDI now and again when the controller arrived.
+ * It stays armed until then, until it is cancelled or armed for something
+ * else, the strip or bus is removed, or another session is opened.
+ * BM_ERR_INVALID for arm and source, which no controller may change. */
 int bm_app_midi_learn(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
                       bm_param param, uint32_t bus_id);
 int bm_app_midi_learn_cancel(bm_app *app);

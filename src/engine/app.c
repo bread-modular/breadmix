@@ -684,10 +684,36 @@ static bool same_controller(const bm_midi_mapping *x, const bm_midi_mapping *y)
     return x->channel == y->channel && x->cc == y->cc && strcmp(x->port, y->port) == 0;
 }
 
+/* Whether the strip (and the bus, for a send) a mapping points at exists. */
+static bool target_exists(const bm_app *a, const bm_midi_mapping *mp)
+{
+    const bool strip = mp->strip_kind == BM_STRIP_MASTER ||
+                       (mp->strip_kind == BM_STRIP_TRACK
+                            ? bm_model_find_track(&a->model, mp->strip_id)
+                            : bm_model_find_bus(&a->model, mp->strip_id)) >= 0;
+    const bool send = mp->param == BM_PARAM_SEND || mp->param == BM_PARAM_SEND_PRE;
+    return strip && (!send || bm_model_find_bus_slot(&a->model, mp->index) >= 0);
+}
+
+/* Learn does not outlive what it was armed for. */
+static void check_learn_locked(bm_app *a)
+{
+    bm_midi_mapping target;
+    if (!a->midi || !bm_midi_control_learning(a->midi, &target) || target_exists(a, &target)) return;
+    bm_midi_control_learn(a->midi, NULL);
+    emit_type_locked(a, BM_APP_EVT_MIDI);
+}
+
 static void midi_learned(void *user, const bm_midi_mapping *mp)
 {
     bm_app *a = user;
     bm_mutex_lock(a->lock);
+    if (!target_exists(a, mp)) {
+        /* Removed in the moment between the controller's move and here. */
+        emit_type_locked(a, BM_APP_EVT_MIDI);
+        bm_mutex_unlock(a->lock);
+        return;
+    }
 
     /* One controller per parameter and one parameter per controller. */
     uint32_t w = 0;
@@ -899,6 +925,7 @@ static void mappings_changed_locked(bm_app *a, uint32_t before)
 {
     if (a->midi) bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
     if (a->model.n_mappings != before) emit_type_locked(a, BM_APP_EVT_MIDI);
+    check_learn_locked(a);
 }
 
 int bm_app_track_add(bm_app *a, const char *name, uint8_t channels,
@@ -1380,8 +1407,10 @@ int bm_app_session_open(bm_app *a, const char *dir)
             bm_mutex_unlock(a->vlock);
             a->take = 0;
             a->tframe = 0;
-            if (a->midi)
+            if (a->midi) {
                 bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
+                bm_midi_control_learn(a->midi, NULL);   /* it was for the other session */
+            }
             if (was_running) {
                 int started = engine_start_locked(a);
                 if (started != BM_OK)
@@ -1458,6 +1487,7 @@ int bm_app_midi_learn(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
     bm_mutex_lock(a->lock);
     bm_midi_mapping target;
     int rc = make_target_locked(a, kind, strip_id, param, bus_id, &target);
+    if (rc == BM_OK && !midi_may_set(param)) rc = BM_ERR_INVALID;
     if (rc == BM_OK) rc = a->midi ? bm_midi_control_learn(a->midi, &target) : BM_ERR_UNSUPPORTED;
     if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_MIDI);
     bm_mutex_unlock(a->lock);
