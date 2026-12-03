@@ -106,7 +106,7 @@ int bm_dirs_read(const char *path, bm_dirs *d)
         bm_dirs_free(d);
         return rc;
     }
-    qsort(d->e, d->n, sizeof *d->e, by_name);
+    if (d->n > 1) qsort(d->e, d->n, sizeof *d->e, by_name);    /* an empty folder has no array */
     /* Which of them are sessions: they can be opened as they are. */
     for (size_t i = 0; i < d->n; i++) {
         char dir[BM_PATH_LEN], file[BM_PATH_LEN];
