@@ -150,6 +150,8 @@ body.recording .mb.arm.on { animation: pulse 1.1s ease-in-out infinite; }
 .sec { border-top: 1px solid var(--line); padding: 6px 10px 7px; min-width: 0; }
 .cap { font-size: 10px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; gap: 4px; white-space: nowrap; min-height: 14px; }
 .cap b.clip { color: #fff; background: var(--critical); border-radius: 3px; padding: 0 4px; font-weight: 600; letter-spacing: 0; }
+.cap [data-maps] ~ b.clip { font-size: 0; }                               /* a mapped strip has no room for the word; its title says it */
+.cap [data-maps] ~ b.clip::before { content: "▲"; font-size: 10px; }
 .cap .peak { font-variant-numeric: tabular-nums; color: var(--text-secondary); letter-spacing: 0; text-transform: none; }
 .knobrow { display: flex; align-items: center; gap: 10px; min-width: 0; }
 svg.knob { width: 34px; height: 34px; flex: 0 0 34px; cursor: ns-resize; touch-action: pan-x; border-radius: 50%; display: block; }
