@@ -1,144 +1,205 @@
 # BreadMix
 
-A multi-track audio recorder and live mixer with MIDI automation: a C daemon
-(`breadmixd`) and a web page it serves on `127.0.0.1`.
+BreadMix records many tracks at once and mixes them live. It is made for
+sessions that last for hours, with one or more sound cards as inputs.
 
-Sound card inputs → tracks (fader, pan, mute, solo, sends) → buses → master →
-outputs, heard live; armed tracks recorded pre-fader to one RF64 file each
-for hours, with fader and send moves recorded on the same sample clock;
-takes played back through the same mixer. MIDI controllers are bound to
-faders with "learn".
+It has two parts:
 
-C11 with libc, libm and pthreads only. No third-party libraries: audio I/O,
-file formats, resampling, HTTP, WebSocket and JSON are all in this
-repository. Linux first, macOS next, Windows later.
+- `breadmixd`, a program that runs on your computer, talks to the sound
+  cards and writes the recordings.
+- A web page that `breadmixd` serves to your own browser. This is where you
+  work. The page can only be opened on the same computer.
 
-## Quick start
+BreadMix is written in C11 and uses no third-party libraries.
 
-Needs a C11 compiler (GCC or Clang) and GNU Make; nothing else.
+## What it does today
+
+- **Tracks.** Each track takes one sound card input (mono) or two adjacent
+  inputs (stereo). Up to 64 tracks.
+- **Mixer.** Every track has a fader, pan, mute, solo, and one send per bus.
+  There are 2 buses to begin with, up to 8, and one master.
+- **Live monitoring.** You hear the inputs through the mixer.
+- **Recording.** Each armed track goes to its own file, before the fader.
+  48 kHz / 24 bit unless you choose otherwise. Fader, pan, send, mute and
+  solo moves are recorded with the audio, on the same sample clock.
+- **Playback.** A take plays through the same mixer, and the faders move as
+  they did during the recording.
+- **MIDI learn.** Faders, sends, pans, mutes and solos can follow a MIDI
+  controller.
+- **Several input cards.** Further cards are matched to the clock of the
+  first one while you record.
+- **Crash recovery.** A take that was cut short is repaired when you open its
+  session.
+- **Two views.** A mixer, and an arrangement view with a timeline, waveforms
+  and automation lanes.
+
+## What it does not do
+
+- No overdubbing: it records or it plays, never both.
+- It does not record the master or the buses. Only tracks are recorded.
+- No effects. The mixer shows empty insert slots for them.
+- No editing: the arrangement view only shows what was recorded.
+- Takes cannot be deleted or renamed in the page.
+
+Planned work, open questions and known problems are in
+[docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Platforms
+
+| System | State |
+|---|---|
+| Linux | Works. Uses the kernel's ALSA interface directly, without alsa-lib. |
+| macOS | Planned next. There is no sound card or MIDI support yet, and it has never been built there. |
+| Windows | Planned later. |
+
+On Linux, the sound card support has been run on one laptop with a built-in
+codec and HDMI outputs. USB cards, cards with more than 2 inputs and real MIDI
+controllers have not been tried yet. The list is in
+[docs/ROADMAP.md](docs/ROADMAP.md#4-not-verified-yet-and-open-questions).
+
+## What you need
+
+- Linux with the kernel headers for sound (`/usr/include/sound/asound.h`).
+- A C11 compiler: GCC or Clang.
+- GNU Make.
+- A web browser. Only Firefox has been tested.
+- A sound card. Without one you can use built-in test signals.
+- Disk space: about 0.52 GB per mono track and hour at 48 kHz / 24 bit.
+
+Node and Python are needed only for some tests and measuring tools.
+
+## Build
+
+```sh
+make
+```
+
+This builds `build/breadmixd` and the tests. There is no install step: run it
+from this directory, because it looks for the page in `web/`. (Or tell it
+where the page is with `--web DIR`.)
+
+## Start it
 
 ```sh
 make run
 ```
 
-builds `build/breadmixd`, starts it on the machine's sound card and opens
-`http://127.0.0.1:8686/` in the browser. Ctrl-C ends it. If another program
-holds the card (PipeWire, a browser tab that plays), the page comes up all
-the same and says so: choose the card in the side panel (☰, Audio) and
-press Apply.
+This builds `breadmixd` if needed, starts it on the sound card and opens
+<http://127.0.0.1:8686/> in your browser. Ctrl-C in the terminal ends it.
 
-Without a sound card, or just to look around:
+> **Turn your speakers down first, or use headphones.** The daemon starts with
+> one track per input (at most 8) at 0 dB, and you hear them at once. On a
+> laptop, the microphone and the speakers can feed back.
 
-```sh
-make run RUN_BACKEND=dummy     # test tones as inputs, the output is discarded
-```
-
-On the page:
-
-1. ☰ (top right) → Session → "New…": a name. Sessions are directories
-   under `~/BreadMix` (`make run RUN_ARGS="--sessions /somewhere/else"`).
-2. "+ Track" adds a track; the button under its name chooses its input
-   (card, channel, mono or stereo). "+ Bus" adds a bus, and with it a send
-   on every track; there are two to begin with, and one master. M and S
-   are mute and solo.
-3. LEARN, click a fader or a send, move a knob on the MIDI controller,
-   "Done": the control follows the controller from then on.
-4. R on a strip arms the track (a new track is armed). Record: each armed
-   track goes to a file of its own, before its fader, 48 kHz / 24 bit;
-   fader and send moves are recorded with it. Stop ends the take.
-5. MIXER / ARRANGE (or the key V) switches between the mixer and the
-   arrangement view: the takes on a timeline, with waveforms and
-   automation lanes. Click a place, press Play: the take is heard through
-   the mixer and the faders move as recorded.
-6. A take is on the disk under `~/BreadMix/<session>/takes/`, one WAV file
-   per track (RF64 above 4 GiB) with `automation.mid` next to them
-   (`docs/SESSION_FORMAT.md`).
-
-`make run PORT=9000 RUN_ARGS="--tracks 16"` and `build/breadmixd --help`
-for the rest.
-
-## Status
-
-Everything the first version was to have is built and tested as one
-program (`docs/notes/integration.md`): the mixer with sends, buses, master,
-mute and solo; several sound cards as inputs, each on its own clock; MIDI
-learn for every fader and send; recording with automation, crash recovery
-and RF64; playback with the automation replayed; the two views of the page.
-There are no effects yet; every strip has the insert slots for them
-(`bm_insert.h`).
-
-Linux (ALSA, without alsa-lib) is the one platform so far. What was tried
-on real sound cards is in `docs/notes/` (the files of phase 4b).
-
-## Build and test
+To look around without a sound card:
 
 ```sh
-make            # build/libbreadmix.a, build/breadmixd, build/tests/*
-make test       # lint + every test + a 10 minute x 16 track fast-mode run
-make san        # the same under AddressSanitizer + UBSan
-make tsan       # the same under ThreadSanitizer
-make test-long  # hours and gigabytes: see below
-make soak       # 8 hours x 16 tracks through the dummy backend, fast mode
-make clean
+make run RUN_BACKEND=dummy
 ```
 
-`make CC=clang BUILD=build-clang test` builds with another compiler into
-another directory. One test: `build/tests/test_ring`; one case of it:
-`build/tests/test_ring wrap`.
+The inputs are then test tones, and the output is thrown away.
 
-`make test-long` records, kills, repairs and plays takes of hours through
-the recorder, the automation log, the playback reader, the arrangement
-view and the whole daemon (an 8 h 20 min take of 16 tracks, 78 GB; every
-file past 4 GiB). It needs about 80 GB free under `build/` (a take
-shortens itself, and says so, when there is less), a quarter of an hour on
-an NVMe drive, and deletes what it wrote. With Node and Firefox installed
-a browser looks on.
-
-The tests of the page (`tests/web/`, Node 22 and Firefox, no packages) are
-not part of `make test`; `tests/web/README.md` says how they are run.
-
-## The daemon by hand
+Other ways to start it:
 
 ```sh
-build/breadmixd --help
-build/breadmixd --backend alsa --list-devices                       # Linux sound cards
-build/breadmixd --backend alsa --device alsa:PCH:0 --tracks 2       # one card
-build/breadmixd --backend alsa --device alsa:A:0 --extra alsa:B:0   # a second card for inputs
-build/breadmixd --backend dummy --mode realtime --tracks 8          # test tones, until Ctrl-C
-build/breadmixd --backend dummy --mode fast --duration 3600 --tracks 16 --exercise --no-server
+make run PORT=9000                              # another port
+make run OPEN=                                  # do not open a browser
+make run RUN_ARGS="--sessions /mnt/takes"       # keep sessions somewhere else
+build/breadmixd --backend alsa --list-devices   # which sound cards are there
+build/breadmixd --backend alsa --device alsa:PCH:0
+build/breadmixd --help                          # every option
 ```
 
-The dummy backend generates test signals and discards the output. In `fast`
-mode it runs as fast as the CPU allows, which is how hours of session are
-tested in minutes. With `--duration` the exit status is 0 only if every
-frame was processed and nothing was dropped.
+Note that `build/breadmixd` without `--backend alsa` uses the test signals, not
+your sound card.
 
-## Layout
+If another program holds the sound card, the page opens all the same. See
+[docs/SOUND_CARDS.md](docs/SOUND_CARDS.md).
+
+## Your first session, in five minutes
+
+1. Start BreadMix with `make run` and look at the page.
+2. Click the menu button (three lines, top right). On the **Session** tab
+   click **New…**, type a name and click **Create**. Recording needs an open
+   session. It becomes a directory under `~/BreadMix`.
+3. Click **+ Track**. The new strip says "no input". Click that text, choose the
+   card, mono or stereo, and the channel, then click **Set**. (Or use one of
+   the tracks that are already there.)
+4. Make a sound. The track's meters move, and you hear it. Use the fader to set
+   how loud you hear it. The fader does not change what is recorded. Set the
+   recording level on the sound card.
+5. Check that **R** (record arm) is lit on the track. It is lit on new tracks.
+   Click R on the tracks you do not want.
+6. Click **REC**. Play something and move the fader.
+7. Click the stop button. The take is finished and selected.
+8. Click the play button, or press Space. You hear the take, and the fader
+   moves as it did. When the take ends you hear the inputs again.
+9. Press **V** to see the take on the timeline. Press V again for the mixer.
+
+The files are in `~/BreadMix/<session name>/takes/0001/`, one WAV file per
+track.
+
+## Documentation
+
+For users:
+
+- [docs/USER_GUIDE.md](docs/USER_GUIDE.md): the two views, the mixer, MIDI
+  learn, recording, playback, files on disk, crash recovery.
+- [docs/SOUND_CARDS.md](docs/SOUND_CARDS.md): choosing sound cards on Linux,
+  several cards, PipeWire, permissions, realtime priority, latency.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): what to do when something
+  is wrong.
+- [docs/ROADMAP.md](docs/ROADMAP.md): planned work, what has not been
+  verified, known problems.
+
+For developers:
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the spec. Threads, mixer, clocks,
+  recording, playback, which file does what.
+- [docs/PROTOCOL.md](docs/PROTOCOL.md): HTTP and WebSocket between page and
+  daemon.
+- [docs/SESSION_FORMAT.md](docs/SESSION_FORMAT.md): files on disk.
+- [docs/UI_STYLE.md](docs/UI_STYLE.md): how the page looks.
+- [docs/HOST.md](docs/HOST.md): the development machine.
+- [docs/notes/](docs/notes/): measurements and decisions of each phase. Real
+  sound cards: [hardware.md](docs/notes/hardware.md). The whole program:
+  [integration.md](docs/notes/integration.md).
+
+## Tests
+
+```sh
+make test       # every unit test and a short run of the daemon
+make san        # the same with AddressSanitizer and UBSan
+make tsan       # the same with ThreadSanitizer
+make soak       # 8 hours x 16 tracks of test signals, faster than real time
+make test-long  # very long takes, kill -9, a full disk; see below
+make clean      # removes build/, build-san/ and build-tsan/
+```
+
+- `make test` opens the sound card for a few seconds if it is free.
+- `make test-long` needs about 80 GB free under `build/`. Its takes shorten
+  themselves when there is less. It deletes what it wrote.
+- `make CC=clang BUILD=build-clang test` uses another compiler and another
+  directory.
+- `build/tests/test_ring` runs one test program, `build/tests/test_ring wrap`
+  one case of it.
+- The tests of the page need Node 22 and Firefox and are not part of
+  `make test`: [tests/web/README.md](tests/web/README.md).
+
+## Source layout
 
 ```
-docs/               ARCHITECTURE, PROTOCOL, SESSION_FORMAT, UI_STYLE, HOST
+docs/               the documents above
 include/breadmix/   public headers (bm_*.h): the contracts between modules
 src/core/           ring buffer, control queue, insert chain, model, utilities
 src/os/             the only code that includes OS headers (posix/, linux/)
-src/backend/        dummy audio and MIDI backends
+src/backend/        dummy audio and MIDI backends, the list of backends
 src/engine/         realtime engine and controller
 src/daemon/         breadmixd
 src/{resample,mixer,recorder,json,session,server,midi,automation,playback,transport}/
                     the modules
-src/arrange/        what the arrangement view is fed from: peak cache, automation queries
-web/                the UI page: mixer view and arrangement view
-tests/              our own test harness (bm_test.h) and the unit tests
+src/arrange/        what the arrangement view is fed from
+web/                the page
+tests/              the test harness and the tests
+tools/hw/           scripts for runs on real sound cards
 ```
-
-## Documents
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): threads, data flow, mixer
-  graph, clock model, drift correction, recording and recovery, playback,
-  insert slots, the module map.
-- [docs/PROTOCOL.md](docs/PROTOCOL.md): HTTP endpoints, WebSocket messages,
-  the binary meter frame.
-- [docs/SESSION_FORMAT.md](docs/SESSION_FORMAT.md): session directories,
-  track files, the automation log, recovery.
-- [docs/UI_STYLE.md](docs/UI_STYLE.md): design tokens and control shapes for
-  the web page.
-- [docs/HOST.md](docs/HOST.md): the development machine's hardware.
