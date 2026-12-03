@@ -119,7 +119,7 @@ static bool dll_update(clock_dll *c, const dll_params *p, uint64_t k, uint64_t t
     if (c->tf < nominal * 0.99) c->tf = nominal * 0.99;
     if (c->tf > nominal * 1.01) c->tf = nominal * 1.01;
     c->k = k;
-    c->obs++;
+    if (c->obs < UINT32_MAX) c->obs++;      /* 0 would read as "not valid" */
     return false;
 }
 
@@ -192,6 +192,7 @@ struct bm_drift {
     uint64_t seen_epoch, seen_dropped;
     int      state;
     bool     fade_in;
+    bool     pull_reset;    /* bm_drift_pull_reset() since the last pull */
     double   e_lp;            /* low-passed fill error, frames */
     double   integ;           /* the drift estimate, as ratio - 1 */
     double   u;               /* ratio - 1 in use */
@@ -376,6 +377,13 @@ void bm_drift_push_reset(bm_drift *d)
  * Pull side
  * --------------------------------------------------------------------- */
 
+void bm_drift_pull_reset(bm_drift *d)
+{
+    d->pull_dll.valid = false;   /* tf, the rate estimate, is kept */
+    d->pull_dll.obs = 0;
+    d->pull_reset = true;
+}
+
 static void silence(bm_drift *d, bm_sample_t *const *out, uint32_t n)
 {
     for (uint32_t c = 0; c < d->cfg.channels; c++) memset(out[c], 0, n * sizeof(bm_sample_t));
@@ -414,6 +422,8 @@ static void lose_lock(bm_drift *d)
 static double control(bm_drift *d, double err, double dt)
 {
     d->lock_age += dt;
+    /* no older than the narrow loop needs: widening starts from here */
+    if (d->lock_age > FN_AGE / FN_TRACK) d->lock_age = FN_AGE / FN_TRACK;
     if (fabs(d->e_lp) > d->wide_band) {
         /* far off: go back towards the wide loop, twice as fast as it
          * narrows */
@@ -429,11 +439,16 @@ static double control(bm_drift *d, double err, double dt)
     if (a > 1.0) a = 1.0;
     d->e_lp += a * (err - d->e_lp);
 
-    d->integ += wn * wn / d->rate * d->e_lp * dt;
+    /* no windup: while the output is at its limit the integrator does not
+     * push further into it */
+    const double prop = 2.0 * wn / d->rate * d->e_lp;
+    const double di = wn * wn / d->rate * d->e_lp * dt;
+    const double pre = prop + d->integ;
+    if (!((pre >= d->max_u && di > 0.0) || (pre <= -d->max_u && di < 0.0))) d->integ += di;
     if (d->integ > d->max_u) d->integ = d->max_u;
     if (d->integ < -d->max_u) d->integ = -d->max_u;
 
-    double want = 2.0 * wn / d->rate * d->e_lp + d->integ;
+    double want = prop + d->integ;
     if (want > d->max_u) want = d->max_u;
     if (want < -d->max_u) want = -d->max_u;
 
@@ -454,7 +469,9 @@ static void pull_block(bm_drift *d, bm_sample_t *const *out, uint32_t n, uint64_
 
     /* the master's clock line; observation: frame pull_k was captured at
      * time_ns */
-    const bool pull_break = dll_update(&d->pull_dll, &d->pull_par, d->pull_k, time_ns);
+    const bool pull_break =
+        dll_update(&d->pull_dll, &d->pull_par, d->pull_k, time_ns) || d->pull_reset;
+    d->pull_reset = false;
     d->pull_k += n;
 
     const size_t avail = bm_ring_read_avail(d->ring) / d->fsz;
@@ -481,10 +498,14 @@ static void pull_block(bm_drift *d, bm_sample_t *const *out, uint32_t n, uint64_
     }
 
     if (d->state == ST_WAIT) {
+        /* frames were dropped at the ring's end: what it holds is from
+         * before the gap */
+        const bool overflowed = s->dropped != d->seen_dropped;
         d->seen_epoch = s->epoch;
         d->seen_dropped = s->dropped;
-        if (stalled || !have_clock) {
-            /* nothing is coming: what is left in the ring is stale */
+        if (stalled || !have_clock || overflowed) {
+            /* nothing is coming, or not in one piece: what is left in the
+             * ring is stale */
             skip_frames(d, avail);
         } else {
             const double over = floor(fill - d->target);

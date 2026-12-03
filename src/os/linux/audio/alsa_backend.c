@@ -60,6 +60,8 @@
 #define PREFILL_SLACK_US   4000
 #define WAIT_MS         200    /* realtime threads look at `run` this often */
 #define STALL_WAITS     5      /* this many empty waits: restart the stream */
+#define STALL_RESTARTS  2      /* master: restarts without a block before it */
+                               /* counts as gone (the engine's clock goes on) */
 #define SUPERVISE_MS    250
 #define MAX_LISTED      64
 #define MAX_SAMPLE_BYTES 4
@@ -92,6 +94,7 @@ typedef struct alsa_dev {
     /* its realtime thread's own */
     uint8_t     *cap_buf, *play_buf; /* one block in the card's format */
     uint32_t     idle_waits;
+    uint32_t     stalls;         /* master: restarts for a stall, no block since */
     bm_thread   *thread;             /* extra cards only */
     bm_sample_t *fbuf;               /* extra cards: one block, interleaved */
     bm_drift    *drift;              /* extra cards */
@@ -164,6 +167,11 @@ static int stream_open(alsa_dev *d, int stream, uint32_t *ch, uint32_t fallback_
         hw->period = b->info.block_frames;
         hw->wake_frames = b->info.block_frames;
         hw->buffer_min = buffer_blocks * b->info.block_frames;
+        /* A card without capture is paced by its playback stream.  Waking
+         * whenever a block fits would fill the whole (deep) buffer, many
+         * blocks of latency: wake when the queue is down to the prefill. */
+        if (stream == ALSA_PLAYBACK && !d->want_cap)
+            hw->queue_frames = b->prefill_blocks * b->info.block_frames;
         rc = io->setup(p, hw);
         if (rc == BM_OK) {
             *ch = hw->channels;
@@ -289,6 +297,9 @@ static void deliver(alsa_backend *b, uint64_t time_ns)
 
     for (uint32_t k = 1; k < b->n_dev; k++) {
         alsa_dev *d = &b->dev[k];
+        /* after a break in the master's stream its time stamps start a new
+         * line, and the other cards went on capturing meanwhile */
+        if (b->xrun_pending) bm_drift_pull_reset(d->drift);
         bm_drift_pull(d->drift, b->in_w + d->first_in, n, time_ns);
     }
     memset(b->out_buf, 0, (size_t)(b->info.n_out ? b->info.n_out : 1) * n * sizeof(bm_sample_t));
@@ -326,14 +337,19 @@ static int master_block(alsa_backend *b)
     if (w < 0) return w;
     if (w == 0) {
         /* a running card always has a block within WAIT_MS */
-        if (++m->idle_waits >= STALL_WAITS) return ALSA_XRUN;
-        return 1;
+        if (++m->idle_waits < STALL_WAITS) return 1;
+        m->idle_waits = 0;
+        /* A restart helps a stream that is stuck.  A card that starts and
+         * still delivers nothing (waiting for a word clock that is not
+         * there) is as good as gone: the engine must not stand still. */
+        return m->stalls++ >= STALL_RESTARTS ? ALSA_GONE : ALSA_XRUN;
     }
     alsa_status st;
     int rc = io->status(clk, &st);
     if (rc != 0) return rc;
     if (st.avail < n) return 1;
     m->idle_waits = 0;
+    m->stalls = 0;
     const uint64_t now = st.tstamp_ns ? st.tstamp_ns : bm_time_ns();
 
     uint64_t t_first;
@@ -703,7 +719,10 @@ static bm_drift *make_drift(const alsa_backend *b, const alsa_dev *d)
     dc.channels = d->in_ch;
     dc.sample_rate = b->info.sample_rate;
     dc.block_frames = b->info.block_frames;
-    dc.capture_period = b->info.block_frames;   /* the capture thread pushes blocks */
+    /* the capture thread pushes blocks, but they arrive a period of the
+     * card at a time when that is longer */
+    dc.capture_period = b->info.block_frames;
+    if (d->cap_hw.period > dc.capture_period) dc.capture_period = d->cap_hw.period;
     return bm_drift_create(&dc);
 }
 
@@ -807,6 +826,8 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
         if (d->in_ch > d->cap_ch) d->in_ch = d->cap_ch;
         d->out_ch = d->play ? (k == 0 && cfg->out_channels ? cfg->out_channels : d->play_ch) : 0;
         if (d->out_ch > d->play_ch) d->out_ch = d->play_ch;
+        /* a card with more runs with all of them; the rest stay silent */
+        if (d->out_ch > BM_MAX_OUTPUTS) d->out_ch = BM_MAX_OUTPUTS;
         if (n_in + d->in_ch > BM_MAX_INPUTS) {
             rc = BM_ERR_UNSUPPORTED;
             break;

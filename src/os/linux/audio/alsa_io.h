@@ -56,6 +56,10 @@ typedef struct alsa_hw {
     bm_pcm_format format;       /* out: the best format the card offers */
     uint32_t      wake_frames;  /* in: wait() returns when this many frames */
                                 /* can be read / written (avail_min)       */
+    uint32_t      queue_frames; /* in, a playback stream that is the clock: */
+                                /* when not 0, wait() returns when no more  */
+                                /* than this is queued, however deep the    */
+                                /* buffer (out: wake_frames = buffer - it)  */
 } alsa_hw;
 
 typedef struct alsa_status {

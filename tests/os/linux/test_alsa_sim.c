@@ -212,6 +212,8 @@ static int sim_setup(alsa_pcm *p, alsa_hw *hw)
     if (buffer < hw->buffer_min) return BM_ERR_UNSUPPORTED;
     hw->buffer = buffer;
     hw->format = c->format;
+    if (hw->queue_frames && hw->queue_frames < buffer)
+        hw->wake_frames = buffer - hw->queue_frames;
     p->hw = *hw;
     p->configured = true;
     return BM_OK;

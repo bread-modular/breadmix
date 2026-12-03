@@ -151,6 +151,15 @@ void bm_drift_push(bm_drift *d, const bm_sample_t *interleaved, uint32_t frames,
 void bm_drift_push_reset(bm_drift *d);
 
 /*
+ * The master's audio thread, before a pull that follows a break in the
+ * master's own stream (xrun recovered, card re-opened, the switch to and
+ * from the free-running clock): the block times start a new line, and the
+ * device went on capturing meanwhile.  That pull re-centres, so the break
+ * does not stay in the buffer as extra delay.
+ */
+void bm_drift_pull_reset(bm_drift *d);
+
+/*
  * The master's audio thread: fills `frames` frames per channel of planar
  * `out`, always.  Silence while the device has not delivered enough (start,
  * unplug, re-centring).  `time_ns` is the block's time stamp: the moment

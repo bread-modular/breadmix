@@ -413,6 +413,8 @@ static int kernel_setup(alsa_pcm *pcm, alsa_hw *hw)
     /* Software parameters.  The first call only tells us the boundary (the
      * value at which the kernel's frame pointers wrap), which is what
      * "never" means for the start threshold. */
+    if (hw->queue_frames && hw->queue_frames < buffer)
+        hw->wake_frames = buffer - hw->queue_frames;
     struct snd_pcm_sw_params sw;
     memset(&sw, 0, sizeof sw);
     sw.proto = SNDRV_PCM_VERSION;
