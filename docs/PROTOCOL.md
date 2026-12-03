@@ -333,7 +333,7 @@ Everything counts from the last engine start.
 ### 4.8 `sessions`, `takes`
 
 Answers to `session.list` and `takes.get`; `takes` is also sent to everyone
-on `BM_APP_EVT_TAKES`: after a take was recorded and when a session was
+on `BM_APP_EVT_TAKES`: after a take was recorded, deleted or edited and when a session was
 opened (which repairs unfinished takes), created or closed. With no session
 open the list is empty. A take's `length` is 0 when its track files cannot
 be read.
@@ -438,6 +438,9 @@ settings fails, the old settings are restored and the engine runs on.
 | `take.select` | `take` | `bm_app_take_select` | `transport`; `param`s (`"auto"`) |
 | `takes.get` | — | `bm_session_list_takes` | `takes` (to the asking client) |
 | `take.export_midi` | `take` | `bm_app_take_export_mid` | — |
+| `take.delete` | `take` | `bm_app_take_delete` | `takes`, `transport` |
+| `take.cut` | `take`, `from`, `to` (take frames, `to` not included), `tracks`? (array of track ids; default: all) | `bm_app_take_cut` | `takes`, `arrange` |
+| `take.undo`, `take.redo` | `take` | `bm_app_take_undo`, `bm_app_take_redo` | `takes`, `arrange` |
 
 Errors: `state` (engine not running; recording while playing or playing
 while recording: there is no overdubbing; no session open for `record`),
@@ -451,6 +454,24 @@ this document serves it, SESSION_FORMAT section 7 describes it): for a take
 that recovery repaired or whose export failed. `state` for a take that is
 being recorded or not repaired yet, `not_found` for one that does not exist
 or has no automation. The `ack` comes when the file is complete.
+
+`take.delete` removes the take's directory from the disk; there is no undo.
+`state` unless the transport is stopped, and for a take that is not finished.
+When it was the selected take, the next one is selected, or the one before it;
+no fader moves. Numbers of takes do not change.
+
+`take.cut` deletes a stretch of some tracks. It is written down in the take
+(SESSION_FORMAT.md, section 12) and leaves a gap: the take keeps its length,
+the track files stay as they are, and so does the automation. A `to` beyond the
+end is the end. When everything there is deleted already, nothing happens and
+the answer is `ack`. `take.undo` takes the take's last `take.cut` back, whoever
+sent it and also after a restart; `take.redo` does it again, until the next
+`take.cut`. What a take has lost is in 9.1. Errors: `state` while recording and
+for a take that is not finished; `not_found` for a take that does not exist, a
+track it does not have, and when there is nothing to undo or redo; `invalid` for
+an empty range or list; `format` when the take's `edits.json` is damaged; `full`
+at 4096 cuts. A take that is playing goes on from the same place, as after a
+`transport.seek` to it.
 
 Recording stops by itself, with a `notice`, when the disk is full or fails.
 Playback stops by itself at the end of the take; the position then is the
@@ -476,7 +497,9 @@ that follows a command shows the wanted state at once.
   is being recorded or cannot be read takes no room on the timeline.
   Recording: `state`.
 - `take.select` is a seek to frame 0 of that take: while playing, the play
-  goes on with that take from its start.
+  goes on with that take from its start. It also works while the engine is
+  stopped, and for a take of another sample rate: the selected take is the one
+  the arrangement view shows (9.6). `transport.play` refuses those.
 - A track plays the take only where its `source` is `take` (4.3) and the
   take has a file for it; a track on `live` is heard live at all times,
   also while a take plays. Throwing the switch crossfades over 10 ms.
@@ -488,6 +511,8 @@ that follows a command shows the wanted state at once.
   silence where there is nothing; a `notice` names the first such file when
   the take is selected. A read error or a disk that is too slow gives
   silence for the gap (`status.play`), never a blocked audio thread.
+- What was deleted (`take.cut`) plays as silence; what is left fades out over
+  5 ms before it and in over 5 ms behind it.
 
 ### 5.5 MIDI
 
@@ -623,10 +648,10 @@ a6 fd 00 80  4c fb 4c fb                               track: in -602, (mono) -3
 
 ## 7. What v1 leaves out
 
-Deleting or renaming takes, downloading audio files, insert (effect)
+Renaming takes, downloading audio files, insert (effect)
 control, MIDI output and controller feedback, more than one master output
-pair, authentication (also with `--bind`). The message names
-`take.delete`, `insert.*` and `midi.out.*` are reserved for them.
+pair, authentication (also with `--bind`). The message names `insert.*` and
+`midi.out.*` are reserved for them.
 
 ## 8. Additions by the server (phase d)
 
@@ -709,7 +734,9 @@ out of range; `404`: no such take, or another path below `/api/arrange`;
  "takes":[
   {"take":1,"pos":0,"length":13824000,"sample_rate":48000,"start_ms":1796259301000,
    "recording":false,"live":false,"recovered":false,
-   "tracks":[{"id":3,"name":"Kick","channels":1,"peaks":"ready","frames":13824000}],
+   "tracks":[{"id":3,"name":"Kick","channels":1,"peaks":"ready","frames":13824000,
+              "cuts":[[480000,960000]]}],
+   "undo":1,"redo":0,
    "auto":"ready",
    "lanes":[{"t":"track","id":3,"p":"gain","n":4711},
             {"t":"track","id":3,"p":"send","bus":2,"n":0},
@@ -734,6 +761,8 @@ answer defines positions: a client adds nothing up itself.
 | `live` | it is being recorded now |
 | `tracks[]` | the recorded tracks (from `take.json`), by track id |
 | `tracks[].peaks` | `"ready"`; `"building"`: usable up to `frames`; `"failed"`: the cache could not be written, there is no waveform (the recording is not affected); `"none"`: unfinished take or unreadable file |
+| `tracks[].cuts` | what was deleted from the track (`take.cut`): `[from, to)` in take frames, ascending, neither touching nor overlapping. The peaks of 9.2 are those of the file, with nothing left out: the page leaves the cuts out |
+| `undo`, `redo` | how many times `take.undo` / `take.redo` can be sent |
 | `auto` | the take's automation: `"ready"`, `"building"` (also while live), `"none"` (no log), `"failed"` |
 | `lanes[]` | every parameter in the log, addressed as in 4.3; `n` = changes logged (key frames do not count), 0 = it never moved |
 
@@ -821,7 +850,7 @@ Values are as in 4.3: dB, −1..1, 0 / 1.
 ```
 
 The answer of `/api/arrange` has a new `rev`: a take began, ended, was
-repaired or removed, a waveform or the automation became available, or a
+repaired, edited or removed, a waveform or the automation became available, or a
 build made progress (about once a second). At most four a second; a page
 that shows the arrangement asks for the layout again. Not sent on connect.
 
@@ -832,11 +861,10 @@ page: every 250 ms). Audio appears as soon as the recorder has handed it to
 the OS, which it does four times per flush interval (every 0.5 s by default);
 automation as soon as the log's records are in the file.
 
-### 9.6 Moving the transport
+### 9.6 One take at a time
 
-No new command. A click on the ruler is a position on the session timeline.
-The page finds the take it lies in and converts it to a take frame (9.1).
-If that take is not the selected one: `transport.stop` when playing, then
-`take.select` (both 5.4); then `transport.seek` with the frame. The playhead
-is drawn at the `pos` of `transport.take` (`recording_take` while recording)
-plus the running take frame.
+The page shows one take: `transport.take`, or `recording_take` while recording.
+It draws that take from 0 and leaves `pos` out; the session timeline stays what
+`transport.seek` with `timeline` and the members `take_start` and
+`timeline_end` (4.4) mean. A click on the ruler is a `transport.seek` with the
+frame. The playhead is the running take frame.

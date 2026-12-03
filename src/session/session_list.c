@@ -183,3 +183,22 @@ int bm_session_list_takes(const char *session_dir, bm_take_entry *out, int max)
     if (rc == BM_OK && l.n) qsort(l.items, l.n, l.size, by_number);
     return list_finish(&l, rc, out, max);
 }
+
+int bm_session_take_tracks(const char *take_dir, uint32_t *ids, int max)
+{
+    bm_json *v = read_json(take_dir, "take.json");
+    const bm_json *tracks = bm_json_get(v, "tracks");
+    int n = 0;
+    int64_t id;
+    if (bm_json_typeof(tracks) != BM_JSON_ARRAY) {
+        bm_json_free(v);
+        return BM_ERR_FORMAT;
+    }
+    for (size_t i = 0; i < bm_json_len(tracks); i++) {
+        if (!bm_json_int(bm_json_get(bm_json_at(tracks, i), "id"), 1, UINT32_MAX, &id)) continue;
+        if (n < max) ids[n] = (uint32_t)id;
+        n++;
+    }
+    bm_json_free(v);
+    return n;
+}

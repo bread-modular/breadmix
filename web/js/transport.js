@@ -20,6 +20,7 @@ export class Transport {
     $("toStart").onclick = () => this.seekTo(0);
     $("auto").onclick = () => app.run("transport.set", { automation: !store.transport.automation }, "Automation");
     $("take").onchange = () => app.run("take.select", { take: Number($("take").value) }, "Take").then((ok) => { if (!ok) this.takes(); });
+    $("takeDel").onclick = () => app.deleteTake(store.transport.take);
     $("soloOff").onclick = () => app.mixer.clearSolo();
     for (const id of ["sCpu", "sXrun", "sDrop", "sDisk", "sEngine"]) $(id).onclick = () => app.panel.show(id === "sEngine" ? "audio" : "status");
     this.#clock();
@@ -49,7 +50,9 @@ export class Transport {
     $("rec").disabled = t.state !== "stopped";
     $("play").disabled = rec || !t.take;
     $("toStart").disabled = !this.canSeek;
+    setTitle($("play"), t.take ? `Play take ${t.take} (Space)` : "Play (Space): there is no take");
     $("take").disabled = t.state !== "stopped";
+    $("takeDel").disabled = t.state !== "stopped" || !t.take;
     $("auto").classList.toggle("on", t.automation);
     $("auto").setAttribute("aria-pressed", t.automation);
     this.seek.setAttribute("aria-disabled", !this.canSeek);

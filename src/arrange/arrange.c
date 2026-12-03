@@ -10,6 +10,7 @@
 #include "breadmix/bm_arrange.h"
 
 #include "autoindex.h"
+#include "breadmix/bm_edits.h"
 #include "breadmix/bm_json.h"
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_rf64.h"
@@ -73,6 +74,7 @@ typedef struct take {
     cache_state auto_state;
     bm_ai   *ai;
     uint32_t auto_lanes;     /* of them, with changes: for the revision */
+    bm_edits edits;          /* what was deleted in it */
     uint32_t n_tracks;
     track    t[BM_MAX_TRACKS];
     own      o[BM_MAX_TRACKS];
@@ -124,6 +126,7 @@ struct bm_arrange {
 static void take_free(take *t)
 {
     bm_ai_close(t->ai);
+    bm_edits_free(&t->edits);
     free(t);
 }
 
@@ -135,8 +138,32 @@ static void take_unref(bm_arrange *a, take *t)
     if (last) take_free(t);
 }
 
-/* bm-peaks: the take leaves the list. */
-static void take_drop(bm_arrange *a, uint32_t i)
+static bool track_paths(const take *t, const track *tr, char audio[BM_PATH_LEN], char base[BM_PATH_LEN])
+{
+    char name[32];
+    snprintf(name, sizeof name, "track-%04u", (unsigned)tr->id);
+    return bm_path_join(audio, BM_PATH_LEN, t->dir, tr->file) &&
+           bm_path_join(base, BM_PATH_LEN, t->cache, name);
+}
+
+/* The cache of a take that was deleted: its three files per track, and
+ * nothing else that may lie there. */
+static void remove_cache(const take *t)
+{
+    char audio[BM_PATH_LEN], base[BM_PATH_LEN], path[BM_PATH_LEN + 8];
+    for (uint32_t i = 0; i < t->n_tracks; i++) {
+        if (!track_paths(t, &t->t[i], audio, base)) continue;
+        for (uint32_t L = 0; L < BM_PK_LEVELS; L++) {
+            snprintf(path, sizeof path, "%s.p%u", base, (unsigned)L);
+            (void)bm_fs_remove(path);
+        }
+    }
+    (void)bm_fs_remove(t->cache);
+}
+
+/* bm-peaks: the take leaves the list, because it was deleted or because the
+ * session was closed. */
+static void take_drop(bm_arrange *a, uint32_t i, bool deleted)
 {
     take *t = a->takes[i];
     for (uint32_t k = 0; k < t->n_tracks; k++) {
@@ -148,15 +175,8 @@ static void take_drop(bm_arrange *a, uint32_t i)
     a->n_takes--;
     a->rev++;
     bm_mutex_unlock(a->lock);
+    if (deleted) remove_cache(t);
     take_unref(a, t);
-}
-
-static bool track_paths(const take *t, const track *tr, char audio[BM_PATH_LEN], char base[BM_PATH_LEN])
-{
-    char name[32];
-    snprintf(name, sizeof name, "track-%04u", (unsigned)tr->id);
-    return bm_path_join(audio, BM_PATH_LEN, t->dir, tr->file) &&
-           bm_path_join(base, BM_PATH_LEN, t->cache, name);
 }
 
 /* Which tracks the take has, from its take.json. */
@@ -241,7 +261,15 @@ static void take_refresh(bm_arrange *a, take *t, const bm_take_entry *e)
             bm_mutex_unlock(a->lock);
         }
     }
+    /* What was deleted in it.  A file that cannot be read counts as none, as
+     * it does for playback, which tells the user. */
+    bm_edits edits;
+    (void)bm_edits_load(t->dir, &edits);
+    if (!bm_edits_equal(&edits, &t->edits)) changed = true;
+
     bm_mutex_lock(a->lock);
+    bm_edits old = t->edits;
+    t->edits = edits;
     /* The automation of a take that was cut short and not repaired is not
      * looked at either (its log may end anywhere): "none", not "building"
      * for ever.  Once it is repaired (or turns out to be the take that is
@@ -260,13 +288,14 @@ static void take_refresh(bm_arrange *a, take *t, const bm_take_entry *e)
     t->live = live;
     if (changed) a->rev++;
     bm_mutex_unlock(a->lock);
+    bm_edits_free(&old);
 }
 
 /* bm-peaks: looks at the session again. */
 static void scan(bm_arrange *a, const bm_arrange_state *st)
 {
     if (strcmp(st->session_dir, a->cur.session_dir) != 0)
-        while (a->n_takes) take_drop(a, a->n_takes - 1);
+        while (a->n_takes) take_drop(a, a->n_takes - 1, false);
     a->cur = *st;
     a->space_ns = 0;
 
@@ -286,7 +315,7 @@ static void scan(bm_arrange *a, const bm_arrange_state *st)
         while (k < n && (list[k].number != a->takes[i]->number ||
                          list[k].start_unix_ms != a->takes[i]->start_ms))
             k++;
-        if (k == n) take_drop(a, i);
+        if (k == n) take_drop(a, i, true);
     }
     for (int k = 0; k < n; k++) {
         uint32_t i = 0;
@@ -616,7 +645,7 @@ static void builder_thread(void *arg)
     }
     bm_mutex_unlock(a->lock);
     free(st);
-    while (a->n_takes) take_drop(a, a->n_takes - 1);
+    while (a->n_takes) take_drop(a, a->n_takes - 1, false);
 }
 
 /* ------------------------------------------------------------------------
@@ -683,6 +712,23 @@ static take *hold_take(bm_arrange *a, uint32_t number)
 static const char *const kind_names[] = { "track", "bus", "master" };
 static const char *const param_names[] = { "gain", "pan", "mute", "solo", "send" };
 
+/* The stretches that were deleted from a track, as [[from, to], ...]. */
+static void put_cuts(bm_json_out *o, const bm_edits *e, uint32_t track_id)
+{
+    bm_span *s;
+    const int n = bm_edits_spans(e, track_id, &s);
+    bm_json_key(o, "cuts");
+    bm_json_begin_array(o);
+    for (int i = 0; i < n; i++) {
+        bm_json_begin_array(o);
+        bm_json_put_uint(o, s[i].from);
+        bm_json_put_uint(o, s[i].to);
+        bm_json_end_array(o);
+    }
+    bm_json_end_array(o);
+    free(s);
+}
+
 static void put_lanes(bm_json_out *o, take *t, bm_ai *ai)
 {
     bm_ai_lane_info *info = ai ? malloc(LANES_MAX * sizeof *info) : NULL;
@@ -734,6 +780,8 @@ static void answer_layout(bm_arrange *a, bm_json_out *o, bm_arrange_reply *r)
         ai = t->ai;
         const uint32_t nt = tr ? t->n_tracks : 0;
         if (tr) memcpy(tr, t->t, sizeof t->t);
+        bm_edits edits;
+        if (!bm_edits_copy(&edits, &t->edits)) bm_edits_init(&edits);
         bm_mutex_unlock(a->lock);
         /* The take being recorded has no length in its files yet. */
         for (uint32_t k = 0; c.live && k < nt; k++)
@@ -757,9 +805,13 @@ static void answer_layout(bm_arrange *a, bm_json_out *o, bm_arrange_reply *r)
             put_kv_int(o, "channels", tr[k].channels);
             put_kv_str(o, "peaks", cache_names[tr[k].state]);
             put_kv_int(o, "frames", (int64_t)tr[k].frames);
+            put_cuts(o, &edits, tr[k].id);
             bm_json_end_object(o);
         }
         bm_json_end_array(o);
+        put_kv_int(o, "undo", edits.applied);
+        put_kv_int(o, "redo", edits.n - edits.applied);
+        bm_edits_free(&edits);
         put_kv_str(o, "auto", as == CACHE_FAILED ? "failed" : as == CACHE_NONE ? "none"
                               : as == CACHE_READY ? "ready" : "building");
         put_lanes(o, t, ai);

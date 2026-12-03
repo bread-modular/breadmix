@@ -76,7 +76,7 @@ export class TileStore {
     const rate = json.sample_rate || 48000, takes = (json.takes || []).map((t) => ({
       take: t.take, pos: t.pos, length: t.length, rate: t.sample_rate || rate, scale: rate / (t.sample_rate || rate),
       start_ms: t.start_ms, live: !!t.live, recovered: !!t.recovered, unfinished: !!t.recording && !t.live,
-      tracks: t.tracks || [], lanes: t.lanes || [], auto: t.auto,
+      tracks: t.tracks || [], lanes: t.lanes || [], auto: t.auto, undo: t.undo || 0, redo: t.redo || 0,
       autoKeys: new Map((t.lanes || []).map((l) => [laneKey(l), l.n])),
     }));
     // tiles of takes that are gone or changed their end are not valid any more

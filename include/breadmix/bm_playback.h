@@ -25,6 +25,7 @@
 
 #include "bm_automation.h"
 #include "bm_ctl.h"
+#include "bm_edits.h"
 #include "bm_model.h"
 #include "bm_types.h"
 
@@ -37,6 +38,10 @@ typedef struct bm_playback bm_playback;
 /* The last frames of a take are faded out over this time, so a take that
  * was stopped in the middle of a sound does not end with a click. */
 #define BM_PLAYBACK_TAIL_MS 10u
+
+/* What was deleted inside a take (bm_edits.h) is silence.  What is left
+ * fades out over this time before it and fades in over it behind it. */
+#define BM_PLAYBACK_CUT_FADE_MS 5u
 
 typedef struct bm_playback_config {
     uint32_t sample_rate;
@@ -67,6 +72,8 @@ typedef struct bm_take_info {
     uint32_t    n_short;         /* track files shorter than the take: the  */
                                  /* missing end plays as silence            */
     char        problem[96];     /* the first such file, for a message; ""  */
+    int         edits_error;     /* why edits.json could not be read (then  */
+                                 /* the take plays as it was recorded)      */
 } bm_take_info;
 
 /* What bm_playback_rt_read fills in. */
@@ -140,6 +147,15 @@ void bm_playback_close(bm_playback *pb);
  * yet queued.
  */
 void bm_playback_set_model(bm_playback *pb, const bm_model *model);
+
+/*
+ * Control thread, any time.  The cuts of the open take are now these
+ * (bm_playback_open reads them from the take's edits.json itself).  They
+ * hold for what is read from now on: what is in the ring already (up to
+ * ring_ms) plays as it was, unless a locate follows.  BM_ERR_NOMEM leaves
+ * the cuts as they were.
+ */
+int bm_playback_set_edits(bm_playback *pb, const bm_edits *edits);
 
 /*
  * GLUE, control thread, transport stopped.  Prepares to play from

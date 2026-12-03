@@ -218,4 +218,99 @@ BM_TEST(two_pages_drive_the_transport)
     teardown(&f);
 }
 
-BM_TEST_MAIN("pb-server", BM_CASE(two_pages_drive_the_transport))
+/* The layout of the arrangement view, once `undo` of take 1 is this. */
+static bm_json *layout_with(uint16_t port, double undo)
+{
+    for (int i = 0; i < 250; i++) {
+        tc_response r = tc_http(port, "GET", "/api/arrange", NULL);
+        bm_json *v = r.body ? bm_json_parse(r.body, r.body_len, NULL, 0) : NULL;
+        tc_response_free(&r);
+        if (v && tc_num(v, "takes.0.take") == 1 && tc_num(v, "takes.0.undo") == undo) return v;
+        bm_json_free(v);
+        bm_sleep_ns(20 * 1000000ull);
+    }
+    return NULL;
+}
+
+BM_TEST(deleting)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *a = tc_client(f.port), *b = tc_client(f.port);
+    BM_REQUIRE(a && b);
+    char cmd[200];
+
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.cut\",\"take\":1,\"from\":0"), "bad_request");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.cut\",\"take\":1,\"from\":0,\"to\":0"), "invalid");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.cut\",\"take\":1,\"from\":-4,\"to\":9"), "invalid");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.cut\",\"take\":1,\"from\":0,\"to\":9,\"tracks\":[]"), "invalid");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.cut\",\"take\":1,\"from\":0,\"to\":9,\"tracks\":3"), "bad_request");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.cut\",\"take\":1,\"from\":0,\"to\":9,\"tracks\":[\"x\"]"), "bad_request");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.cut\",\"take\":1,\"from\":0,\"to\":9,\"tracks\":[999]"), "not_found");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.cut\",\"take\":8,\"from\":0,\"to\":9"), "not_found");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.undo\",\"take\":1"), "not_found");
+    bm_json *v = layout_with(f.port, 0);
+    BM_REQUIRE(v != NULL);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "takes.0.tracks.0.cuts")), 0);
+    BM_CHECK(tc_path(v, "takes.0.tracks.0.cuts") != NULL);
+    bm_json_free(v);
+
+    /* Page A deletes; page B is told, and the layout has it. */
+    snprintf(cmd, sizeof cmd, "{\"op\":\"take.cut\",\"take\":1,\"from\":1000,\"to\":5000,\"tracks\":[%u,%u]",
+             (unsigned)f.id[1], (unsigned)f.id[3]);
+    BM_CHECK_STR(tc_result(a, cmd), "ack");
+    bm_json *m = tc_wait(b, "arrange", 5000);
+    BM_CHECK(m != NULL);
+    bm_json_free(m);
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"take.cut\",\"take\":1,\"from\":4000,\"to\":99999999"), "ack");
+    v = layout_with(f.port, 2);
+    BM_REQUIRE(v != NULL);
+    BM_CHECK_NEAR(tc_num(v, "takes.0.redo"), 0, 0);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "takes.0.tracks.1.cuts")), 1);
+    BM_CHECK_NEAR(tc_num(v, "takes.0.tracks.1.cuts.0.0"), 1000, 0);
+    BM_CHECK_NEAR(tc_num(v, "takes.0.tracks.1.cuts.0.1"), 3 * RATE, 0);
+    BM_CHECK_NEAR(tc_num(v, "takes.0.tracks.0.cuts.0.0"), 4000, 0);
+    BM_CHECK_NEAR(tc_num(v, "takes.0.length"), 3 * RATE, 0);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "takes.1.tracks.1.cuts")), 0);
+    bm_json_free(v);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.undo\",\"take\":1"), "ack");
+    v = layout_with(f.port, 1);
+    BM_REQUIRE(v != NULL);
+    BM_CHECK_NEAR(tc_num(v, "takes.0.redo"), 1, 0);
+    BM_CHECK_NEAR(tc_num(v, "takes.0.tracks.1.cuts.0.1"), 5000, 0);
+    bm_json_free(v);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.redo\",\"take\":1"), "ack");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.redo\",\"take\":1"), "not_found");
+
+    /* A whole take: not while it plays; then both pages see it go, its
+     * files and its waveforms as well. */
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.play\""), "ack");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.delete\",\"take\":1"), "state");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.stop\""), "ack");
+    char cache[BM_PATH_LEN], take[BM_PATH_LEN];
+    BM_REQUIRE(bm_path_join(cache, sizeof cache, f.root, "s/cache/peaks/0001"));
+    BM_REQUIRE(bm_path_join(take, sizeof take, f.root, "s/takes/0001"));
+    for (int i = 0; i < 250 && bm_fs_stat(cache, NULL) != BM_OK; i++) bm_sleep_ns(20 * 1000000ull);
+    BM_CHECK_EQ_I(bm_fs_stat(cache, NULL), BM_OK);
+    const char *res = "state";
+    for (int i = 0; i < 100 && !strcmp(res, "state"); i++) {      /* the engine fades out first */
+        bm_sleep_ns(20 * 1000000ull);
+        res = tc_result(a, "{\"op\":\"take.delete\",\"take\":1");
+    }
+    BM_CHECK_STR(res, "ack");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.delete\",\"take\":1"), "not_found");
+    BM_CHECK_EQ_I(bm_fs_stat(take, NULL), BM_ERR_NOT_FOUND);
+    for (int i = 0; i < 250 && bm_fs_stat(cache, NULL) == BM_OK; i++) bm_sleep_ns(20 * 1000000ull);
+    BM_CHECK_EQ_I(bm_fs_stat(cache, NULL), BM_ERR_NOT_FOUND);
+    bool gone = false;
+    for (int i = 0; i < 20 && !gone && (m = tc_wait(b, "takes", 2000)) != NULL; i++) {
+        gone = bm_json_len(bm_json_get(m, "takes")) == 1 && tc_num(m, "takes.0.take") == 2;
+        bm_json_free(m);
+    }
+    BM_CHECK(gone);
+    tc_ws_free(a);
+    tc_ws_free(b);
+    teardown(&f);
+}
+
+BM_TEST_MAIN("pb-server", BM_CASE(two_pages_drive_the_transport), BM_CASE(deleting))

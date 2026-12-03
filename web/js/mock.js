@@ -105,6 +105,15 @@ export class MockServer {
   // What fetch() would give for the arrangement routes (PROTOCOL.md 9).
   fetch(path) { return new Promise((r) => setTimeout(() => r(mockFetch(this, path)), 3)); }
 
+  // What was deleted inside a take (take.cut): { cuts: [{ from, to, tracks }], applied }
+  #edits(n) {
+    if (this.tr.state === "recording") throw new Fail("state", "not while recording");
+    const t = this.takes.find((x) => x.take === n);
+    if (!t) throw new Fail("not_found", `there is no take ${n}`);
+    return t.edits ??= { cuts: [], applied: 0 };
+  }
+  #edited() { this.arrangeRev = (this.arrangeRev ?? 0) + 1; this.#broadcast({ op: "arrange", rev: this.arrangeRev }); }
+
   // Test hook: every connection breaks.
   drop() { for (const c of [...this.clients]) c.close(); }
 
@@ -401,6 +410,19 @@ export class MockServer {
       this.#broadcast(this.#transport());
     },
     "take.export_midi": () => {},
+    "take.delete": (m) => {
+      this.#stopped();
+      const i = this.takes.findIndex((x) => x.take === m.take);
+      if (i < 0) throw new Fail("not_found", `there is no take ${m.take}`);
+      this.takes.splice(i, 1);
+      const t = this.takes[Math.min(i, this.takes.length - 1)];
+      if (this.tr.take === m.take) Object.assign(this.tr, { take: t?.take ?? 0, length: t?.length ?? 0, frame: 0 });
+      this.#broadcast({ op: "takes", takes: this.takes });
+      this.#broadcast(this.#transport());
+    },
+    "take.cut": (m) => { const e = this.#edits(m.take); e.cuts = [...e.cuts.slice(0, e.applied), { from: m.from, to: m.to, tracks: m.tracks }]; e.applied++; this.#edited(); },
+    "take.undo": (m) => { const e = this.#edits(m.take); if (!e.applied) throw new Fail("not_found", "nothing to undo"); e.applied--; this.#edited(); },
+    "take.redo": (m) => { const e = this.#edits(m.take); if (e.applied === e.cuts.length) throw new Fail("not_found", "nothing to redo"); e.applied++; this.#edited(); },
     "takes.get": (m, c) => { this.#send(c, { op: "takes", takes: this.takes }); },
 
     "midi.learn": (m) => {

@@ -386,7 +386,9 @@ BM_TEST(app_transport_preconditions)
     BM_CHECK_EQ_I(bm_app_record(f.app), BM_ERR_STATE);
     BM_CHECK_EQ_I(bm_app_play(f.app, 0), BM_ERR_STATE);
     BM_CHECK_EQ_I(bm_app_seek(f.app, 0), BM_ERR_STATE);
-    BM_CHECK_EQ_I(bm_app_take_select(f.app, 1), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_app_take_select(f.app, 1), BM_ERR_NOT_FOUND);   /* no session, no takes */
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 1), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 1, 0, 1, NULL, 0), BM_ERR_NOT_FOUND);
     BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);         /* stopping is always fine */
 
     BM_REQUIRE(bm_app_engine_start(f.app) == BM_OK);
