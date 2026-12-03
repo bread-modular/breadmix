@@ -382,9 +382,11 @@ loses at most a few seconds; tracks stay aligned whatever the disk does.
 - **Flushing.** Every 2 s (configurable) the thread hands every file's
   buffered samples to the OS, then rewrites each file's header with the
   current sizes and syncs the file (`bm_file_sync`). After a crash at most
-  the flush interval plus the ring content is missing. Four times per
-  interval the samples alone are handed to the OS (no sync), so a killed
-  process loses less than a power cut would.
+  the flush interval plus the ring content is missing. Between two files'
+  syncs the thread goes on taking records from the ring, and four times
+  per interval the samples alone are handed to the OS (no sync), so a slow
+  sync round does not fill the ring and a killed process loses less than a
+  power cut would.
 - **RF64.** A file starts as RIFF/WAVE with a `JUNK` chunk where `ds64` will
   be and is switched to RF64 in place when it passes 4 GiB (mono 24-bit at
   48 kHz: after 8.3 hours; stereo: 4.1 hours). Layout in SESSION_FORMAT.md.

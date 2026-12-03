@@ -326,20 +326,38 @@ static void check_space(bm_recorder *r)
     }
 }
 
+/* Hands what every writer has buffered to the OS (no header, no sync).
+ * False, and the take is over, if a write failed. */
+static bool drain_writers(bm_recorder *r)
+{
+    for (uint32_t t = 0; t < r->n_tracks; t++) {
+        int rc = bm_rf64_drain(r->w[t]);
+        if (rc != BM_OK) {
+            take_abort(r, rc, false);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool drain_ring(bm_recorder *r, uint64_t limit, uint32_t max_records);
+
 /*
  * Every flush interval: samples to the OS, headers up to date, files
  * synced.  From then on a crash or a power cut cannot take those frames
  * away.
  *
- * All files get their samples first (plain writes, quick) and only then
- * are synced one after the other (slow): if the process is killed during
- * the syncs, no file is a whole flush interval behind the others, and the
- * common length the recovery pass cuts to is the newest one.
+ * The syncs are the slow part, and there is one per file.  Before each of
+ * them everything that has arrived meanwhile is taken from the ring and
+ * handed to the OS for ALL files.  So the ring is emptied between two
+ * syncs (a slow round does not add up to an overflow), and if the process
+ * is killed during the round no file is further behind than one sync took:
+ * the common length the recovery pass cuts to is the newest one.
  *
  * Four times per interval the samples alone go to the OS.  That costs a
  * write per file and no disk access (the kernel keeps them until the next
  * sync), and it means that a killed process, as opposed to a power cut,
- * loses a quarter of the interval and not all of it.
+ * loses about a quarter of the interval and not all of it.
  */
 static void periodic(bm_recorder *r)
 {
@@ -349,25 +367,24 @@ static void periodic(bm_recorder *r)
     if (now - r->last_flush_ns >= interval) {
         r->last_flush_ns = now;
         r->last_drain_ns = now;
-        int rc = BM_OK;
-        for (uint32_t t = 0; rc == BM_OK && t < r->n_tracks; t++) rc = bm_rf64_drain(r->w[t]);
-        for (uint32_t t = 0; rc == BM_OK && t < r->n_tracks; t++) rc = bm_rf64_flush(r->w[t]);
-        if (rc != BM_OK) {
-            take_abort(r, rc, false);
-            return;
+        for (uint32_t t = 0; t < r->n_tracks; t++) {
+            if (t > 0) {
+                drain_ring(r, UINT64_MAX, 4 * RECORDS_PER_ROUND);
+                if (r->failed) return;
+            }
+            if (!drain_writers(r)) return;
+            int rc = bm_rf64_flush(r->w[t]);          /* header + sync */
+            if (rc != BM_OK) {
+                take_abort(r, rc, false);
+                return;
+            }
         }
         check_space(r);
         return;
     }
     if (now - r->last_drain_ns >= interval / 4) {
         r->last_drain_ns = now;
-        for (uint32_t t = 0; t < r->n_tracks; t++) {
-            int rc = bm_rf64_drain(r->w[t]);
-            if (rc != BM_OK) {
-                take_abort(r, rc, false);
-                return;
-            }
-        }
+        if (!drain_writers(r)) return;
     }
     if (r->bytes_since_check >= r->reserve / 4) {
         /* Faster than real time (tests, soak): the disk could fill up

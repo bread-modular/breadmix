@@ -584,11 +584,13 @@ BM_TEST(start_refuses_bad_specs)
 BM_TEST(overload_gaps_are_silence_and_tracks_stay_aligned)
 {
     disk_reset();
-    atomic_store(&g_disk.sync_sleep_us, 15000);
+    atomic_store(&g_disk.sync_sleep_us, 60000);
     fix f;
     /* 6 channels in 4 files.  The ring holds 75 blocks; blocks arrive about
-     * every half millisecond; every flush stalls the disk thread for 4
-     * syncs x 15 ms, in which about 120 blocks arrive. */
+     * every half millisecond; every sync stalls the disk thread for 60 ms,
+     * in which about 120 blocks arrive.  (Between two syncs the disk
+     * thread empties the ring, so it is the single sync that must be too
+     * long, not the round of four.) */
     BM_REQUIRE(fix_open(&f, 4, 0xA, 24, 400, 25));
     disk_install();
     BM_REQUIRE(bm_recorder_start(f.r, &f.spec) == BM_OK);
