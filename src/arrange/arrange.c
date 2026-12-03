@@ -278,9 +278,9 @@ static void scan(bm_arrange *a, const bm_arrange_state *st)
             break;
         }
         bm_mutex_lock(a->lock);
-        memcpy(more, a->takes, i * sizeof *more);
+        for (uint32_t m = 0; m < i; m++) more[m] = a->takes[m];
         more[i] = t;
-        memcpy(more + i + 1, a->takes + i, (a->n_takes - i) * sizeof *more);
+        for (uint32_t m = i; m < a->n_takes; m++) more[m + 1] = a->takes[m];
         take **old = a->takes;
         a->takes = more;
         a->n_takes++;
@@ -1038,6 +1038,22 @@ bool bm_arrange_submit(bm_arrange *a, const bm_arrange_query *q)
     bm_mutex_unlock(a->lock);
     if (!ok) free(j);
     return ok;
+}
+
+void bm_arrange_cancel(bm_arrange *a, uint64_t tag)
+{
+    job *gone = NULL;
+    bm_mutex_lock(a->lock);
+    for (job **at = &a->jobs; *at; at = &(*at)->next)
+        if ((*at)->q.tag == tag) {
+            gone = *at;
+            *at = gone->next;
+            if (!gone->next) a->jobs_end = at;
+            a->n_jobs--;
+            break;
+        }
+    bm_mutex_unlock(a->lock);
+    free(gone);
 }
 
 bool bm_arrange_collect(bm_arrange *a, bm_arrange_reply *out)

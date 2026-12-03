@@ -203,6 +203,11 @@ bool bm_server_arrange_route(bm_server *s, bm_conn *c, const bm_http_request *re
     return true;
 }
 
+void bm_server_arrange_cancel(bm_server *s, const bm_conn *c)
+{
+    if (s->arrange) bm_arrange_cancel(s->arrange->a, c->tag);
+}
+
 /* ------------------------------------------------------------------------
  * Every round of the server thread
  * --------------------------------------------------------------------- */

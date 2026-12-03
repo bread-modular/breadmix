@@ -104,6 +104,10 @@ typedef struct bm_arrange_reply {
 /* Queues a query for the bm-view thread.  False when its queue is full. */
 bool bm_arrange_submit(bm_arrange *a, const bm_arrange_query *q);
 
+/* Nobody waits for this answer any more: if it has not been started it never
+ * will be, otherwise it arrives and is thrown away by the receiver. */
+void bm_arrange_cancel(bm_arrange *a, uint64_t tag);
+
 /* The next finished answer, if any.  Never waits. */
 bool bm_arrange_collect(bm_arrange *a, bm_arrange_reply *out);
 

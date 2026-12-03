@@ -180,6 +180,8 @@ void bm_server_arrange_destroy(bm_server *s);
 void bm_server_arrange_changed(bm_server *s);
 /* True if the path was one of ours (and is answered, or being worked on). */
 bool bm_server_arrange_route(bm_server *s, bm_conn *c, const bm_http_request *req);
+/* The client of a waiting request has gone. */
+void bm_server_arrange_cancel(bm_server *s, const bm_conn *c);
 /* Once a round: tells the pages of changes, sends finished answers. */
 void bm_server_arrange_tick(bm_server *s);
 

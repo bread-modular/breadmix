@@ -480,7 +480,7 @@ void bm_conn_read(bm_server *s, bm_conn *c)
     /* At most 64 KiB per round, so that one busy client cannot keep the
      * others waiting. */
     for (int i = 0; i < 4 && !c->dead; i++) {
-        if (c->mode == BM_CONN_RESPOND || c->mode == BM_CONN_WAIT) return;
+        if (c->mode == BM_CONN_RESPOND) return;
         if (c->mode == BM_CONN_REQUEST) {
             int64_t n = bm_socket_recv(c->sock, c->in + c->in_len, BM_HTTP_MAX_HEAD - c->in_len);
             if (n == BM_ERR_WOULD_BLOCK) return;
@@ -497,9 +497,11 @@ void bm_conn_read(bm_server *s, bm_conn *c)
         if (n == BM_ERR_WOULD_BLOCK) return;
         if (n < 0) {
             c->dead = true;
+            if (c->mode == BM_CONN_WAIT) bm_server_arrange_cancel(s, c);
             return;
         }
         c->last_rx_ns = s->now_ns;
+        if (c->mode == BM_CONN_WAIT) return;   /* nothing more to say after a request */
         if (c->mode == BM_CONN_WS) ws_input(s, c, buf, (size_t)n);
         if (c->out_bytes > BM_OUT_PAUSE) return;
     }
@@ -508,7 +510,7 @@ void bm_conn_read(bm_server *s, bm_conn *c)
 uint8_t bm_conn_wants(const bm_conn *c)
 {
     uint8_t want = 0;
-    if (c->mode == BM_CONN_REQUEST || c->mode == BM_CONN_LINGER ||
+    if (c->mode == BM_CONN_REQUEST || c->mode == BM_CONN_LINGER || c->mode == BM_CONN_WAIT ||
         (c->mode == BM_CONN_WS && c->out_bytes <= BM_OUT_PAUSE))
         want |= BM_POLL_READ;
     if (c->out_head || c->file_left) want |= BM_POLL_WRITE;
