@@ -307,6 +307,7 @@ BM_TEST(levels_are_clamped_and_dangling_references_dropped)
 {
     fixture f;
     BM_REQUIRE(setup(&f));
+    bm_log_set_level(BM_LOG_ERROR);   /* it warns about each, as it should */
     BM_CHECK_EQ_I(load_text(&f,
         "{\"format\":1,\"buses\":[{\"id\":5,\"gain\":1e300,\"pan\":-7}],"
         "\"tracks\":[{\"id\":3,\"gain\":-1e300,\"pan\":2,\"name\":"
@@ -318,6 +319,7 @@ BM_TEST(levels_are_clamped_and_dangling_references_dropped)
         "{\"port\":\"\",\"channel\":0,\"cc\":2,\"t\":\"track\",\"id\":3,\"p\":\"send\",\"bus\":6},"
         "{\"port\":\"\",\"channel\":0,\"cc\":3,\"t\":\"master\",\"p\":\"pan\"},"
         "{\"port\":\"\",\"channel\":0,\"cc\":4,\"t\":\"track\",\"id\":3,\"p\":\"gain\"}]}}"), BM_OK);
+    bm_log_set_level(BM_LOG_INFO);
     BM_REQUIRE(f.b->n_buses == 1 && f.b->n_tracks == 1);
     BM_CHECK(f.b->buses[0].gain_db == BM_GAIN_MAX_DB && f.b->buses[0].pan == -1.0f);
     BM_CHECK(f.b->tracks[0].gain_db == BM_GAIN_MIN_DB && f.b->tracks[0].pan == 1.0f);
