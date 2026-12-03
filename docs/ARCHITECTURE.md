@@ -608,23 +608,86 @@ SESSION_FORMAT.md.
   (SESSION_FORMAT.md). The log is the master copy; the `.mid` is for other
   programs and has 7-bit values.
 
-### 11.4 Playback (phase g)
+### 11.4 Playback and the transport (phase g)
 
-- A disk reader thread streams the selected take's files (matched to the
-  current tracks by track id) into a ring, in block-sized records stamped
-  with their take frame; `bm_playback_rt_read` takes the record for the
-  current position. If it is not there the block is silent, an underrun is
-  counted and the position keeps moving; late records are skipped.
-- The same thread reads the automation log ahead and pushes each event into
-  the engine's timed queue, converted from ids to slots, stamped with its
-  take frame and the play epoch.
-- **Seek**: stop, `bm_playback_locate(frame, new epoch)` (which queues the
-  automation *state* at that frame, then what follows), play.
-- A track plays the take only if its source is `take` and the take has a
-  file for it; otherwise live input or silence, so inputs can be monitored
-  while a take plays.
+**The transport** (`bm_transport.h`, `src/transport/transport.c`) is the one
+place where stopped, playing and recording and the ways between them are
+defined. It is pure logic that `bm_app` owns and steps under its lock. It
+keeps three things apart: what the realtime thread is doing (as its events
+have told), the one command that is in flight, and what was asked for last.
+Commands only change what is wanted, or are refused; `bm_tp_next` names the
+one thing to do now; nothing is sent while a command is in flight. Any order
+of commands from any number of pages therefore ends with the engine doing
+what was asked last (`tests/test_transport.c` drives 300 000 random commands
+against a simulated engine). There is no overdubbing: record is accepted
+only from a full stop, play and seek are refused while recording.
+
+**Disk streaming** (`bm_playback.h`, `src/playback/playback.c`).
+- A reader thread streams the selected take's files (matched to the current
+  tracks by track id) into one lock-free ring, in block-sized records
+  stamped with their take frame, two seconds ahead. All tracks of a block
+  are in one record, so they cannot drift apart. `bm_playback_rt_read`
+  takes the record for the current position: no disk, no lock, no
+  allocation. Memory does not grow with the take (the ring, one read
+  buffer); a file is never loaded.
+- **Seek** is stop, locate, play: the ring may only be refilled while
+  nobody reads. `bm_playback_locate_begin` tells the reader thread where to
+  go; the play starts when 60 ms are buffered (`bm_tp`'s WAIT step; a disk
+  that does not deliver within the patience is not waited for: the play
+  starts with silence). A seek is a `pread` at an offset computed from the
+  frame: RIFF and RF64 files have the same 128-byte header, so the cost does
+  not depend on the position or the length.
+- **Underrun**: if the record for a block is not there, the block is silent,
+  `underruns` / `underrun_frames` count it and the position keeps moving.
+  Records that arrive too late are skipped by their stamp, so the take is
+  in sync again as soon as the reader has caught up; the first block after
+  a gap fades in. A read error is counted (`read_errors`) and that file is
+  silent for the stretch; the other tracks go on.
+- A track file that is missing, is not a track file, belongs to another
+  take or is shorter than the take plays as silence where there is nothing
+  (`bm_take_info.n_unreadable`, `n_short`, `problem`). The last 10 ms of a
+  take are faded out.
 - A take whose sample rate differs from the engine's is refused
-  (`BM_ERR_UNSUPPORTED`).
+  (`BM_ERR_UNSUPPORTED`); nothing is converted in this version.
+- Several takes: `bm_app` keeps the session timeline (takes end to end in
+  ascending number, PROTOCOL.md 9.1) and plays one take at a time; a
+  position on the timeline is a take and a frame in it.
+
+**Sample accuracy and fades** (`bm_source_fade.h`, `src/engine/engine.c`).
+A play starts every take track on the same frame of the same block. A
+track's source is live × g_live + take × g_take + previous input × g_old,
+each g moving in a straight line over 10 ms: a fade-in at play, a fade-out
+before the transport stops (the stop is carried out when it is over), a
+crossfade when the source switch is thrown or a track's input is changed,
+and a fade of a removed track's signal while the mixer fades the strip.
+While nothing moves the mixer is handed the buffers themselves.
+
+**Automation replay** (`src/playback/replay_log.c`).
+- The reader thread also reads the take's `automation.bmal` ahead and pushes
+  each change into the engine's timed queue, converted from ids to slots,
+  stamped with its take frame and the play epoch; the engine hands it to
+  the mixer with the engine frame of that sample (5.2). The reader is the
+  queue's only producer.
+- **State after a seek**: the last key frame group at or before the frame
+  (found by bisection; records have one size) plus the records up to the
+  frame. At most one key frame interval is read, whatever the length of the
+  take. A locate queues that state first, so a play begins with the take's
+  values on its first sample. A seek that no play follows (and
+  `take.select`) applies the same state at once (`show_state_at_locked` in
+  `app.c`), so the mixer and the pages show the mix of that place.
+- The engine reports each replayed change back (`BM_EVT_PARAM`); `bm_app`
+  puts it into the model and tells the clients (`src` = `auto`).
+- **A parameter moved by hand while it is replayed** (page or MIDI
+  controller) belongs to the user from that moment: the engine drops the
+  take's later changes of that one parameter until the next play or seek,
+  which begin with the take's values again (`rt_override_word` in
+  `engine.c`, `held_*` in `app.c`).
+- Replayed changes are not captured again; with `transport.set`
+  `automation: false` nothing is replayed and a seek moves no fader.
+
+**Live listening.** A track plays the take only if its source is `take`,
+a take is playing and the take has a file for it; a track on `live` gets
+its input at all times: stopped, recording, and while a take plays.
 
 ## 12. Insert slots
 
@@ -712,7 +775,7 @@ wildcard, so nobody needs to edit it.
 | **d** server, JSON, sessions | `include/breadmix/bm_server.h`, `bm_json.h`, `bm_session.h`, `src/server/`, `src/json/`, `src/session/`, `tests/test_json*.c`, `test_session*.c`, `test_http*.c`, `test_ws*.c`, `test_sha1*.c`, `test_base64*.c`, `test_server*.c` | `src/server/server_stub.c`, `src/json/json_stub.c`, `src/session/session_stub.c` |
 | **e** web UI | `web/` | `web/index.html` (placeholder) |
 | **f** MIDI, learn, automation, `.mid` (done) | `include/breadmix/bm_midi.h`, `bm_automation.h`, `src/midi/`, `src/automation/`, `src/os/linux/midi/`, `tests/test_midi*.c`, `tests/test_automation*`, `tests/os/linux/test_rawmidi*.c`, `tests/os/posix/test_automation*.c` | — (replaced) |
-| **g** playback | `include/breadmix/bm_playback.h`, `src/playback/`, `tests/test_playback*.c` | `src/playback/playback_stub.c` |
+| **g** playback, transport | `include/breadmix/bm_playback.h`, `bm_transport.h`, `bm_source_fade.h`, `src/playback/`, `src/transport/`, `tests/test_playback*.c`, `test_transport.c`, `test_source_fade.c`, `tests/web/transport.mjs` | — (`src/playback/playback.c` replaced the stub) |
 | **h** integration, soak | `src/engine/`, `src/daemon/`, `include/breadmix/bm_engine.h`, `bm_app.h`, `tests/test_engine.c`, `tests/test_app.c`, `tests/test_integration*.c`, `tests/test_soak*.c`, `tools/`, and from then on the Makefile and the shared headers | — |
 
 Every phase may also write `docs/notes/<phase>-*.md` (its own notes; see
@@ -759,7 +822,8 @@ src/mixer/       mixer                                                    [b]
 src/recorder/    recorder, RF64, recovery                                 [c]
 src/json/ src/session/ src/server/                                        [d]
 src/midi/ src/automation/                                                 [f]
-src/playback/                                                             [g]
+src/playback/    disk streaming, automation log reader                    [g]
+src/transport/   transport states, source fades                           [g]
 src/engine/      realtime engine (engine.c), controller (app.c)           [1 → h]
 src/daemon/      breadmixd main()                                         [1 → h]
 web/             the UI page                                              [e]
