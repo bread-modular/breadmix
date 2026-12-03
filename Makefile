@@ -73,10 +73,25 @@ TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%)
 LIB         := $(BUILD)/libbreadmix.a
 DAEMON      := $(BUILD)/breadmixd
 
-.PHONY: all test tests lint san tsan soak test-long clean
+.PHONY: all test tests lint san tsan soak test-long run clean
 .DEFAULT_GOAL := all
 
 all: $(LIB) $(DAEMON) tests
+
+# `make run`: the daemon on this machine's sound card, and its page in the
+# browser.  The page comes up also when the card cannot be opened (another
+# program holds it): the card is then chosen in the page's side panel.
+#   make run RUN_BACKEND=dummy      test signals instead of a sound card
+#   make run PORT=9000 RUN_ARGS="--sessions /mnt/takes --tracks 16"
+#   make run OPEN=                  do not start a browser
+RUN_BACKEND ?= $(if $(filter Linux,$(UNAME_S)),alsa,dummy)
+PORT        ?= 8686
+RUN_ARGS    ?=
+OPEN        ?= $(firstword $(shell command -v xdg-open) $(shell command -v open))
+run: $(DAEMON)
+	@echo "BreadMix: http://127.0.0.1:$(PORT)/   (Ctrl-C ends it)"
+	@if [ -n "$(OPEN)" ]; then (sleep 1; $(OPEN) http://127.0.0.1:$(PORT)/ >/dev/null 2>&1 || true) & fi; \
+	exec $(DAEMON) --backend $(RUN_BACKEND) --port $(PORT) --web web $(RUN_ARGS)
 
 tests: $(TEST_BINS)
 
