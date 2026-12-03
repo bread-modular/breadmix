@@ -39,6 +39,8 @@ typedef struct options {
     unsigned    rate;
     unsigned    block;
     unsigned    port;
+    const char *midi_file;     /* dummy backend: bytes appended to it are MIDI input */
+    bool        tracks_given;
     bool        server;
     bool        exercise;
     bool        verbose;
@@ -58,7 +60,7 @@ static void usage(FILE *f)
         "  --device ID        clock master, drives the outputs   (default: the backend's)\n"
         "  --extra ID         a further input card, on its own clock; may be repeated\n"
         "  --duration SECS    stop after this much audio; 0 = run until Ctrl-C  (default: 0)\n"
-        "  --tracks N         tracks to create, 0..%d            (default: 8)\n"
+        "  --tracks N         tracks to create, 0..%d            (default: one per input, at most 8)\n"
         "  --inputs N         dummy backend: input channels      (default: one per track)\n"
         "  --signal NAME      dummy backend: sine | counter | noise | impulse | silence\n"
         "  --rate HZ          sample rate                        (default: %u)\n"
@@ -68,6 +70,8 @@ static void usage(FILE *f)
         "  --web DIR          directory with the web UI          (default: web)\n"
         "  --sessions DIR     where sessions are kept            (default: ~/BreadMix)\n"
         "  --exercise         keep moving faders while running (soak tests)\n"
+        "  --midi-file FILE   dummy backend: bytes appended to FILE arrive as MIDI input\n"
+        "                     on port dummy-midi:0 (tests drive learn and controllers so)\n"
         "  --verbose          a status line every second\n"
         "  --quiet            errors only\n"
         "  --help, --version\n",
@@ -123,7 +127,8 @@ static int parse_args(int argc, char **argv, options *o)
             took = true;
         }
         else if (!strcmp(a, "--duration")) { ok = parse_seconds(val, &o->duration); took = true; }
-        else if (!strcmp(a, "--tracks")) { ok = parse_unsigned(val, BM_MAX_TRACKS, &o->tracks); took = true; }
+        else if (!strcmp(a, "--tracks")) { ok = parse_unsigned(val, BM_MAX_TRACKS, &o->tracks); o->tracks_given = true; took = true; }
+        else if (!strcmp(a, "--midi-file")) { o->midi_file = val; took = true; }
         else if (!strcmp(a, "--inputs")) { ok = parse_unsigned(val, BM_MAX_INPUTS, &o->inputs); took = true; }
         else if (!strcmp(a, "--rate")) { ok = parse_unsigned(val, 768000, &o->rate); took = true; }
         else if (!strcmp(a, "--block")) { ok = parse_unsigned(val, BM_MAX_BLOCK, &o->block); took = true; }
@@ -159,6 +164,26 @@ static const char *transport_name(uint32_t state)
 {
     return state == BM_TRANSPORT_RECORDING ? "recording"
          : state == BM_TRANSPORT_PLAYING   ? "playing" : "stopped";
+}
+
+/* Fast mode: the stream goes only as fast as the disk takes a recording
+ * (bm_audio_dummy.h, `throttle`).  Called on the backend's thread between
+ * blocks; looks at the recorder every so often. */
+typedef struct pace {
+    bm_app  *app;
+    uint32_t calls;
+    bool     full;
+} pace;
+
+static bool pace_throttle(void *user)
+{
+    pace *p = user;
+    if (!p->app) return true;
+    if (!p->full && p->calls++ % 32u) return true;
+    static bm_status st;                  /* this thread's alone */
+    bm_app_get_status(p->app, &st);
+    p->full = st.rec.active && st.rec.ring_fill > 0.5f;
+    return !p->full;
 }
 
 int main(int argc, char **argv)
@@ -198,12 +223,17 @@ int main(int argc, char **argv)
     bm_log_set_level(o.quiet ? BM_LOG_ERROR : o.verbose ? BM_LOG_DEBUG : BM_LOG_INFO);
     bm_platform_init();
     bm_platform_install_stop_handler();
+    /* Where the system allows it, nothing of this process is ever paged
+     * out or mapped late.  Where it does not, every buffer of the audio
+     * thread has been touched before the stream starts all the same. */
+    if (!fast && bm_mem_lock_all() == BM_OK) bm_log(BM_LOG_DEBUG, "memory locked");
 
     /* ---- the audio backend ---- */
     const uint64_t want_frames = (uint64_t)(o.duration * (double)o.rate + 0.5);
     const uint64_t total_frames = (want_frames + o.block - 1) / o.block * o.block;
 
     bm_audio_backend *audio;
+    static pace pacer;
     if (dummy) {
         bm_dummy_options d;
         memset(&d, 0, sizeof d);
@@ -212,6 +242,8 @@ int main(int argc, char **argv)
         d.n_devices = 1;
         d.in_channels[0] = (uint16_t)(o.inputs ? o.inputs : (o.tracks ? o.tracks : 2));
         d.total_frames = total_frames;
+        d.throttle = pace_throttle;
+        d.throttle_user = &pacer;
         audio = bm_audio_dummy_create(&d);
     } else {
         audio = bm_audio_backend_create(o.backend);
@@ -221,6 +253,10 @@ int main(int argc, char **argv)
         return 1;
     }
     bm_midi_backend *midi = bm_midi_backend_create(dummy ? "dummy" : bm_audio_backend_native_name());
+    if (o.midi_file && (!dummy || bm_midi_dummy_follow(midi, o.midi_file) != BM_OK)) {
+        bm_log(BM_LOG_ERROR, "--midi-file needs --backend dummy and a file that can be read");
+        return 1;
+    }
 
     /* ---- the controller ---- */
     bm_app_config app_cfg = { audio, midi, o.sessions_root };
@@ -229,6 +265,7 @@ int main(int argc, char **argv)
         bm_log(BM_LOG_ERROR, "out of memory");
         return 1;
     }
+    pacer.app = app;
     int exit_code = 0;
     bm_server *server = NULL;
     uint32_t track_ids[BM_MAX_TRACKS];
@@ -274,6 +311,7 @@ int main(int argc, char **argv)
             if (!strcmp(dev[i].id, o.extra[k]) && n_used < BM_MAX_DEVICES) used[n_used++] = &dev[i];
     }
     for (unsigned k = 0; k < n_used; k++) total_in += used[k]->in_channels;
+    if (!o.tracks_given && !dummy && o.tracks > total_in) o.tracks = total_in;
     int rc = bm_app_set_settings(app, &settings);
 
     /* One mono track per input, master's first, wrapping around. */
@@ -293,17 +331,24 @@ int main(int argc, char **argv)
         if (rc == BM_OK) n_tracks++;
     }
     if (rc == BM_OK) rc = bm_app_engine_start(app);
-    if (rc != BM_OK) {
+    bm_audio_stream_info info;
+    bm_app_get_stream_info(app, &info);
+    if (rc == BM_OK) {
+        bm_log(BM_LOG_INFO, "%s backend, %s: %u Hz, block %u, %u in, %u out, %u tracks",
+               o.backend, dummy ? o.mode : "realtime", (unsigned)info.sample_rate,
+               (unsigned)info.block_frames, (unsigned)info.n_in, (unsigned)info.n_out, n_tracks);
+    } else if (o.server && total_frames == 0) {
+        /* The sound card is held by another program, or is not the one
+         * that was meant: the page is where that is seen and put right
+         * (side panel, Audio: choose the card, Start). */
+        bm_log(BM_LOG_WARN, "the audio engine is not running: %s; choose the sound card in "
+               "the page's side panel (Audio) and start it there", bm_strerror(rc));
+        info.sample_rate = o.rate;
+    } else {
         bm_log(BM_LOG_ERROR, "cannot start the audio engine: %s", bm_strerror(rc));
         exit_code = 1;
         goto done;
     }
-
-    bm_audio_stream_info info;
-    bm_app_get_stream_info(app, &info);
-    bm_log(BM_LOG_INFO, "%s backend, %s: %u Hz, block %u, %u in, %u out, %u tracks",
-           o.backend, dummy ? o.mode : "realtime", (unsigned)info.sample_rate,
-           (unsigned)info.block_frames, (unsigned)info.n_in, (unsigned)info.n_out, n_tracks);
 
     /* ---- the web server ---- */
     if (o.server) {
