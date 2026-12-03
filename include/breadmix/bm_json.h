@@ -81,6 +81,11 @@ bm_json_out *bm_json_out_create(void);
 void bm_json_out_destroy(bm_json_out *o);   /* NULL is allowed */
 void bm_json_out_clear(bm_json_out *o);     /* reuse for the next message */
 
+/* For files people may read: the members of the outermost `levels` levels
+ * go on lines of their own, indented.  0 (the default) = one line.  Kept by
+ * clear. */
+void bm_json_out_indent(bm_json_out *o, unsigned levels);
+
 /*
  * Commas and colons are inserted automatically.  A call that would make the
  * text invalid (a value without a key in an object, a second root, an

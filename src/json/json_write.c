@@ -17,6 +17,7 @@ struct bm_json_out {
     bool     error;
     bool     have_root;
     unsigned depth;
+    unsigned indent;           /* levels written with line breaks */
     /* Per open level: is it an object, does it have a member already, and
      * (object) was a key written whose value is still missing. */
     struct {
@@ -42,6 +43,11 @@ void bm_json_out_clear(bm_json_out *o)
     o->error = false;
     o->have_root = false;
     o->depth = 0;
+}
+
+void bm_json_out_indent(bm_json_out *o, unsigned levels)
+{
+    o->indent = levels;
 }
 
 /* Keeps room for a 0 byte after the text. */
@@ -73,6 +79,14 @@ static void append(bm_json_out *o, const char *s, size_t n)
     o->len += n;
 }
 
+/* A new line for what comes next in, or closes, the level `depth`. */
+static void line_break(bm_json_out *o, unsigned depth, unsigned spaces)
+{
+    if (depth > o->indent) return;
+    append(o, "\n", 1);
+    while (spaces--) append(o, "  ", 2);
+}
+
 /* Called before every value: the comma, and the checks. */
 static bool before_value(bm_json_out *o)
 {
@@ -88,6 +102,7 @@ static bool before_value(bm_json_out *o)
         return !o->error;
     }
     if (o->level[o->depth - 1].filled) append(o, ",", 1);
+    line_break(o, o->depth, o->depth);
     o->level[o->depth - 1].filled = true;
     return !o->error;
 }
@@ -114,6 +129,7 @@ static void end(bm_json_out *o, bool object)
         o->error = true;
         return;
     }
+    if (o->level[o->depth - 1].filled) line_break(o, o->depth, o->depth - 1);
     o->depth--;
     append(o, object ? "}" : "]", 1);
 }
@@ -177,6 +193,7 @@ void bm_json_key_n(bm_json_out *o, const char *key, size_t len)
         return;
     }
     if (o->level[o->depth - 1].filled) append(o, ",", 1);
+    line_break(o, o->depth, o->depth);
     o->level[o->depth - 1].filled = true;
     o->level[o->depth - 1].after_key = true;
     append_quoted(o, key, len);

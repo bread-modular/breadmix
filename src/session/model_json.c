@@ -1,0 +1,176 @@
+/* model_json.c - see model_json.h. */
+#include "model_json.h"
+
+#include "../json/utf8.h"
+
+#include <string.h>
+
+static const char *const kind_names[] = { "track", "bus", "master" };
+
+/* Indexed by bm_param. */
+static const char *const param_names[BM_PARAM_COUNT_] = {
+    "gain", "pan", "mute", "solo", "send", "send_pre", "to_master", "source", "arm"
+};
+
+const char *bm_strip_kind_name(uint8_t kind)
+{
+    return kind < BM_ARRAY_LEN(kind_names) ? kind_names[kind] : NULL;
+}
+
+bool bm_strip_kind_parse(const char *name, bm_strip_kind *out)
+{
+    for (size_t i = 0; i < BM_ARRAY_LEN(kind_names); i++)
+        if (strcmp(name, kind_names[i]) == 0) {
+            *out = (bm_strip_kind)i;
+            return true;
+        }
+    return false;
+}
+
+const char *bm_param_name(uint8_t param)
+{
+    return param < BM_ARRAY_LEN(param_names) ? param_names[param] : NULL;
+}
+
+bool bm_param_parse(const char *name, bm_param *out)
+{
+    for (size_t i = 0; i < BM_ARRAY_LEN(param_names); i++)
+        if (strcmp(name, param_names[i]) == 0) {
+            *out = (bm_param)i;
+            return true;
+        }
+    return false;
+}
+
+bool bm_param_is_switch(bm_param p)
+{
+    return p != BM_PARAM_GAIN && p != BM_PARAM_PAN && p != BM_PARAM_SEND;
+}
+
+bool bm_param_is_send(bm_param p)
+{
+    return p == BM_PARAM_SEND || p == BM_PARAM_SEND_PRE;
+}
+
+void bm_utf8_copy(char *dst, const char *src, size_t dstlen)
+{
+    if (dstlen == 0) return;
+    size_t n = strlen(src), fit = 0;
+    while (fit < n) {
+        size_t k = bm_utf8_seq(src + fit, n - fit);
+        if (k == 0) k = 1;   /* not our problem here; the writer replaces it */
+        if (fit + k >= dstlen) break;
+        fit += k;
+    }
+    memcpy(dst, src, fit);
+    dst[fit] = '\0';
+}
+
+/* ------------------------------------------------------------------------
+ * Writers
+ * --------------------------------------------------------------------- */
+
+static void put_key_str(bm_json_out *o, const char *key, const char *v)
+{
+    bm_json_key(o, key);
+    bm_json_put_str(o, v);
+}
+
+static void put_key_uint(bm_json_out *o, const char *key, uint64_t v)
+{
+    bm_json_key(o, key);
+    bm_json_put_uint(o, v);
+}
+
+static void put_key_float(bm_json_out *o, const char *key, float v)
+{
+    bm_json_key(o, key);
+    bm_json_put_float(o, v);
+}
+
+static void put_key_bool(bm_json_out *o, const char *key, bool v)
+{
+    bm_json_key(o, key);
+    bm_json_put_bool(o, v);
+}
+
+void bm_json_put_device(bm_json_out *o, const bm_device_model *d)
+{
+    bm_json_begin_object(o);
+    put_key_str(o, "device", d->id);
+    put_key_uint(o, "in_channels", d->in_channels);
+    bm_json_end_object(o);
+}
+
+void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *t)
+{
+    bm_json_begin_object(o);
+    put_key_uint(o, "id", t->id);
+    put_key_str(o, "name", t->name);
+    put_key_uint(o, "channels", t->channels);
+    bm_json_key(o, "input");
+    bm_json_begin_object(o);
+    put_key_str(o, "device", t->input.device);
+    put_key_uint(o, "channel", t->input.channel);
+    bm_json_end_object(o);
+    put_key_float(o, "gain", t->gain_db);
+    put_key_float(o, "pan", t->pan);
+    put_key_bool(o, "mute", t->mute);
+    put_key_bool(o, "solo", t->solo);
+    put_key_bool(o, "arm", t->rec_arm);
+    put_key_bool(o, "to_master", t->to_master);
+    put_key_str(o, "source", t->source == BM_SOURCE_TAKE ? "take" : "live");
+    bm_json_key(o, "sends");
+    bm_json_begin_array(o);
+    for (uint32_t b = 0; b < m->n_buses; b++) {
+        const bm_send_model *s = &t->sends[m->buses[b].slot];
+        bm_json_begin_object(o);
+        put_key_uint(o, "bus", m->buses[b].id);
+        put_key_float(o, "level", s->level_db);
+        put_key_bool(o, "pre", s->pre_fader);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+    bm_json_end_object(o);
+}
+
+void bm_json_put_bus(bm_json_out *o, const bm_bus_model *b)
+{
+    bm_json_begin_object(o);
+    put_key_uint(o, "id", b->id);
+    put_key_str(o, "name", b->name);
+    put_key_float(o, "gain", b->gain_db);
+    put_key_float(o, "pan", b->pan);
+    put_key_bool(o, "mute", b->mute);
+    put_key_bool(o, "solo", b->solo);
+    bm_json_end_object(o);
+}
+
+void bm_json_put_master(bm_json_out *o, const bm_master_model *master)
+{
+    bm_json_begin_object(o);
+    put_key_float(o, "gain", master->gain_db);
+    put_key_bool(o, "mute", master->mute);
+    bm_json_end_object(o);
+}
+
+void bm_json_put_target(bm_json_out *o, uint8_t kind, uint32_t strip_id, uint8_t param,
+                        uint32_t bus_id)
+{
+    put_key_str(o, "t", bm_strip_kind_name(kind));
+    if (kind != BM_STRIP_MASTER) put_key_uint(o, "id", strip_id);
+    put_key_str(o, "p", bm_param_name(param));
+    if (bm_param_is_send((bm_param)param)) put_key_uint(o, "bus", bus_id);
+}
+
+void bm_json_put_mapping(bm_json_out *o, const bm_model *m, const bm_midi_mapping *mp)
+{
+    int b = bm_model_find_bus_slot(m, mp->index);
+    bm_json_begin_object(o);
+    put_key_str(o, "port", mp->port);
+    put_key_uint(o, "channel", mp->channel);
+    put_key_uint(o, "cc", mp->cc);
+    bm_json_put_target(o, mp->strip_kind, mp->strip_id, mp->param,
+                       b >= 0 ? m->buses[b].id : 0);
+    bm_json_end_object(o);
+}

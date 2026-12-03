@@ -449,6 +449,21 @@ BM_TEST(writes_structure)
     bm_json_out_destroy(NULL);
 }
 
+BM_TEST(writes_indented)
+{
+    bm_json_out *o = bm_json_out_create();
+    BM_REQUIRE(o);
+    bm_json *v = parse("{\"a\":1,\"b\":[{\"x\":[1,2]},3],\"c\":{},\"d\":[]}");
+    BM_REQUIRE(v);
+    bm_json_out_indent(o, 2);
+    bm_json_put_value(o, v);
+    BM_CHECK_STR(bm_json_out_text(o, NULL),
+                 "{\n  \"a\":1,\n  \"b\":[\n    {\"x\":[1,2]},\n    3\n  ],\n  \"c\":{},\n"
+                 "  \"d\":[]\n}");
+    bm_json_free(v);
+    bm_json_out_destroy(o);
+}
+
 /* ---- fuzz ---------------------------------------------------------------- */
 
 static void random_string(bm_json_out *o, bool key)
@@ -564,4 +579,4 @@ BM_TEST_MAIN("json", BM_CASE(valid_documents), BM_CASE(invalid_documents),
              BM_CASE(every_prefix_is_handled), BM_CASE(depth_limit), BM_CASE(size_limits),
              BM_CASE(accessors), BM_CASE(integers), BM_CASE(writes_numbers),
              BM_CASE(numbers_round_trip), BM_CASE(writes_strings), BM_CASE(writes_structure),
-             BM_CASE(fuzz_round_trip), BM_CASE(fuzz_mutations))
+             BM_CASE(writes_indented),             BM_CASE(fuzz_round_trip), BM_CASE(fuzz_mutations))
