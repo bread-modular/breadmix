@@ -226,14 +226,48 @@ typedef struct meter {
 
 #define LANES 8u
 
-static void meter_finish(meter *mt, const float *x, uint32_t n, const float *pk,
+/*
+ * The magnitude of a float is its bit pattern without the sign, and for
+ * magnitudes the order of the patterns as integers is the order of the
+ * values.  The meters work on the patterns: floor, peak and absolute value
+ * become integer operations without a branch, which every compiler turns
+ * into vector code, where the same in float comparisons stays scalar.
+ */
+static inline int32_t mag_bits(float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    return (int32_t)(u & 0x7FFFFFFFu);
+}
+
+static inline float bits_mag(int32_t b)
+{
+    float f;
+    memcpy(&f, &b, sizeof f);
+    return f;
+}
+
+/* One sample into lane j: the peak as a pattern, the square as a float.
+ * The value is floored first, so that a * a cannot underflow. */
+#define METER_LANE(j, sample)                                           \
+    do {                                                                \
+        int32_t u_ = mag_bits(sample);                                  \
+        u_ &= -(int32_t)(u_ >= floor_bits);                             \
+        pk[j] = pk[j] > u_ ? pk[j] : u_;                                \
+        const float a_ = bits_mag(u_);                                  \
+        sq[j] += a_ * a_;                                               \
+    } while (0)
+
+static void meter_finish(meter *mt, const float *x, uint32_t n, const int32_t *pk,
                          const float *sq)
 {
-    float peak = 0.0f, sum = 0.0f;
+    int32_t top = 0;
+    float sum = 0.0f;
     for (uint32_t j = 0; j < LANES; j++) {
-        if (pk[j] > peak) peak = pk[j];
+        if (pk[j] > top) top = pk[j];
         sum += sq[j];
     }
+    const float peak = bits_mag(top);
     if (peak > mt->peak) mt->peak = peak;
     mt->sumsq += (double)sum;
     if (peak > 1.0f) {   /* rare: count the samples beyond full scale */
@@ -244,46 +278,37 @@ static void meter_finish(meter *mt, const float *x, uint32_t n, const float *pk,
 }
 
 /* Adds n samples to a meter.  LANES independent partial results, so the
- * loop has no dependency from one sample to the next. */
+ * loop has no dependency from one sample to the next.  The samples are
+ * finite: they come out of the mixer's own arithmetic. */
 static void meter_acc(meter *mt, const float *x, uint32_t n)
 {
-    float pk[LANES] = { 0 }, sq[LANES] = { 0 };
+    const int32_t floor_bits = mag_bits(BM_MIX_FLOOR);
+    int32_t pk[LANES] = { 0 };
+    float sq[LANES] = { 0 };
     uint32_t i = 0;
     for (; i + LANES <= n; i += LANES)
-        for (uint32_t j = 0; j < LANES; j++) {
-            float a = fabsf(x[i + j]);
-            a = a >= BM_MIX_FLOOR ? a : 0.0f;      /* a * a must not underflow */
-            pk[j] = a > pk[j] ? a : pk[j];
-            sq[j] += a * a;
-        }
-    for (uint32_t j = 0; i < n; i++, j++) {
-        float a = fabsf(x[i]);
-        a = a >= BM_MIX_FLOOR ? a : 0.0f;
-        pk[j] = a > pk[j] ? a : pk[j];
-        sq[j] += a * a;
-    }
+        for (uint32_t j = 0; j < LANES; j++) METER_LANE(j, x[i + j]);
+    for (uint32_t j = 0; i < n; i++, j++) METER_LANE(j, x[i]);
     meter_finish(mt, x, n, pk, sq);
 }
 
 /* A track's input: d = sane(s), metered on the way. */
 static void input_copy(float *restrict d, const float *restrict s, uint32_t n, meter *mt)
 {
-    float pk[LANES] = { 0 }, sq[LANES] = { 0 };
+    const int32_t floor_bits = mag_bits(BM_MIX_FLOOR);
+    int32_t pk[LANES] = { 0 };
+    float sq[LANES] = { 0 };
     uint32_t i = 0;
     for (; i + LANES <= n; i += LANES)
         for (uint32_t j = 0; j < LANES; j++) {
             const float v = sane(s[i + j]);
-            const float a = fabsf(v);
             d[i + j] = v;
-            pk[j] = a > pk[j] ? a : pk[j];
-            sq[j] += a * a;
+            METER_LANE(j, v);
         }
     for (uint32_t j = 0; i < n; i++, j++) {
         const float v = sane(s[i]);
-        const float a = fabsf(v);
         d[i] = v;
-        pk[j] = a > pk[j] ? a : pk[j];
-        sq[j] += a * a;
+        METER_LANE(j, v);
     }
     meter_finish(mt, d, n, pk, sq);
 }
