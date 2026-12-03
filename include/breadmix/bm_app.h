@@ -331,7 +331,10 @@ int bm_app_session_open(bm_app *app, const char *dir);
 /* Writes the model to the open session's session.json. */
 int bm_app_session_save(bm_app *app);
 
-/* Forgets the open session (the model stays as it is). */
+/* Saves and forgets the open session.  Its tracks, buses, master and MIDI
+ * bindings are replaced by the default model (bm_model_init: no tracks, the
+ * default buses); the audio settings stay, and a running engine is
+ * restarted with them.  BM_OK and nothing changes when none is open. */
 int bm_app_session_close(bm_app *app);
 
 /* ---- MIDI mappings -------------------------------------------------------- */

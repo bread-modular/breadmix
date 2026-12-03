@@ -252,7 +252,9 @@ choice of sound cards, and the takes.
 - **Open…** opens one and loads its mixer settings. They replace what is on the page,
   and the engine restarts with the session's sound cards.
 - **Save** writes the mixer settings now.
-- **Close** saves and closes.
+- **Close** saves and closes. The session's tracks go from the page and the mixer is
+  as on a fresh start: no tracks, two buses, the master at 0 dB, no MIDI bindings.
+  The sound cards and the sample rate stay as they are.
 
 A session is also saved by itself: before a take starts, after it ends, when you
 close it, when you open or make another one, and when the daemon exits. If you

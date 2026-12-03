@@ -599,7 +599,7 @@ server accepts any parameter of section 4.3 except `source` and `arm`.
 | `session.new` | `name` (placed under the sessions root) or `dir` (absolute path), `sample_rate`?, `bit_depth`? | `bm_app_session_new` | `state`, `takes` |
 | `session.open` | `dir` | `bm_app_session_open` | `state`, `midi`, `transport`, `takes`; a `notice` if takes were repaired |
 | `session.save` | — | `bm_app_session_save` | — |
-| `session.close` | — | `bm_app_session_close` | `state`, `takes` |
+| `session.close` | — | `bm_app_session_close` | `state`, `midi`, `takes` |
 
 Errors: `state` (transport not stopped; `save` with no session open),
 `exists` (`new`: the directory already holds something), `not_found`,
@@ -610,6 +610,10 @@ The session is also saved without being asked: when a take starts, when it
 stops, when the session is closed, when another one is opened or made, and when
 the daemon exits. `session.open` of the session that is open reads it again as
 it was saved last; changes since then are given up.
+
+`session.close` saves the session, then leaves the default mixer: no tracks,
+the default buses, the master at 0 dB and no MIDI bindings. The audio settings
+(cards, sample rate, block) stay, and a running engine is restarted with them.
 
 ### 5.7 State on demand
 

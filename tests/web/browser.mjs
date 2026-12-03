@@ -380,6 +380,8 @@ try {
     await f.until(`[...document.querySelectorAll(".toast.warning")].some((t) => t.textContent.includes("repaired"))`, "the notice");
     await f.click("#sClose");
     await f.until(`!breadmix.store.state.session.open && document.getElementById("sessionName").textContent === "No session open"`);
+    await f.until(`document.querySelectorAll("#tracks .strip").length === 0 && document.querySelectorAll("#buses .strip").length === 2`, "the default mixer");
+    is(await f.eval(`[breadmix.store.state.tracks.length, breadmix.store.state.buses.map((b) => b.name), breadmix.store.state.master.gain]`), [0, ["Bus 1", "Bus 2"], 0], "no tracks, the default buses");
   });
   await step("status panel", async () => {
     await f.eval("breadmix.mock.xruns = 3, breadmix.mock.dropped = 512, breadmix.mock.freeBytes = 4e8, 1");
@@ -392,9 +394,9 @@ try {
     await f.eval("breadmix.mock.down = true, breadmix.mock.drop(), 1");
     await f.until(`!document.getElementById("banner").hidden && document.getElementById("mixer").inert`);
     await f.shot(join(shots, "offline.png"));
-    await f.eval(`breadmix.mock.state.tracks[0].name = "Changed meanwhile", breadmix.mock.state.tracks[0].gain = -33, breadmix.mock.state.rev++, breadmix.mock.down = false, 1`);
+    await f.eval(`breadmix.mock.state.buses[0].name = "Changed meanwhile", breadmix.mock.state.buses[0].gain = -33, breadmix.mock.state.rev++, breadmix.mock.down = false, 1`);
     await f.until(`document.getElementById("banner").hidden && !document.getElementById("mixer").inert`, "reconnected", 8000);
-    await shows(`[document.querySelector("#tracks .sname").textContent, document.querySelector("#tracks .fadfoot input").value]`, ["Changed meanwhile", "−33.0"], "resynchronised");
+    await shows(`[document.querySelector("#buses .sname").textContent, document.querySelector("#buses .fadfoot input").value]`, ["Changed meanwhile", "−33.0"], "resynchronised");
   });
 
   // ---- many strips, other sizes

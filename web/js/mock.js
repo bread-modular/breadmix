@@ -11,6 +11,7 @@ import { DEFAULT_LIMITS, Taper, clamp } from "./levels.js";
 import { mockFetch } from "./mock_arrange.js";
 
 const ROOT = "/home/user/BreadMix";
+const DEFAULT_BUSES = 2;                    // BM_DEFAULT_BUSES: a closed session leaves these
 const CARDS = [
   { id: "mock:Scarlett18i20:0", name: "Scarlett 18i20 USB", in: 18, out: 20, rates: [44100, 48000, 88200, 96000], default: true, busy: false },
   { id: "mock:UMC1820:0", name: "UMC1820", in: 18, out: 20, rates: [44100, 48000, 96000], default: false, busy: false },
@@ -533,10 +534,17 @@ export class MockServer {
     "session.close": () => {
       this.#stopped();
       this.state.session = { open: false, name: "", dir: "" };
+      // The session's strips and bindings go with it: the default mixer, as the daemon's.
+      Object.assign(this.state, { tracks: [], buses: [], master: { gain: 0, mute: false } });
+      this.nextId = 1;
+      for (let i = 0; i < DEFAULT_BUSES; i++) this.#addBus();
+      this.mappings = [];
+      this.learn = null;
       this.takes = [];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
       this.edits.clear();
       this.#changed();
+      this.#broadcast(this.#midi());
       this.#broadcast({ op: "takes", takes: [] });
       this.#broadcast(this.#transport());
       this.#broadcast(this.#takeMix());
