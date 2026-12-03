@@ -36,6 +36,7 @@ typedef struct options {
     double      duration;      /* seconds of audio; 0 = until stopped */
     unsigned    tracks;
     unsigned    inputs;        /* dummy backend; 0 = as many as tracks */
+    unsigned    cards;         /* dummy backend: how many cards it pretends to have */
     unsigned    rate;
     unsigned    block;
     unsigned    port;
@@ -62,6 +63,7 @@ static void usage(FILE *f)
         "  --duration SECS    stop after this much audio; 0 = run until Ctrl-C  (default: 0)\n"
         "  --tracks N         tracks to create, 0..%d            (default: one per input, at most 8)\n"
         "  --inputs N         dummy backend: input channels      (default: one per track)\n"
+        "  --cards N          dummy backend: cards dummy:0 .. dummy:N-1, each with those inputs\n"
         "  --signal NAME      dummy backend: sine | counter | noise | impulse | silence\n"
         "  --rate HZ          sample rate                        (default: %u)\n"
         "  --block FRAMES     frames per block                   (default: %u)\n"
@@ -130,6 +132,7 @@ static int parse_args(int argc, char **argv, options *o)
         else if (!strcmp(a, "--tracks")) { ok = parse_unsigned(val, BM_MAX_TRACKS, &o->tracks); o->tracks_given = true; took = true; }
         else if (!strcmp(a, "--midi-file")) { o->midi_file = val; took = true; }
         else if (!strcmp(a, "--inputs")) { ok = parse_unsigned(val, BM_MAX_INPUTS, &o->inputs); took = true; }
+        else if (!strcmp(a, "--cards")) { ok = parse_unsigned(val, BM_MAX_DEVICES, &o->cards) && o->cards > 0; took = true; }
         else if (!strcmp(a, "--rate")) { ok = parse_unsigned(val, 768000, &o->rate); took = true; }
         else if (!strcmp(a, "--block")) { ok = parse_unsigned(val, BM_MAX_BLOCK, &o->block); took = true; }
         else if (!strcmp(a, "--port")) { ok = parse_unsigned(val, 65535, &o->port); took = true; }
@@ -238,8 +241,9 @@ int main(int argc, char **argv)
         memset(&d, 0, sizeof d);
         d.pace = fast ? BM_DUMMY_PACE_FAST : BM_DUMMY_PACE_REALTIME;
         d.signal = signal;
-        d.n_devices = 1;
-        d.in_channels[0] = (uint16_t)(o.inputs ? o.inputs : (o.tracks ? o.tracks : 2));
+        d.n_devices = o.cards ? o.cards : 1;
+        for (unsigned i = 0; i < d.n_devices; i++)
+            d.in_channels[i] = (uint16_t)(o.inputs ? o.inputs : (o.tracks ? o.tracks : 2));
         d.total_frames = total_frames;
         d.throttle = pace_throttle;
         d.throttle_user = &pacer;
