@@ -29,7 +29,8 @@ development machine).
   the outputs. Every other card's input goes through our drift-correcting
   resampler so all tracks share one sample timeline.
 - **MIDI.** Any fader or send level can be bound to a MIDI controller with
-  "learn". Mappings are saved with the session.
+  "learn". Mappings are saved with the session. With automation replay off,
+  controllers move nothing while no take is selected (LIVE).
 - **Recording.** Armed tracks only, pre-fader (the dry input), one file per
   track, 48 kHz / 24-bit by default, hours long. Fader, pan, send, mute and
   solo moves are recorded alongside, stamped with the same 64-bit sample
@@ -314,7 +315,8 @@ every block. The order is part of the contract.
    `AUTOMATION`, each handed to the mixer with the engine frame of its
    sample (section 6); report each (`BM_EVT_PARAM`). From then on the take
    holds that parameter: step 2 keeps commands for it from the mixer until
-   the play ends (11.4, "Automation replay").
+   the play ends (11.4, "Automation replay"), unless its lane is muted
+   (`BM_CTL_LANE_MUTE`): then it is reported and not applied.
 4. **Take audio.** If playing: `bm_playback_rt_read` fills one buffer per
    matched track.
 5. **Sources.** For every track slot choose live input, take buffer or

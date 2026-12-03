@@ -163,6 +163,9 @@ typedef struct bm_transport_info {
     uint32_t    recording_take; /* number of the take being recorded, or 0 */
     uint32_t    sample_rate;
     bool        automation_replay;
+    uint32_t    lanes_muted;    /* how many automation lanes are muted     */
+                                /* (bm_app_get_muted_lanes)                */
+    uint32_t    lanes_rev;      /* changes whenever they change            */
     /* Added by phase (g): the session timeline (bm_transport.h).  `frame`
      * counts within a take; `take_start + frame` is the same position on
      * the timeline. */
@@ -260,8 +263,38 @@ int bm_app_take_undo(bm_app *app, uint32_t take_number);
 int bm_app_take_redo(bm_app *app, uint32_t take_number);
 
 /* Whether a take is heard with its automation (default on), from the next
- * play or seek.  The model's values never follow the automation. */
+ * play or seek.  The model's values never follow the automation.  Off, it
+ * also keeps MIDI controllers away from the mixer while the page is LIVE:
+ * no take selected, transport stopped.  While recording and in a take they
+ * move it as always. */
 int bm_app_set_automation_replay(bm_app *app, bool on);
+
+/* ---- muted automation lanes ------------------------------------------------
+ *
+ * A muted lane is a parameter whose automation is not heard while a take
+ * plays with its automation: neither its recorded values nor its edit.  It
+ * follows its control instead, as if the take had none for it.  Heard at
+ * once while a take plays.  The mutes are the same for every take; they
+ * last until they are taken back (bm_app_lanes_unmute) or the session is
+ * closed, and are not saved.  Each change queues a BM_APP_EVT_TRANSPORT.
+ */
+typedef struct bm_lane {
+    uint8_t  strip_kind;       /* bm_strip_kind */
+    uint8_t  param;            /* bm_param, one that is automatable */
+    uint32_t strip_id;         /* 0 for the master */
+    uint32_t bus_id;           /* BM_PARAM_SEND: the bus; else 0 */
+} bm_lane;
+
+#define BM_LANES_MAX BM_TAKE_VALUES_MAX
+
+/* BM_ERR_NOT_FOUND for an unknown strip or bus, BM_ERR_INVALID for a
+ * parameter that has no lane (not automatable, or not on this strip). */
+int bm_app_lane_mute(bm_app *app, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                     uint32_t bus_id, bool muted);
+/* Every lane is heard again. */
+int bm_app_lanes_unmute(bm_app *app);
+/* The muted lanes of strips that exist, at most `max`; returns how many. */
+int bm_app_get_muted_lanes(bm_app *app, bm_lane *out, int max);
 
 /* ---- the mix of the selected take -----------------------------------------
  *

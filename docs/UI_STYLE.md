@@ -443,8 +443,13 @@ Where the page in `web/` departs from or adds to the text above:
   adds a bus, and its send appears on every track. A bus strip's subtitle
   is its letter ("send C"). **MST** right of the pan knob is `to_master` (outlined in amber
   when on, because it is on for almost every track).
-- **MIDI learn** also has a mode (LEARN in the bar): a click on a control
-  arms it. Pan, mute and solo can be learned too.
+- **MIDI learn** also has a mode (Start MIDI learn on the MIDI tab of the side panel,
+  not in the bar): a click on a control arms it. Pan, mute and solo can be
+  learned too.
+- **AUTOMATION** in the bar is a `.tg` with three looks: off (plain), on
+  (`--accent`), on with lanes muted (outlined in `--warning`). Each
+  automation lane's header has a small M, filled `--warning` when the lane
+  is muted; a lane that is not heard is drawn in `--text-muted`.
 - **Recording** tints the whole bar, frames the mixer in `--critical`, shows
   "RECORDING TAKE n" and changes the window title and icon.
 - **LIVE / TAKE** is a `.seg` in the bar, before MIXER / ARRANGE. In TAKE an

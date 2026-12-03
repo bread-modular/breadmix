@@ -1356,9 +1356,105 @@ BM_TEST(seek_latency_at_real_time_pace)
     afix_close(&f);
 }
 
+/* A muted automation lane is not heard: its parameter follows the user's
+ * control, at once while the take plays, and is the take's again when the
+ * lane is heard again.  An edit of a muted lane is not heard either. */
+BM_TEST(muted_lanes_follow_the_controls)
+{
+    const bm_strip_kind TRK = BM_STRIP_TRACK;
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    BM_REQUIRE(make_take(&f, 1, 400000, RATE, 1000));
+    char dir[BM_PATH_LEN];
+    take_dir(&f, 1, dir, sizeof dir);
+    pbt_log w;
+    BM_REQUIRE(pbt_log_create(&w, dir, 1, RATE, 60 * RATE));
+    for (int t = 0; t < 4; t++) {
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_GAIN, 0, 0.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_PAN, 0, -1.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_MUTE, 0, 0.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_SOLO, 0, 0.0f, true);
+    }
+    pbt_log_event(&w, 40000, TRK, f.id[1], BM_PARAM_MUTE, 0, 1.0f, false);
+    BM_REQUIRE(pbt_log_close(&w));
+
+    /* What has no lane, or is not there. */
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[0], BM_PARAM_REC_ARM, 0, true), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, BM_STRIP_MASTER, 0, BM_PARAM_PAN, 0, true), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, 9999, BM_PARAM_MUTE, 0, true), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[0], BM_PARAM_SEND, 9999, true), BM_ERR_NOT_FOUND);
+
+    /* The live mix: track 2 muted.  Track 1's recorded mute is left out,
+     * and track 3's edit (muted) with it. */
+    bm_app_set_param(f.app, TRK, f.id[2], BM_PARAM_MUTE, 0, 1.0f, BM_ORIGIN_UI, 1);
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[3], BM_PARAM_MUTE, 0, 1.0f, 7), BM_OK);
+    poll(&f);
+    f.n_transport = 0;
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[1], BM_PARAM_MUTE, 0, true), BM_OK);
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[1], BM_PARAM_MUTE, 0, true), BM_OK);   /* already */
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[3], BM_PARAM_MUTE, 0, true), BM_OK);
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_transport, 2);
+    bm_transport_info ti;
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_U(ti.lanes_muted, 2);
+    bm_lane lanes[4];
+    BM_CHECK_EQ_I(bm_app_get_muted_lanes(f.app, lanes, 4), 2);
+    BM_CHECK_EQ_U(lanes[0].strip_id, f.id[1]);
+    BM_CHECK_EQ_U(lanes[0].param, BM_PARAM_MUTE);
+    BM_CHECK_EQ_I(bm_app_get_muted_lanes(f.app, lanes, 1), 1);
+
+    const bm_frames_t settle = 4800;
+    int64_t off = 0;
+    BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    while (engine_stats(&f).transport_frame < 60000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, settle, 60000, 15), 0);
+
+    /* Muted while it plays: track 2 goes to its control (muted). */
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[2], BM_PARAM_MUTE, 0, true), BM_OK);
+    bm_frames_t at = engine_stats(&f).transport_frame;
+    while (engine_stats(&f).transport_frame < at + 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + settle, at + 10000, 11), 0);
+
+    /* Heard again: track 1 has its recorded mute by now, track 3 its edit. */
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[1], BM_PARAM_MUTE, 0, false), BM_OK);
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[3], BM_PARAM_MUTE, 0, false), BM_OK);
+    at = engine_stats(&f).transport_frame;
+    while (engine_stats(&f).transport_frame < at + 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + settle, at + 10000, 1), 0);
+
+    /* Every lane at once: track 2 is the take's again (not muted). */
+    BM_CHECK_EQ_I(bm_app_lanes_unmute(f.app), BM_OK);
+    at = engine_stats(&f).transport_frame;
+    while (engine_stats(&f).transport_frame < at + 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + settle, at + 10000, 5), 0);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_U(ti.lanes_muted, 0);
+
+    /* A play that begins with a muted lane has it muted from the start. */
+    BM_CHECK_EQ_I(bm_app_lane_mute(f.app, TRK, f.id[3], BM_PARAM_MUTE, 0, true), BM_OK);
+    BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 10);
+    BM_REQUIRE(bm_app_play(f.app, 50000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 50000, &off));
+    while (engine_stats(&f).transport_frame < 70000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 50000 + settle, 70000, 13), 0);
+    BM_CHECK_EQ_I(f.n_auto, 0);                      /* the controls never moved by themselves */
+
+    bm_status st;
+    bm_app_get_status(f.app, &st);
+    BM_CHECK_EQ_U(st.play.auto_late, 0);
+    BM_CHECK_EQ_U(st.engine.timed_dropped, 0);
+    afix_close(&f);
+}
+
 BM_TEST_MAIN("pb-app", BM_CASE(play_stop_seek), BM_CASE(several_takes_on_the_timeline),
              BM_CASE(edges_and_errors), BM_CASE(the_take_is_heard_and_the_mixer_stays),
-             BM_CASE(the_mix_of_the_take_is_edited), BM_CASE(record_then_play),
+             BM_CASE(the_mix_of_the_take_is_edited), BM_CASE(muted_lanes_follow_the_controls),
+             BM_CASE(record_then_play),
              BM_CASE(deleted_parts_are_silent), BM_CASE(deleting_takes),
              BM_CASE(the_mix_goes_with_the_take),
              BM_CASE(disk_trouble_is_reported),

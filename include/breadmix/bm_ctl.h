@@ -121,9 +121,20 @@ typedef enum bm_ctl_type {
      */
     BM_CTL_TAKE_PARAM = 19,
 
-    /* Forget every edit.  Sent with the transport not playing, before the
-     * edits of the take that is to play next. */
+    /* Forget every edit and every muted lane.  Sent with the transport not
+     * playing, before the edits and mutes of the take that is to play next. */
     BM_CTL_TAKE_CLEAR = 20,
+
+    /*
+     * An automation lane is muted, or no more: while a take plays with its
+     * automation, a muted parameter is neither the take's recorded value
+     * nor its edit but follows its control, as if the take had no
+     * automation for it.  Same fields as BM_CTL_PARAM (value unused), for a
+     * parameter that is automatable.
+     *   aux        1 = muted, 0 = heard again: at once while a take plays
+     * BM_CTL_TAKE_CLEAR unmutes every lane as well.
+     */
+    BM_CTL_LANE_MUTE = 21,
 
     /* ---- events: RT -> control side ----------------------------------- */
 

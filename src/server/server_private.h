@@ -118,6 +118,7 @@ struct bm_server {
     bm_json_out *json;            /* the message being written */
     bm_model    *model;           /* scratch: the last copy taken */
     bm_take_values *take;         /* the same */
+    bm_lane        *lanes;        /* the same: BM_LANES_MAX muted lanes */
     char         backend[16];
 
     /* what the clients were last told */

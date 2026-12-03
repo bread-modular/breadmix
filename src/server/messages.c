@@ -212,6 +212,16 @@ void bm_msg_transport(bm_server *s, const bm_transport_info *t)
     key_uint(o, "recording_take", t->recording_take);
     key_uint(o, "sample_rate", t->sample_rate);
     key_bool(o, "automation", t->automation_replay);
+    bm_json_key(o, "muted_lanes");
+    bm_json_begin_array(o);
+    const int n = t->lanes_muted ? bm_app_get_muted_lanes(s->app, s->lanes, BM_LANES_MAX) : 0;
+    for (int i = 0; i < n; i++) {
+        bm_json_begin_object(o);
+        bm_json_put_target(o, s->lanes[i].strip_kind, s->lanes[i].strip_id, s->lanes[i].param,
+                           s->lanes[i].bus_id);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
     key_uint(o, "take_start", t->take_start);
     key_uint(o, "timeline_end", t->timeline_end);
     bm_json_end_object(o);

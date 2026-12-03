@@ -76,6 +76,7 @@ export class MockServer {
       { take: 3, start_ms: Date.now() - 3 * 3600e3, length: 44100 * 61, sample_rate: 44100, tracks: 2, recording: false, recovered: false },
     ] : [];
     this.tr = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, automation: true };
+    this.muted = new Map();                 // key -> target: automation lanes that are not heard
     this.edits = new Map();                 // take -> Map(key -> value): changes to its mix
     this.sessions = [
       { name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, mtime_ms: Date.now() - 3 * 3600e3 },
@@ -159,7 +160,7 @@ export class MockServer {
 
   #transport() {
     for (const t of this.state.tracks) t.source = this.tr.take && this.tr.state !== "recording" ? "take" : "live";
-    return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate };
+    return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate, muted_lanes: [...this.muted.values()] };
   }
   // The mix of the selected take: an invented recording (#recorded) and the edits.
   #takeMix() {
@@ -264,7 +265,7 @@ export class MockServer {
   // strip itself stays the user's.
   #heard(x) {
     if (this.tr.state !== "playing" || !this.tr.automation) return x;
-    const of = (p) => this.#takeValue(`track:${x.id}:${p}`).v;
+    const of = (p) => { const key = `track:${x.id}:${p}`; return this.muted.has(key) ? x[p] : this.#takeValue(key).v; };
     return { ...x, gain: of("gain"), pan: of("pan") ?? x.pan, mute: !!of("mute"), solo: !!of("solo") };
   }
 
@@ -304,6 +305,7 @@ export class MockServer {
     }
     const m = this.mappings.find((x) => x.cc === cc && x.channel === channel && (x.port === port || x.port === ""));
     if (!m) return;
+    if (!this.tr.automation && !this.tr.take && this.tr.state === "stopped") return;       // AUTOMATION off in LIVE: controllers do nothing
     const v = m.p === "gain" || m.p === "send" ? this.taper.toDb(value / 127) : m.p === "pan" ? clamp((value - 64) / 63, -1, 1) : value >= 64 ? 1 : 0;
     this.change(keyTarget(paramKey(m)), v, "midi");
   }
@@ -450,7 +452,20 @@ export class MockServer {
       this.#broadcast(this.#transport());
       this.#broadcast(this.#takeMix());
     },
-    "transport.set": (m) => { this.tr.automation = !!m.automation; this.#broadcast(this.#transport()); },
+    "transport.set": (m) => {
+      if (typeof m.automation !== "boolean") throw new Fail("bad_request", "\"automation\" must be true or false");
+      this.tr.automation = m.automation;
+      this.#broadcast(this.#transport());
+    },
+    "lane.mute": (m) => {
+      const key = paramKey(m), x = keyTarget(key);
+      if (!isTakeKey(key)) throw new Fail("invalid", `"${m.p}" has no automation lane`);
+      if (!stateValues(this.state).has(key)) throw new Fail("not_found", `no ${m.t} with id ${m.id}`);
+      if (m.v ? this.muted.has(key) : !this.muted.has(key)) return;
+      if (m.v) this.muted.set(key, x); else this.muted.delete(key);
+      this.#broadcast(this.#transport());
+    },
+    "lanes.unmute": () => { if (!this.muted.size) return; this.muted.clear(); this.#broadcast(this.#transport()); },
     "take.select": (m) => {
       this.#stopped();
       const t = this.takes.find((x) => x.take === m.take);
@@ -544,6 +559,7 @@ export class MockServer {
       this.takes = [];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
       this.edits.clear();
+      this.muted.clear();
       this.#changed();
       this.#broadcast({ op: "takes", takes: this.takes });
       this.#broadcast(this.#transport());
@@ -557,6 +573,7 @@ export class MockServer {
       this.takes = [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
       this.edits.clear();
+      this.muted.clear();
       this.#changed();
       this.#broadcast(this.#midi());
       this.#broadcast(this.#transport());
@@ -577,6 +594,7 @@ export class MockServer {
       this.takes = [];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
       this.edits.clear();
+      this.muted.clear();
       this.#changed();
       this.#broadcast(this.#midi());
       this.#broadcast({ op: "takes", takes: [] });

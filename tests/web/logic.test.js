@@ -188,6 +188,28 @@ test("store: the take's mix beside the live one", () => {
   assert.equal(s.value(gain), 6);
 });
 
+test("store: AUTOMATION off and muted lanes make a control the live one", () => {
+  const s = new Store(), gain = "track:3:gain", mute = "track:3:mute", P3 = { t: "track", id: 3 };
+  s.apply(STATE(17));
+  s.apply({ op: "take_mix", take: 1, values: [{ ...P3, p: "gain", v: -12, edited: true }, { ...P3, p: "mute", v: 1, edited: false }] });
+  const tr = (automation, muted_lanes = []) => s.apply({ op: "transport", state: "stopped", frame: 0, take: 1, length: 9, recording_take: 0, sample_rate: 48000, automation, muted_lanes });
+  assert.deepEqual(tr(true).keys, []);
+  assert.equal(s.automation, "on");
+  s.mode = "take";
+  assert.deepEqual([s.value(gain), s.isEdited(gain), s.wire(gain)], [-12, true, `@${gain}`]);
+  const r = tr(true, [{ ...P3, p: "gain" }]);
+  assert.deepEqual(r.keys, [gain]);                                               // only what changed hands
+  assert.equal(s.automation, "some");
+  assert.deepEqual([s.value(gain), s.isEdited(gain), s.wire(gain), s.canSet(gain)], [-3.5, false, gain, true]);
+  assert.deepEqual([s.value(mute), s.wire(mute)], [1, `@${mute}`]);
+  assert.ok(tr(false, [{ ...P3, p: "gain" }]).keys.includes(mute));               // every take key
+  assert.equal(s.automation, "off");
+  assert.deepEqual([s.value(mute), s.wire(mute), s.canSet("track:3:arm")], [0, mute, false]);
+  tr(true);
+  assert.deepEqual([s.automation, s.value(gain), s.value(mute)], ["on", -12, 1]);
+  assert.deepEqual(tr(true, undefined).keys, []);                                 // a daemon without the member
+});
+
 // ---- the client against the mock daemon
 
 function join(server, extra = {}) {

@@ -53,7 +53,8 @@ app.learn = {
   setMode(on) {
     this.mode = on;
     document.body.classList.toggle("learnmode", on);
-    for (const id of ["learnBtn", "learnMode"]) { $(id).classList.toggle("on", on); $(id).setAttribute("aria-pressed", on); }
+    $("learnMode").classList.toggle("on", on);
+    $("learnMode").setAttribute("aria-pressed", on);
     setText($("learnModeText"), on ? "Stop MIDI learn" : "Start MIDI learn");
     if (!on && app.store.midi.learn) this.cancel();
     this.show();
@@ -76,7 +77,6 @@ app.learn = {
   },
 };
 
-$("learnBtn").onclick = () => app.learn.setMode(!app.learn.mode);
 $("learnBarCancel").onclick = () => app.learn.cancel();
 $("learnBarDone").onclick = () => app.learn.setMode(false);
 $("learnBarClear").onclick = async () => {
@@ -220,7 +220,7 @@ function onMessage(r, m) {
       modes.update();
       break;
     case "arrange": arrange.message(m); break;
-    case "transport": transport.update(); modes.update(); arrange.transport(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
+    case "transport": transport.update(); modes.update(); mixer.solo(); arrange.lanes(); arrange.transport(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
     case "midi": controls.tagAll(); panel.midi(); learn.show(); break;
     case "devices": if (store.state) { panel.audio(); mixer.update(store.state); } panel.midi(); controls.tagAll(); break;
     case "status": {

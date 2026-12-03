@@ -19,7 +19,9 @@ export class Transport {
     $("play").onclick = () => app.run("transport.play", {}, "Play");
     $("stop").onclick = () => app.run("transport.stop", {}, "Stop");
     $("toStart").onclick = () => this.seekTo(0);
-    $("auto").onclick = () => app.run("transport.set", { automation: !store.transport.automation }, "Automation");
+    // off -> on -> off; on with lanes muted ("some") -> on, every lane heard again
+    $("auto").onclick = () => (store.automation === "some" ? app.run("lanes.unmute", {}, "Automation")
+      : app.run("transport.set", { automation: !store.transport.automation }, "Automation"));
     $("take").onchange = () => app.modes.openTake(Number($("take").value)).then((ok) => { if (!ok) this.takes(); });
     $("takeDel").onclick = () => app.deleteTake(store.transport.take);
     $("soloOff").onclick = () => app.mixer.clearSolo();
@@ -54,14 +56,28 @@ export class Transport {
     setTitle($("play"), t.take ? `Play take ${t.take} (Space)` : "Play (Space): no take is selected");
     $("take").disabled = t.state !== "stopped";
     $("takeDel").disabled = t.state !== "stopped" || !t.take;
-    $("auto").classList.toggle("on", t.automation);
-    $("auto").setAttribute("aria-pressed", t.automation);
+    this.auto();
     this.seek.setAttribute("aria-disabled", !this.canSeek);
     this.seek.classList.toggle("off", !this.canSeek);
     this.favicon.href = FAVICON(rec ? "#d03b3b" : play ? "#e3a443" : "#8f8e85");
     this.title = "";
     this.takes();
     this.draw();
+  }
+
+  // AUTOMATION: what it does depends on where the page is (docs/USER_GUIDE.md, section 8).
+  auto() {
+    const { store } = this.app, t = store.transport, a = store.automation, b = $("auto"), n = store.muted.size;
+    b.classList.toggle("on", a === "on");
+    b.classList.toggle("some", a === "some");
+    b.setAttribute("aria-pressed", a === "off" ? "false" : a === "on" ? "true" : "mixed");
+    b.disabled = t.state === "recording";
+    setTitle(b, t.state === "recording" ? "Automation: not used while recording; every move is recorded"
+      : a === "some" ? `Automation: on, with ${n} lane${n === 1 ? "" : "s"} muted. Click to hear every lane again`
+      : !t.take ? (a === "on" ? "Automation: on. MIDI controllers move the mixer. Click: they no longer do (in LIVE)"
+        : "Automation: off. MIDI controllers do not move the mixer in LIVE. Click to let them")
+      : a === "on" ? "Automation: a take is heard with the moves it was recorded with. Mute a lane in the arrangement to leave out one parameter"
+      : "Automation: off. A take plays with the live mix: the controls are yours, not the recorded moves. Click to hear the recording's moves");
   }
 
   takes() {

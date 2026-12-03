@@ -205,8 +205,13 @@ solos are heard, and the values of `state` and `param` stay the user's. A parame
 controller moves meanwhile is stored and sent to the other clients as
 always, but if the take has automation for it the change is not heard until
 the play ends; then the mixer goes to the values the controls have. A
-parameter the take has no automation for is heard at once. A seek or
+parameter the take has no automation for is heard at once, and so is one
+whose lane is muted (4.4). A seek or
 `take.select` with the transport stopped changes no parameter.
+
+With `automation` off (4.4), no take selected and the transport stopped
+(LIVE), MIDI controllers change no parameter: no `param` with `src`
+`"midi"` comes. Learn (5.5) works as always.
 
 The server does **not** send a `param` back to the connection that caused it
 (a fader being dragged must not be fought by its own echo), with one
@@ -223,6 +228,7 @@ every meter frame.
 {"op":"transport","state":"playing","frame":480000,
  "take":4,"length":13824000,"recording_take":0,
  "sample_rate":48000,"automation":true,
+ "muted_lanes":[{"t":"track","id":3,"p":"gain"}],
  "take_start":41472000,"timeline_end":55296000}
 ```
 
@@ -234,7 +240,15 @@ every meter frame.
   `transport_frame` of the meter frames, section 6).
 - `take`: the selected take's number, `0` = none (LIVE); `length` its frames.
 - `recording_take`: the number of the take being recorded, else `0`.
-- `automation`: whether a take is heard with its automation (4.3).
+- `automation`: whether a take is heard with its automation (4.3). Off, it
+  also keeps MIDI controllers from moving the mixer in LIVE (4.3).
+- `muted_lanes`: the automation lanes that are muted (`lane.mute`, 5.4),
+  addressed as in 4.3: while a take plays with `automation` on, neither the
+  recorded values of such a parameter nor its edit (4.11) are heard, but its
+  live value, as if the take had no automation for it. The same for every
+  take; empty after a session is opened or closed. Lanes of strips that no
+  longer exist are not listed. (Added later; a client that does not know it
+  takes every lane as heard.)
 - `take_start`: where frame 0 of `take` (while recording: of
   `recording_take`) lies on the session timeline; `take_start` + the take
   frame is the position on the timeline. `timeline_end`: where the last
@@ -486,6 +500,8 @@ settings fails, the old settings are restored and the engine runs on.
 | `transport.stop` | — | `bm_app_stop` | `transport` (stopped), after a recording also `takes` |
 | `transport.seek` | `frame` (of the selected take), or `timeline` (a frame of the session timeline; selects the take that lies there) | `bm_app_seek`, `bm_app_seek_timeline` | `transport`, `take_mix` |
 | `transport.set` | `automation` (boolean) | `bm_app_set_automation_replay` | `transport` |
+| `lane.mute` | `t`, `id`, `p`, `bus`? (as `param`; `p` one of `gain`, `pan`, `mute`, `solo`, `send`), `v` (boolean, or 0 / 1) | `bm_app_lane_mute` | `transport` |
+| `lanes.unmute` | — | `bm_app_lanes_unmute` | `transport` |
 | `take.select` | `take` | `bm_app_take_select` | `transport`, `take_mix` |
 | `take.param` | `t`, `id`, `p`, `bus`?, `v` (as `param`) | `bm_app_take_set_param` | `take_param` (to the others) |
 | `take.reset` | `t`, `id`, `p`, `bus`? of one edit; nothing = all of them | `bm_app_take_reset_param`, `bm_app_take_reset` | `take_param` / `take_mix` |

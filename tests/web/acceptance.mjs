@@ -290,7 +290,8 @@ try {
       ok((await S(`document.querySelector('#mixer [data-tag="${key}"]').dataset.maps`)) === `CC${n}`, "the control's badge");
     };
     const before = await value(`track:${ids[0]}:gain`);
-    await f.click("#learnBtn");
+    await tab("midi");
+    await f.click("#learnMode");
     await f.until(`document.body.classList.contains("learnmode") && !document.getElementById("learnBar").hidden`, "learn mode");
     await learn(`track:${ids[0]}:gain`, 1);
     await learn(`track:${ids[1]}:send:${buses[2]}`, 2);

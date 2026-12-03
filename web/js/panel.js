@@ -31,7 +31,8 @@ export class Panel {
     $("aRevert").onclick = () => { this.draft = null; this.audio(); };
     $("aScan").onclick = () => app.run("devices.get", {}, "Look for devices");
     $("learnCancel").onclick = () => app.learn.cancel();
-    $("learnMode").onclick = () => app.learn.setMode(!app.learn.mode);
+    // on a small window the drawer would lie over the controls that are to be clicked
+    $("learnMode").onclick = () => { app.learn.setMode(!app.learn.mode); if (app.learn.mode && document.body.classList.contains("drawer")) this.open(false); };
     this.#audioForm();
     document.addEventListener("bm-log", (e) => this.log(e.detail.text, e.detail.level));
     const wide = matchMedia("(min-width: 1101px)"), fit = () => {

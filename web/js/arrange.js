@@ -7,7 +7,7 @@ import { Meter, StripMeters, METER_NO_DATA_MS } from "./meters.js";
 import { clamp, fmtTime } from "./levels.js";
 import { spec } from "./controls.js";
 import { drag } from "./drag.js";
-import { paramKey } from "./protocol.js";
+import { keyTarget, paramKey } from "./protocol.js";
 import { PEAK_STATE, TileStore } from "./tiles.js";
 import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, clipsOf, levelFor, sampleLine, ticks, waveColumns } from "./timeline.js";
 import { Raster, mix, pixel } from "./raster.js";
@@ -129,19 +129,35 @@ class Head {
     for (const l of lanes) {
       let x = this.lanes.get(l.key);
       if (!x) {
-        const label = el("span", "alabel", l.label), value = el("span", "aval"), node = el("div", "alane", label, value);
+        const key = l.key, mute = btn("lmute", "M", () => this.app.run("lane.mute", { ...keyTarget(key), v: !this.app.store.muted.has(key) }, "Mute the lane"));
+        const label = el("span", "alabel", l.label), value = el("span", "aval"), node = el("div", "alane", mute, label, value);
         label.dataset.tag = l.key;
         node.dataset.lane = l.key;
         node.style.height = `${AUTO_H}px`;
         const s = l.p === "mute" || l.p === "solo" ? null : spec(l.p, this.app.store.taper);
         const view = { plain: true, show: (v) => setText(value, s ? s.text(v) : v ? "on" : "off") };
         this.app.controls.bind(l.key, value, view);
-        this.lanes.set(l.key, x = { node, label, view });
+        this.lanes.set(l.key, x = { node, label, view, mute });
       }
       setText(x.label, l.label);
     }
+    this.laneMutes();
     const nodes = lanes.map((l) => this.lanes.get(l.key).node);
     if (nodes.some((n, i) => this.box.children[i] !== n)) this.box.append(...nodes);
+  }
+  // The lanes' M: whether the take's automation of the parameter is heard.
+  laneMutes() {
+    const { store } = this.app, t = store.transport, rec = t.state === "recording";
+    for (const [key, x] of this.lanes) {
+      const muted = store.muted.has(key);
+      x.mute.classList.toggle("on", muted);
+      x.mute.setAttribute("aria-pressed", muted);
+      x.mute.disabled = rec || !t.automation;
+      x.node.classList.toggle("muted", muted || !t.automation);
+      setTitle(x.mute, rec ? "Not while recording" : !t.automation ? "AUTOMATION is off: no lane is heard"
+        : muted ? "Muted: the take's moves of this parameter are not heard; its control is the live one. Click to hear them again"
+        : "Mute the lane: the take plays without these moves, and the control is the live one");
+    }
   }
   destroy() {
     for (const c of this.parts) this.app.controls.unbind(c.view);
@@ -221,6 +237,7 @@ export class Arrange {
       clip: c("--surface-2"), title: c("--surface-3"), edge: c("--text-muted"), wave: level, mutedWave: mix(level, c("--surface-2"), 0.62),
       live: mix(c("--surface-3"), crit, 0.55), liveEdge: crit, hatch: c("--text-muted"), mid: mix(c("--surface-2"), level, 0.22),
       env: accent, under: mix(bg, accent, 0.13), band: mix(bg, accent, 0.48), zero: mix(bg, c("--text-muted"), 0.5),
+      envOff: c("--text-muted"), underOff: mix(bg, c("--text-muted"), 0.08), bandOff: mix(bg, c("--text-muted"), 0.35),
       text: css.getPropertyValue("--text-secondary"), muted: css.getPropertyValue("--text-muted"), font: getComputedStyle(document.body).fontFamily,
       surface: css.getPropertyValue("--surface-1"), lineCss: css.getPropertyValue("--line"), primary: css.getPropertyValue("--text-primary"),
     };
@@ -267,6 +284,8 @@ export class Arrange {
     this.#rows();
   }
   message(m) { if (m.op === "arrange") this.refresh(); }
+  // AUTOMATION or a lane's mute changed.
+  lanes() { for (const h of this.heads.values()) h.laneMutes(); this.dirty = true; }
 
   // The transport: another take may be selected now, or one is being recorded.
   transport() {
@@ -784,7 +803,8 @@ export class Arrange {
     };
     autoColumns(get, kk, s.from, s.per, s.count, this.lo, this.hi, ups);
     for (let i = 0; i < s.count; i++) if (!Number.isNaN(this.lo[i])) { this.lo[i] = this.#norm(l.p, this.lo[i]); this.hi[i] = this.#norm(l.p, this.hi[i]); }
-    r.envelope(s.a, y0, y1, this.lo, this.hi, s.count, c.env, c.under, Math.max(1, Math.round(1.5 * dpr)), c.band);
+    const tr = this.app.store.transport, off = !t.live && (!tr.automation || this.app.store.muted.has(l.key));       // not heard
+    r.envelope(s.a, y0, y1, this.lo, this.hi, s.count, off ? c.envOff : c.env, off ? c.underOff : c.under, Math.max(1, Math.round(1.5 * dpr)), off ? c.bandOff : c.band);
   }
 
   #drawRuler(grid) {

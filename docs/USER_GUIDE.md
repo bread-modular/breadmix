@@ -30,9 +30,9 @@ most 8); a change in one shows in the others.
 playing and mixing. To end BreadMix, press Ctrl-C in its terminal.
 
 The bar at the top has, from left to right: REC, to the start, play, stop, the
-position (click it to type one), AUTOMATION, LEARN, the view
-switch MIXER / ARRANGE and the menu button. A SOLO button appears while something is soloed; click it to
-clear every solo. The thin line under the bar is the position in the take:
+position (click it to type one), AUTOMATION ([section 8](#8-playback)), the view
+switch MIXER / ARRANGE and the menu button. A SOLO button appears while something
+is soloed; click it to clear every solo. The thin line under the bar is the position in the take:
 click or drag it to move.
 
 CPU is the share of each block's time that the engine needs. The dropouts of the
@@ -173,6 +173,7 @@ Each lane's header has the same M, S and R as the mixer, and meters.
 | see everything | FIT, or the key 0 |
 | follow the playhead | FOLLOW, or the key F |
 | show every automation lane | AUTO LANES, or the key A |
+| leave one parameter's automation out of the play | the M at the left of its automation lane ([section 8](#8-playback)) |
 | show one strip's automation lanes | the arrow in its header |
 | choose which automation lanes are shown | right-click the header |
 | change the lane height | drag the lower edge of a header, or Alt + wheel |
@@ -218,7 +219,8 @@ lists them.
 
 **To bind a control:**
 
-1. Click **LEARN** in the top bar.
+1. Open the MIDI tab of the side panel and click **Start MIDI learn**. (On a small
+   window the panel closes, so that the controls can be clicked.)
 2. Click a fader, a send, a pan, M or S.
 3. Move a knob or fader on the controller.
 4. Click **Done**.
@@ -240,6 +242,8 @@ What to know:
 - Only control change (CC) messages 0 to 119 work. Notes, pitch bend, 14-bit
   controllers and NRPN do not.
 - R and MST cannot be learned in the page.
+- With **AUTOMATION** off in LIVE, the controllers do not move the mixer
+  ([section 8](#8-playback)). Learning still works.
 - There can be 256 bindings.
 
 **Where bindings are stored:** in the session, in `session.json`
@@ -338,13 +342,27 @@ In TAKE you can change the take:
 What you hear:
 
 - The take plays through the mixer, with its buses and master.
-- **AUTOMATION** on: you hear the take with its own mix, the one TAKE shows. After the
+- **AUTOMATION** on (lit): you hear the take with its own mix, the one TAKE shows. After the
   stop you hear your live mix again.
 - If you move a MIDI controller while such a take plays, LIVE has it at once. You hear it
   when you are back in LIVE. This is also true for the master.
 - **AUTOMATION** off: the take plays through the live mix, and you hear every move there
-  at once. The changes made in TAKE are not heard. The switch counts from the next play or seek. The controls on the page are still the
-  take's: move the live mix with a controller, or in LIVE before you play.
+  at once. The recorded moves and the changes made in TAKE are not heard. The switch counts
+  from the next play or seek. The controls on the page are then the live ones, also in TAKE:
+  set them as you like, with the mouse or a controller.
+- **Muting a lane:** with AUTOMATION on, the M at the left of an automation lane in the
+  arrangement view leaves that one parameter out: the take plays without its recorded moves
+  (and without its change in TAKE), and its control is the live one, as with AUTOMATION
+  off. You hear it at once, also while the take plays. Click M again to hear the lane
+  again. While a lane is muted, AUTOMATION is amber; a click on it unmutes every lane, and
+  the next click turns it off. Muted lanes are the same for every take and are forgotten
+  when the session is closed.
+
+What AUTOMATION does elsewhere:
+
+- **In LIVE:** off, your MIDI controllers do not move the mixer, so a knob that is touched
+  by accident changes nothing. Learning a controller still works. On, they move it.
+- **While recording** it does nothing, and is hidden: every move is recorded.
 - Nothing you do during playback is recorded.
 - Play stops at the end of the take. It does not go on with the next take.
 - A take with another sample rate than the engine's is refused.

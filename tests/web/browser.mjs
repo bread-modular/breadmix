@@ -183,7 +183,7 @@ try {
 
   await step("MIDI learn: click, wait, bind, badge, list, clear", async () => {
     await f.click('.tab[data-tab="midi"]');
-    await f.click("#learnBtn");
+    await f.click("#learnMode");
     const sel = await ctl(3, "pan"), tag = `[data-tag="track:${await id(3)}:pan"]`;
     await f.click(sel);
     await f.until(`document.querySelector('${sel}').classList.contains("learning")`);
@@ -198,7 +198,7 @@ try {
     }
     is(await daemon("tracks[4].mute"), false, "the click on M in learn mode must not mute");
     is(await f.eval(`document.querySelectorAll("#mapList .prow").length`), 7, "mappings listed");
-    await f.click("#learnBtn");
+    await f.click("#learnMode");
     await sleep(100);
     await f.shot(join(shots, "midi-mapped.png"));
     await f.eval("breadmix.mock.autoMidi = false");
@@ -339,6 +339,39 @@ try {
     await f.click("#viewMixer");
     await f.click("#modeLive");
     await f.until("breadmix.store.transport.take === 0");
+  });
+
+  await step("AUTOMATION: a lane is muted and its control is the live one; the button takes the mutes back; off keeps controllers out of LIVE", async () => {
+    const g = `track:${await id(0)}:gain`, lane = `.alane[data-lane="${g}"] .lmute`, auto = (c) => f.eval(`document.getElementById("auto").classList.contains("${c}")`);
+    await f.eval(`breadmix.mock.change({ t: "track", id: ${await id(0)}, p: "gain" }, -10, "ui")`);
+    await f.eval("breadmix.modes.openTake(2)");
+    await f.until(`breadmix.store.transport.take === 2`, "a take");
+    await f.click("#viewArrange");
+    await f.until("breadmix.arrange.rows.length > 0", "the arrangement");
+    if (!(await f.eval(`!!document.querySelector('${lane}')`))) await f.click("#arrAuto");
+    await f.until(`!!document.querySelector('${lane}')`, "the lane's M");
+    await f.click(lane);
+    await f.until(`breadmix.mock.muted.has("${g}") && document.querySelector('${lane}').classList.contains("on")`, "the lane muted");
+    ok(await auto("some") && !(await auto("on")), "AUTOMATION shows that lanes are muted");
+    await shows(`[breadmix.store.value("${g}"), breadmix.store.wire("${g}")]`, [-10, g], "the muted lane's control is the live one");
+    await f.until(`document.querySelector('.alane[data-lane="${g}"] .aval').textContent.startsWith("−10.0") || document.querySelector('.alane[data-lane="${g}"] .aval').textContent.startsWith("-10.0")`, "the lane shows the live value");
+    await f.shot(join(shots, "lane-muted.png"));
+    await f.click("#auto");
+    await f.until(`breadmix.mock.muted.size === 0 && breadmix.mock.tr.automation && !document.querySelector('${lane}').classList.contains("on")`, "every lane heard again");
+    ok(await auto("on") && !(await auto("some")), "AUTOMATION on");
+    await f.click("#auto");
+    await f.until(`!breadmix.mock.tr.automation && breadmix.store.wire("${g}") === "${g}"`, "off: the controls are the live ones");
+    ok(await f.eval(`document.querySelector('${lane}').disabled`), "no lane to mute with AUTOMATION off");
+    await f.click("#viewMixer");
+    await f.click("#modeLive");
+    await f.until("breadmix.store.transport.take === 0");
+    await f.eval(`breadmix.mock.controller("mock:nanoKONTROL2:0", 0, 0, 127)`);
+    await sleep(300);
+    is(await f.eval(`breadmix.store.value("${g}")`), -10, "a controller moved the mixer in LIVE with AUTOMATION off");
+    await f.click("#auto");
+    await f.until("breadmix.mock.tr.automation");
+    await f.eval(`breadmix.mock.controller("mock:nanoKONTROL2:0", 0, 0, 127)`);
+    await f.until(`breadmix.store.value("${g}") === 12`, "a controller moves the mixer again");
   });
 
   await step("audio panel: cards, clock master, rate, block; a refused change keeps the draft", async () => {

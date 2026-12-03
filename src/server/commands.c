@@ -505,6 +505,27 @@ static int cmd_transport_set(cmd *k)
     return bm_app_set_automation_replay(k->s->app, bm_json_bool(v, true));
 }
 
+/* One automation lane ("t", "id", "p", "bus"), muted or heard ("v"). */
+static int cmd_lane_mute(cmd *k)
+{
+    int rc = get_target(k);
+    if (rc != BM_OK) return rc;
+    const bm_json *v = bm_json_get(k->msg, "v");
+    bool muted;
+    if (bm_json_typeof(v) == BM_JSON_BOOL) muted = bm_json_bool(v, false);
+    else if (bm_json_typeof(v) == BM_JSON_NUMBER) muted = bm_json_num(v, 0.0) >= 0.5;
+    else return explain(k, CMD_BAD_REQUEST, v ? "\"v\" is of the wrong type" : "\"v\" is missing");
+    rc = bm_app_lane_mute(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, muted);
+    if (rc == BM_ERR_INVALID && bm_param_applies(k->kind, k->param))
+        return explain(k, rc, "\"%s\" has no automation lane", bm_param_name((uint8_t)k->param));
+    return explain_target(k, rc);
+}
+
+static int cmd_lanes_unmute(cmd *k)
+{
+    return bm_app_lanes_unmute(k->s->app);
+}
+
 static int cmd_take_select(cmd *k)
 {
     uint32_t take;
@@ -830,6 +851,8 @@ static const struct {
     { "transport.stop", cmd_transport_stop },
     { "transport.seek", cmd_transport_seek },
     { "transport.set", cmd_transport_set },
+    { "lane.mute", cmd_lane_mute },
+    { "lanes.unmute", cmd_lanes_unmute },
     { "take.select", cmd_take_select },
     { "take.param", cmd_take_param },
     { "take.reset", cmd_take_reset },

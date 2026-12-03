@@ -50,6 +50,7 @@ typedef struct rt_auto {
     uint16_t skip;                /* the replay does not reach it        */
     uint16_t edited;              /* the take's value is edit[], always  */
     uint16_t replayed;            /* take[] is from this play            */
+    uint16_t muted;               /* BM_CTL_LANE_MUTE: never held        */
     float    user[AUTO_PARAMS];   /* where the control stands: the mixer */
                                   /* has this one unless it is held      */
     float    edit[AUTO_PARAMS];   /* BM_CTL_TAKE_PARAM                   */
@@ -357,6 +358,10 @@ static void rt_transport_event(bm_engine *e, bm_frames_t engine_frame,
  * with its own value; the replay of that parameter goes on unheard, so that
  * an edit that is taken back leads to where the automation is by then.
  *
+ * A muted lane (BM_CTL_LANE_MUTE) is never held: its parameter follows the
+ * hand as if the take had no automation for it.  Its replay goes on unheard,
+ * so that a lane that is heard again goes to where the automation is.
+ *
  * A strip that appears in a slot during a play has no part in the take:
  * what is still queued for the slot is skipped until the next play.
  */
@@ -415,7 +420,7 @@ static void rt_auto_begin(bm_engine *e, bm_strip_kind kind, uint16_t slot, rt_au
     a->skip = 0;
     a->replayed = 0;
     for (int i = 0; a->edited && i < AUTO_PARAMS; i++) {
-        if (!(a->edited & (1u << i))) continue;
+        if (!(a->edited & (1u << i)) || (a->muted & (1u << i))) continue;
         a->held |= (uint16_t)(1u << i);
         rt_auto_put(e, kind, slot, i, a->edit[i]);
     }
@@ -431,15 +436,43 @@ static void rt_take_param(bm_engine *e, const bm_ctl_msg *m)
     if (m->aux) {
         a->edited |= bit;
         a->edit[i] = m->value.f;
-        if (!playing) return;
+        if (!playing || (a->muted & bit)) return;
         a->held |= bit;
         rt_auto_put(e, (bm_strip_kind)m->strip_kind, m->strip, i, a->edit[i]);
     } else if (a->edited & bit) {
         a->edited &= (uint16_t)~bit;
-        if (!playing) return;
+        if (!playing || (a->muted & bit)) return;
         const bool take = (a->replayed & bit) != 0;
         if (!take) a->held &= (uint16_t)~bit;
         rt_auto_put(e, (bm_strip_kind)m->strip_kind, m->strip, i, take ? a->take[i] : a->user[i]);
+    }
+}
+
+static void rt_lane_mute(bm_engine *e, const bm_ctl_msg *m)
+{
+    const int i = rt_auto_index(m);
+    rt_auto *a = i >= 0 ? rt_auto_of(e, m) : NULL;
+    if (!a) return;
+    const uint16_t bit = (uint16_t)(1u << i);
+    const bool playing = e->state == BM_TRANSPORT_PLAYING;
+    const bm_strip_kind kind = (bm_strip_kind)m->strip_kind;
+    if (m->aux) {
+        if (a->muted & bit) return;
+        a->muted |= bit;
+        if (!(a->held & bit)) return;
+        a->held &= (uint16_t)~bit;
+        rt_auto_put(e, kind, m->strip, i, a->user[i]);
+    } else {
+        if (!(a->muted & bit)) return;
+        a->muted &= (uint16_t)~bit;
+        if (!playing || (a->skip & bit)) return;
+        if (a->edited & bit) {
+            a->held |= bit;
+            rt_auto_put(e, kind, m->strip, i, a->edit[i]);
+        } else if (a->replayed & bit) {
+            a->held |= bit;
+            rt_auto_put(e, kind, m->strip, i, a->take[i]);
+        }
     }
 }
 
@@ -680,9 +713,13 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         break;
 
     case BM_CTL_TAKE_CLEAR:
-        for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) e->auto_track[s].edited = 0;
-        for (uint32_t k = 0; k < BM_MAX_BUSES; k++) e->auto_bus[k].edited = 0;
-        e->auto_master.edited = 0;
+        for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) e->auto_track[s].edited = e->auto_track[s].muted = 0;
+        for (uint32_t k = 0; k < BM_MAX_BUSES; k++) e->auto_bus[k].edited = e->auto_bus[k].muted = 0;
+        e->auto_master.edited = e->auto_master.muted = 0;
+        break;
+
+    case BM_CTL_LANE_MUTE:
+        rt_lane_mute(e, m);
         break;
 
     default:
@@ -724,10 +761,11 @@ static void rt_drain_timed(bm_engine *e, bm_frames_t engine_frame, uint32_t nfra
         const int i = rt_auto_index(&m);
         rt_auto *a = i >= 0 ? rt_auto_of(e, &m) : NULL;
         if (!a || (a->skip & (1u << i))) continue;   /* not the take's */
-        a->held |= (uint16_t)(1u << i);
         a->replayed |= (uint16_t)(1u << i);
         a->take[i] = m.value.f;
         m.origin = BM_ORIGIN_AUTOMATION;
+        if (a->muted & (1u << i)) { rt_report_replayed(e, &m); continue; }
+        a->held |= (uint16_t)(1u << i);
         if (a->edited & (1u << i)) rt_report_replayed(e, &m);
         else rt_apply(e, &m, engine_frame);
     }
