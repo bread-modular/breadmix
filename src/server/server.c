@@ -413,7 +413,13 @@ static void server_thread(void *arg)
     s->now_ns = s->meters_due_ns = bm_time_ns();
 
     while (!atomic_load(&s->stop)) {
-        serve(s, bm_server_ws_count(s) ? TICK_CLIENTS_MS : TICK_IDLE_MS, true);
+        /* An answer that another thread is working out (the arrangement's
+         * waveforms) is looked for every millisecond, not at the next tick:
+         * a page asks for many tiles, and each would wait a tick. */
+        bool answer_due = false;
+        for (uint32_t i = 0; i < s->n_conns && !answer_due; i++)
+            answer_due = !s->conns[i]->dead && s->conns[i]->mode == BM_CONN_WAIT;
+        serve(s, answer_due ? 1 : bm_server_ws_count(s) ? TICK_CLIENTS_MS : TICK_IDLE_MS, true);
         bm_server_pump(s);
         send_meters(s);
         send_status(s);
