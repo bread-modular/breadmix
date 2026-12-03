@@ -28,6 +28,13 @@
  *   DEV_READY   prepared streams waiting for the realtime thread, which
  *               starts them and sets DEV_RUN.
  *
+ * A device that was re-opened is on probation until a block of it has gone
+ * through: it counts as present only then, and if none comes it goes back
+ * to the supervisor at once, which takes longer over each further try.  So
+ * a card that opens but does not work (wedged, no word clock, an error
+ * from every call) costs a few milliseconds every two seconds, not a
+ * restart per block, and is taken up again when it works.
+ *
  * While the MASTER is gone the audio thread keeps the engine going on the
  * monotonic clock, block after block, with the master's inputs silent and
  * its outputs discarded: a recording of the other cards continues, the
@@ -62,6 +69,12 @@
 #define STALL_WAITS     5      /* this many empty waits: restart the stream */
 #define STALL_RESTARTS  2      /* master: restarts without a block before it */
                                /* counts as gone (the engine's clock goes on) */
+#define FAIL_RESTARTS   8      /* restarts in a row, no block between them, */
+                               /* before a card counts as gone              */
+#define PROBATION_MS    30     /* a re-opened card has its period and this  */
+                               /* long for its first block                  */
+#define RETRY_MAX_TICKS 8      /* supervisor: at most this many SUPERVISE_MS */
+                               /* between tries at a card that keeps failing */
 #define SUPERVISE_MS    250
 #define TIMING_LOG_S    300    /* the supervisor logs the timing (debug level) */
 #define MAX_LISTED      64
@@ -156,13 +169,16 @@ typedef struct alsa_dev {
     uint8_t     *cap_buf, *play_buf; /* one block in the card's format */
     uint32_t     idle_waits;
     uint32_t     stalls;         /* master: restarts for a stall, no block since */
+    uint32_t     fails;          /* restarts since the last block that went through */
+    bool         probation;      /* re-opened, no block yet: see the file comment */
     bm_thread   *thread;             /* extra cards only */
     bm_sample_t *fbuf;               /* extra cards: one block, interleaved */
     bm_drift    *drift;              /* extra cards */
     atomic_uint_fast64_t restarts;   /* xruns recovered (extra cards) */
 
     /* the supervisor's own */
-    bool reported_lost;
+    bool     reported_lost;
+    uint32_t retry_step, retry_wait;     /* ticks between tries, ticks still to wait */
 } alsa_dev;
 
 struct alsa_backend {
@@ -386,6 +402,30 @@ static void deliver(alsa_backend *b, uint64_t time_ns)
     atomic_store_explicit(&b->frames, b->blocks * n, memory_order_release);
 }
 
+/* How long a realtime thread waits for a block: a card on probation gets
+ * its period (or the block, if longer) twice over and PROBATION_MS. */
+static int wait_ms(const alsa_dev *d, const alsa_pcm *clk)
+{
+    if (!d->probation) return WAIT_MS;
+    const alsa_backend *b = d->owner;
+    uint32_t frames = b->info.block_frames;
+    const alsa_hw *hw = clk == d->cap ? &d->cap_hw : &d->play_hw;
+    if (hw->period > frames) frames = hw->period;
+    return (int)(2000ull * frames / b->info.sample_rate) + PROBATION_MS;
+}
+
+/* A block of the device went through: it works. */
+static void dev_proven(alsa_dev *d)
+{
+    d->idle_waits = 0;
+    d->stalls = 0;
+    d->fails = 0;
+    if (d->probation) {
+        d->probation = false;
+        atomic_store_explicit(&d->present, true, memory_order_relaxed);
+    }
+}
+
 /* One block's entry in the audio thread's timing. */
 static void timing_block(timing *t, uint64_t start_ns, uint64_t end_ns, uint64_t backlog,
                          bool short_write)
@@ -413,9 +453,10 @@ static int master_block(alsa_backend *b)
     const uint32_t rate = b->info.sample_rate;
     alsa_pcm *clk = m->cap ? m->cap : m->play;
 
-    int w = io->wait(clk, WAIT_MS);
+    int w = io->wait(clk, wait_ms(m, clk));
     if (w < 0) return w;
     if (w == 0) {
+        if (m->probation) return ALSA_GONE;       /* re-opened, and nothing comes */
         /* a running card always has a block within WAIT_MS */
         if (++m->idle_waits < STALL_WAITS) return 1;
         m->idle_waits = 0;
@@ -429,7 +470,6 @@ static int master_block(alsa_backend *b)
     if (rc != 0) return rc;
     if (st.avail < n) return 1;
     m->idle_waits = 0;
-    m->stalls = 0;
     const uint64_t t_start = bm_time_ns();
     const uint64_t now = st.tstamp_ns ? st.tstamp_ns : t_start;
     bool short_write = false;
@@ -466,6 +506,7 @@ static int master_block(alsa_backend *b)
          * of this block is not played. */
         short_write = r != (long)n;
     }
+    dev_proven(m);
     timing_block(&b->timing, t_start, bm_time_ns(), m->cap ? st.avail - n : 0, short_write);
     return 0;
 }
@@ -482,11 +523,12 @@ static void audio_thread(void *arg)
         int state = atomic_load_explicit(&m->state, memory_order_acquire);
 
         if (state == DEV_READY) {
-            /* the supervisor has the card open again */
+            /* the supervisor has the card open again: on probation until a
+             * block of it went through */
             if (master_restart(b) == 0) {
-                atomic_store_explicit(&m->present, true, memory_order_relaxed);
+                m->probation = true;
                 atomic_store_explicit(&m->state, DEV_RUN, memory_order_release);
-                b->xrun_pending = true;
+                b->xrun_pending = true;      /* its first block follows a gap */
                 continue;
             }
             atomic_store_explicit(&m->state, DEV_FAILED, memory_order_release);
@@ -494,22 +536,32 @@ static void audio_thread(void *arg)
         }
 
         if (state == DEV_RUN) {
+            const bool was_present = !m->probation;
             int rc = master_block(b);
             if (rc == ALSA_XRUN) {
-                atomic_fetch_add_explicit(&b->xruns, 1, memory_order_relaxed);
-                b->xrun_pending = true;
-                rc = master_restart(b);
-                if (rc != 0) rc = ALSA_GONE;
+                if (was_present) {
+                    atomic_fetch_add_explicit(&b->xruns, 1, memory_order_relaxed);
+                    b->xrun_pending = true;
+                }
+                /* on probation, or restart after restart without a block:
+                 * this card does not work now */
+                if (m->probation || ++m->fails > FAIL_RESTARTS || master_restart(b) != 0)
+                    rc = ALSA_GONE;
             }
             if (rc == ALSA_GONE) {
                 /* The card is gone.  From here on the engine runs on the
                  * monotonic clock; the supervisor gets the streams. */
-                for (uint32_t c = 0; c < m->in_ch; c++)
-                    memset(b->in_w[c], 0, n * sizeof(bm_sample_t));
-                atomic_store_explicit(&m->present, false, memory_order_relaxed);
+                m->probation = false;
                 atomic_store_explicit(&m->state, DEV_FAILED, memory_order_release);
-                atomic_fetch_add_explicit(&b->xruns, 1, memory_order_relaxed);
-                b->xrun_pending = true;
+                if (was_present) {
+                    for (uint32_t c = 0; c < m->in_ch; c++)
+                        memset(b->in_w[c], 0, n * sizeof(bm_sample_t));
+                    atomic_store_explicit(&m->present, false, memory_order_relaxed);
+                    atomic_fetch_add_explicit(&b->xruns, 1, memory_order_relaxed);
+                    b->xrun_pending = true;
+                }
+                /* the time spent waiting for a block that did not come is
+                 * not made up for: the clock goes on from here */
                 next_ns = bm_time_ns();
             }
             continue;
@@ -545,9 +597,10 @@ static int extra_block(alsa_dev *d)
     const alsa_io *io = b->io;
     const uint32_t n = b->info.block_frames;
 
-    int w = io->wait(d->cap, WAIT_MS);
+    int w = io->wait(d->cap, wait_ms(d, d->cap));
     if (w < 0) return w;
     if (w == 0) {
+        if (d->probation) return ALSA_GONE;
         if (++d->idle_waits >= STALL_WAITS) return ALSA_XRUN;
         return 1;
     }
@@ -572,6 +625,7 @@ static int extra_block(alsa_dev *d)
      * block is avail - n frames older than that */
     const uint64_t t_last = now - frames_ns(st.avail - n, b->info.sample_rate);
     bm_drift_push(d->drift, d->fbuf, n, t_last);
+    dev_proven(d);
     return 0;
 }
 
@@ -586,7 +640,7 @@ static void capture_thread(void *arg)
         if (state == DEV_READY) {
             if (extra_restart(d) == 0) {
                 bm_drift_push_reset(d->drift);
-                atomic_store_explicit(&d->present, true, memory_order_relaxed);
+                d->probation = true;         /* present when a block came */
                 atomic_store_explicit(&d->state, DEV_RUN, memory_order_release);
                 continue;
             }
@@ -601,11 +655,12 @@ static void capture_thread(void *arg)
                  * corrector does (silence, one resync) */
                 atomic_fetch_add_explicit(&d->restarts, 1, memory_order_relaxed);
                 bm_drift_push_reset(d->drift);
-                rc = extra_restart(d);
-                if (rc != 0) rc = ALSA_GONE;
+                if (d->probation || ++d->fails > FAIL_RESTARTS || extra_restart(d) != 0)
+                    rc = ALSA_GONE;
             }
             if (rc == ALSA_GONE) {
                 bm_drift_push_reset(d->drift);
+                d->probation = false;
                 atomic_store_explicit(&d->present, false, memory_order_relaxed);
                 atomic_store_explicit(&d->state, DEV_FAILED, memory_order_release);
             }
@@ -624,7 +679,15 @@ static void supervise(alsa_backend *b)
 {
     for (uint32_t k = 0; k < b->n_dev; k++) {
         alsa_dev *d = &b->dev[k];
-        if (atomic_load_explicit(&d->state, memory_order_acquire) != DEV_FAILED) continue;
+        if (atomic_load_explicit(&d->state, memory_order_acquire) != DEV_FAILED) {
+            /* back when a block of it went through, not when it opened */
+            if (d->reported_lost && atomic_load_explicit(&d->present, memory_order_relaxed)) {
+                bm_log(BM_LOG_INFO, "alsa: %s is back", d->id);
+                d->reported_lost = false;
+                d->retry_step = 0;
+            }
+            continue;
+        }
 
         if (d->cap || d->play) dev_close_streams(d);
         if (!d->reported_lost) {
@@ -632,9 +695,16 @@ static void supervise(alsa_backend *b)
                    d->id, k == 0 ? "clock master" : "input card");
             d->reported_lost = true;
         }
+        if (d->retry_wait > 0) {
+            d->retry_wait--;
+            continue;
+        }
         if (dev_open_streams(d, d->in_ch, d->out_ch) == BM_OK) {
-            bm_log(BM_LOG_INFO, "alsa: %s is back", d->id);
-            d->reported_lost = false;
+            /* If it fails again, the next try is later: a card that opens
+             * but does not work is not hammered. */
+            d->retry_step = d->retry_step ? 2 * d->retry_step : 1;
+            if (d->retry_step > RETRY_MAX_TICKS) d->retry_step = RETRY_MAX_TICKS;
+            d->retry_wait = d->retry_step - 1;
             atomic_store_explicit(&d->state, DEV_READY, memory_order_release);
         }
     }
@@ -1067,6 +1137,9 @@ static int alsa_start(bm_audio_backend *base)
     for (uint32_t k = 0; k < b->n_dev; k++) {
         alsa_dev *d = &b->dev[k];
         d->reported_lost = false;
+        d->retry_step = d->retry_wait = 0;
+        d->idle_waits = d->stalls = d->fails = 0;
+        d->probation = false;
         if (!d->cap && !d->play) {
             int rc = dev_open_streams(d, d->in_ch, d->out_ch);
             if (rc != BM_OK && k == 0) return rc;
