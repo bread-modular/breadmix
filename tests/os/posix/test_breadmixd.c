@@ -831,7 +831,7 @@ BM_TEST(meters_and_status_rate)
     BM_CHECK(status >= 2 && status <= 4);
 
     /* The content: 16 mono tracks with a signal, stopped, engine running. */
-    BM_CHECK_EQ_I(tc_ws_recv(w[0], 1000, true), 2);
+    BM_REQUIRE(tc_ws_meters(w[0], 1000));
     BM_CHECK_EQ_U(w[0]->data_len, 36 + 8 * 16 + 4 * 2);
     const uint8_t *f = w[0]->data;
     BM_CHECK(f[0] == 1 && f[1] == 1 && f[2] == 0 && f[3] == 0);

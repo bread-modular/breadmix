@@ -78,7 +78,7 @@ BM_TEST(invalid_documents)
         "[\"a", "[\"a\"", "[1]x", "{", "}", "{\"a\"", "{\"a\":", "{\"a\":1", "{\"a\":1,",
         "{\"a\":1,}", "{\"a\"}", "{\"a\" 1}", "{a:1}", "{1:1}", "{\"a\":1 \"b\":2}", "{,}",
         "{\"a\":1]", "{\"a\",1}", "{:1}", "{\"a\"::1}", "{null:1}", "[1]/**/", "//x\n1", "#1",
-        "\xEF\xBB\xBF[]", "\f[]", "\v1", "\xc2\xa0" "1",
+        "\xEF\xBB\xBF[]", "\f[]", "\v1", "\xc2\xa0[]",
         /* surrogates */
         "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\ud800\"", "\"\\ud800x\"", "\"\\ud800\\n\"",
         "\"\\udc00\\ud800\"", "\"\\ud800\\u\"", "\"\\ud800\\u0041\"", "\"\\ud800\\",
@@ -529,8 +529,8 @@ BM_TEST(fuzz_mutations)
 {
     static const char *const seeds[] = {
         "{\"op\":\"param\",\"t\":\"track\",\"id\":3,\"p\":\"send\",\"bus\":2,\"v\":-12.25e0}",
-        "{\"op\":\"track.add\",\"name\":\"\\u00c9t\\ud834\\udd1e \xe2\x82\xac\",\"channels\":2,"
-        "\"input\":{\"device\":\"alsa:PCH:0\",\"channel\":0},\"seq\":41}",
+        ("{\"op\":\"track.add\",\"name\":\"\\u00c9t\\ud834\\udd1e \xe2\x82\xac\",\"channels\":2,"
+         "\"input\":{\"device\":\"alsa:PCH:0\",\"channel\":0},\"seq\":41}"),
         "[[[[{\"a\":[1,2.5,-3e-7,true,false,null,\"\\\\\\\"\\n\"]}]]]]",
     };
     static const char alphabet[] = "{}[]\",:\\u0123456789eE+-.truefalsn \n\x80\xc3\xa9\xff";

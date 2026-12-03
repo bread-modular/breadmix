@@ -355,8 +355,8 @@ BM_TEST(damaged_files)
         "{\"format\":1,\"tracks\":[{\"id\":7,\"input\":\"x\"}]}",
         "{\"format\":1,\"tracks\":[{\"id\":7,\"input\":{\"channel\":-1}}]}",
         "{\"format\":1,\"tracks\":[{\"id\":7,\"sends\":[{}]}]}",
-        "{\"format\":1,\"buses\":[{\"id\":1},{\"id\":2},{\"id\":3},{\"id\":4},{\"id\":5},"
-        "{\"id\":6},{\"id\":7},{\"id\":8},{\"id\":9}]}",
+        ("{\"format\":1,\"buses\":[{\"id\":1},{\"id\":2},{\"id\":3},{\"id\":4},{\"id\":5},"
+         "{\"id\":6},{\"id\":7},{\"id\":8},{\"id\":9}]}"),
         "{\"format\":1,\"master\":3}", "{\"format\":1,\"midi\":[]}",
         "{\"format\":1,\"midi\":{\"mappings\":[{}]}}",
         "{\"format\":1,\"midi\":{\"mappings\":[{\"channel\":16,\"cc\":0,\"t\":\"master\",\"p\":\"gain\"}]}}",

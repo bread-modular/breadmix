@@ -250,8 +250,7 @@ BM_TEST(changes_reach_the_others)
     bm_json *sa = tc_wait(a, "state", 2000), *sb = tc_wait(b, "state", 2000);
     BM_CHECK(tc_num(sa, "rev") > 0 && tc_num(sa, "rev") == tc_num(sb, "rev"));
     BM_CHECK_STR(tc_str(sa, "tracks.4.name"), "New");
-    BM_CHECK_EQ_I(tc_ws_recv(a, 1000, true), 2);
-    BM_CHECK_EQ_I(tc_ws_recv(a, 1000, true), 2);
+    BM_CHECK(tc_ws_meters(a, 1000) && tc_ws_meters(a, 1000));
     BM_CHECK_EQ_U(a->meter_rev, tc_num(sa, "rev"));
     BM_CHECK_EQ_U(a->data_len, 36 + 8 * 5 + 4 * 2);
     bm_json_free(sa);

@@ -321,6 +321,19 @@ static inline int tc_ws_recv(tc_ws *w, int timeout_ms, bool want_meters)
     }
 }
 
+/* Waits for the next meter frame; text messages (a `status` comes once a
+ * second) are skipped. */
+static inline bool tc_ws_meters(tc_ws *w, int timeout_ms)
+{
+    const uint64_t end = tc_ms() + (uint64_t)timeout_ms;
+    int op;
+    do {
+        uint64_t now = tc_ms();
+        op = tc_ws_recv(w, now < end ? (int)(end - now) : 0, true);
+    } while (op == 1 && tc_ms() < end);
+    return op == 2;
+}
+
 /* The next JSON message, whatever it is; NULL when none came in time. */
 static inline bm_json *tc_next(tc_ws *w, int timeout_ms)
 {
