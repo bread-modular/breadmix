@@ -418,7 +418,7 @@ void bm_msg_takes(bm_server *s)
     for (int i = 0; i < got; i++) {
         bm_json_begin_object(o);
         key_uint(o, "take", list[i].number);
-        key_uint(o, "start", starts ? starts[i] : 0);
+        key_uint(o, "pos", starts ? starts[i] : 0);
         key_int(o, "start_ms", list[i].start_unix_ms);
         key_uint(o, "length", list[i].length);
         key_uint(o, "sample_rate", list[i].sample_rate);
