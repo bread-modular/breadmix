@@ -685,6 +685,74 @@ BM_TEST(record_then_play)
     afix_close(&f);
 }
 
+/* A disk that is slow and then fails, under bm_app: the user is told. */
+typedef struct bad_disk {
+    char     fail_name[40];
+    uint64_t fail_from, fail_to;     /* byte offsets in that file */
+} bad_disk;
+
+static int bad_disk_cb(void *user, bm_fs_fault *ft)
+{
+    bad_disk *d = user;
+    if (ft->op != BM_FS_OP_READ || !strstr(ft->path, "track-")) return BM_OK;
+    if (strstr(ft->path, d->fail_name) && ft->offset != UINT64_MAX && ft->offset >= d->fail_from &&
+        ft->offset < d->fail_to)
+        return BM_ERR_IO;
+    bm_sleep_ns(3 * 1000 * 1000);
+    return BM_OK;
+}
+
+BM_TEST(disk_trouble_is_reported)
+{
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    BM_REQUIRE(make_take(&f, 1, 600000, RATE, 1000));
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    advance(&f, 10);
+    BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
+    int64_t off = 0;
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    advance(&f, 4);
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 2);
+    BM_CHECK_EQ_I(f.n_warn + f.n_error, 0);
+
+    /* From here every read of a track file takes 3 ms, and one stretch of
+     * one file cannot be read at all.  The blocks are stepped without
+     * waiting for the reader, as a sound card would not wait. */
+    bad_disk d;
+    snprintf(d.fail_name, sizeof d.fail_name, "track-%04u.wav", (unsigned)f.id[1]);
+    d.fail_from = 128 + 3 * 100000;
+    d.fail_to = 128 + 3 * 300000;
+    bm_fs_set_read_hook(bad_disk_cb, &d);        /* stopped: the reader is idle */
+    BM_REQUIRE(bm_app_play(f.app, 90000) == BM_OK);
+    for (int i = 0; i < 1500; i++) {
+        bm_audio_dummy_step(f.audio, 1);
+        poll(&f);
+        bm_sleep_ns(200 * 1000);                 /* 25 times a sound card's pace */
+    }
+    bm_status st;
+    bm_app_get_status(f.app, &st);
+    BM_CHECK(st.play.underruns > 0);
+    BM_CHECK(st.play.read_errors > 0);
+    BM_CHECK(st.play.underrun_frames == st.play.underruns * BLOCK);
+    BM_CHECK_EQ_I(f.n_warn + f.n_error, 0);      /* told once, when the play is over */
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    for (int i = 0; i < 200 && engine_stats(&f).transport_state != BM_TRANSPORT_STOPPED; i++) {
+        bm_audio_dummy_step(f.audio, 1);
+        poll(&f);
+    }
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_warn, 1);                  /* "the disk fell behind; N blocks were silent" */
+    BM_CHECK_EQ_I(f.n_error, 1);                 /* "reading the take failed N times" */
+    BM_CHECK(strstr(f.last_notice, "fail") != NULL);
+
+    BM_CHECK_EQ_I(bm_app_engine_stop(f.app), BM_OK);
+    bm_fs_set_read_hook(NULL, NULL);
+    afix_close(&f);
+}
+
 /* Several clients at once, all with their own idea of what the transport
  * should do, while the stream runs as fast as it can. */
 typedef struct hammer {
@@ -836,5 +904,6 @@ BM_TEST(seek_latency_at_real_time_pace)
 
 BM_TEST_MAIN("pb-app", BM_CASE(play_stop_seek), BM_CASE(several_takes_on_the_timeline),
              BM_CASE(edges_and_errors), BM_CASE(automation_moves_the_faders),
-             BM_CASE(record_then_play), BM_CASE(many_clients_at_once),
+             BM_CASE(record_then_play), BM_CASE(disk_trouble_is_reported),
+             BM_CASE(many_clients_at_once),
              BM_CASE(seek_latency_at_real_time_pace))
