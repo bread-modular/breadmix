@@ -415,7 +415,7 @@ static alsa_io sim_io(sim_world *w)
 static void card_init(sim_card *c, const char *id, const char *name, uint32_t in_ch,
                       uint32_t out_ch, bm_pcm_format fmt, double ppm, int signal)
 {
-    bm_log_set_level(BM_LOG_ERROR);      /* the backend's reports are not the test's output */
+    bm_log_set_level((bm_log_level)-1);  /* the backend's reports are not the test's output */
     memset(c, 0, sizeof *c);
     c->id = id;
     c->name = name;

@@ -778,7 +778,7 @@ static const alsa_sys k_fake_sys = { fk_open, fk_close, fk_ioctl, fk_poll, fk_re
 
 static void fk_boot(fk_card *cards, int n)
 {
-    bm_log_set_level(BM_LOG_ERROR);     /* the backend's reports are not the test's output */
+    bm_log_set_level((bm_log_level)-1); /* the backend's reports are not the test's output */
     if (!fk.lock) fk.lock = bm_mutex_create();
     fk.cards = cards;
     fk.n_cards = n;
@@ -1514,7 +1514,7 @@ static void take_end(take_rig *r)
     BM_CHECK_EQ_I(fk_open_files(&r->cards[0]), 0);
     BM_CHECK_EQ_I(fk_open_files(&r->cards[1]), 0);
     bm_test_rmtree(r->root);
-    bm_log_set_level(BM_LOG_ERROR);
+    bm_log_set_level((bm_log_level)-1);
 }
 
 /*
@@ -1610,7 +1610,7 @@ BM_TEST(kernel_shutdown_while_master_gone)
     BM_CHECK_EQ_I(fk_open_files(&r.cards[0]), 0);
     BM_CHECK_EQ_I(fk_open_files(&r.cards[1]), 0);
     bm_test_rmtree(root);
-    bm_log_set_level(BM_LOG_ERROR);
+    bm_log_set_level((bm_log_level)-1);
 }
 
 BM_TEST_MAIN("alsa-kernel",
