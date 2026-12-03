@@ -268,7 +268,8 @@ afresh each time; it keeps no device cache.
  "midi":[{"id":"alsa:nanoKONTROL2:0","name":"nanoKONTROL2"}]}
 ```
 
-`busy`: another program holds the device now; opening it will fail.
+`busy`: opening the device will fail now: another program holds it, or, when
+its `name` ends in `(no permission)`, this user may not open it.
 
 A MIDI port's `name` carries a remark when it is silent: `(in use)`, `(no
 permission)`, `(not working)`. The daemon keeps trying; `devices` comes again
@@ -352,7 +353,13 @@ Something the user should read (`BM_APP_EVT_NOTICE`).
 
 ```json
 {"op":"notice","level":"warning","msg":"Take 4: the disk fell behind; 512 frames were replaced by silence"}
+{"op":"notice","level":"error","msg":"Sound card alsa:UMC1820:0 (an input card) stopped responding: its inputs are silent; the take goes on"}
+{"op":"notice","level":"info","msg":"Sound card alsa:UMC1820:0 is back"}
 ```
+
+A sound card that goes away while the engine runs does not stop the engine
+or a take (`status.devices[].present` is `false` meanwhile); these two
+notices say when it went and when it is back.
 
 `level`: `"info"`, `"warning"`, `"error"`.
 
@@ -407,8 +414,9 @@ an unknown id. Names are cut to 47 bytes of UTF-8.
 | `engine.start` | — | `bm_app_engine_start` | `state` |
 | `engine.stop` | — | `bm_app_engine_stop` | `state` |
 
-Errors: `state` (transport not stopped), `busy`, `not_found`, `unsupported`
-(rate or channel count the device cannot do). When a restart with new
+Errors: `state` (transport not stopped), `busy`, `access`, `not_found`,
+`unsupported` (rate, block size or channel count the device cannot do); for
+these `msg` says in words what is wrong and what the user can do. When a restart with new
 settings fails, the old settings are restored and the engine runs on.
 
 ### 5.4 Transport

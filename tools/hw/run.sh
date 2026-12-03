@@ -12,6 +12,7 @@
 # usage: tools/hw/run.sh NAME PORT "DAEMON ARGS" "HWRUN ARGS"
 # e.g.   tools/hw/run.sh pch0 8791 "--device alsa:PCH:0" "--tracks 2 --seconds 1800 --record"
 #
+# BM_DAEMON names another breadmixd than build/breadmixd.
 # "--record" in HWRUN ARGS makes a session and records; without it the run
 # only watches.  Meant to be started with nohup in the background.
 set -u
@@ -28,7 +29,7 @@ case " $hargs " in *" --record "*)
 esac
 
 # shellcheck disable=SC2086
-"$root/build/breadmixd" --backend alsa $dargs --tracks 0 --port "$port" \
+"${BM_DAEMON:-$root/build/breadmixd}" --backend alsa $dargs --tracks 0 --port "$port" \
     --web "$root/web" --sessions "$out/sessions" --verbose > "$out/$name.daemon.log" 2>&1 &
 dpid=$!
 trap 'kill -INT $dpid 2>/dev/null' EXIT INT TERM

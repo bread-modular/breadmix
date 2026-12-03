@@ -474,7 +474,10 @@ cards. Details and measurements: `docs/notes/a-alsa.md`.
   through float unchanged. Capture and playback of the master card are
   linked (`SNDRV_PCM_IOCTL_LINK`) so they start on the same sample, with a
   prefill of silence in the playback buffer: two blocks, at least one block
-  plus 4 ms. That prefill is the output latency
+  plus 4 ms, or plus 12 ms when the process does not get realtime priority
+  (the audio thread then waits its turn like any other thread, and came
+  later than 4 ms several times in half an hour on the development
+  machine: `docs/notes/hardware.md`). That prefill is the output latency
   (`bm_audio_stream_info.out_latency_frames`).
 - An xrun (`EPIPE`) is recovered in place with `DROP`, `PREPARE`, prefill,
   `START`; it is counted, the next block carries `BM_BLOCK_XRUN` (once,
@@ -484,7 +487,12 @@ cards. Details and measurements: `docs/notes/a-alsa.md`.
 - A device held by PipeWire or another program fails with `EBUSY` →
   `BM_ERR_BUSY`, and is listed with `BM_AUDIO_DEV_BUSY`; a direction that
   could not be asked for its channels is listed as stereo. BreadMix does not
-  talk to PipeWire (HOST.md). A device that is missing when the stream is
+  talk to PipeWire (HOST.md; what the user does about it is in
+  `docs/notes/hardware.md`, section 4). A card the user has no permission
+  for (`EACCES` from every node, the control device too) is listed from
+  `/proc/asound`, flagged the same way with "(no permission)" in its name,
+  and fails with `BM_ERR_ACCESS`. Why an open failed (which card, which
+  side, what the card offers) is in the log. A device that is missing when the stream is
   opened is `BM_ERR_NOT_FOUND`, a rate or channel count it does not have
   `BM_ERR_UNSUPPORTED`; nothing is left open after a failure.
 - A device unplugged while the stream runs: its realtime thread hands it to
@@ -496,7 +504,21 @@ cards. Details and measurements: `docs/notes/a-alsa.md`.
   flagged): the frame counter never stops, the other cards are still
   recorded, and the stream resumes when the card returns. `start()` without
   the master is an error (`BM_ERR_NOT_FOUND`); without an extra card it
-  starts and waits for it.
+  starts and waits for it. A card that the supervisor re-opened is on
+  probation until a block of it went through: only then is it `present`
+  again, and if no block comes within twice its period and 30 ms it goes
+  back to the supervisor, which waits longer before each further try (up to
+  2 s). A running card that needs more than 8 restarts in a row without a
+  block between them counts as gone as well. So a card that opens but does
+  not work never stops the engine's clock and is never restarted block
+  after block. `bm_app` sends a notice when a card goes and when it is back.
+- The audio thread measures itself (a histogram of the time a block takes,
+  the time from block to block, the backlog at a wake-up); the numbers are
+  logged when the stream stops and every five minutes at debug level.
+- `alsa_kernel.c` makes its system calls through a table (`alsa_sys`), so
+  that `tests/os/linux/test_alsa_kernel.c` can put a kernel of its own
+  there: cards with formats and period rules the development machine does
+  not have, and any errno from any call.
 
 **MIDI (phase f, done)**, `src/os/linux/midi/`: raw `read` on
 `/dev/snd/midiC<c>D<d>`; every input port is opened. One thread sleeps in
@@ -870,7 +892,14 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
 - `make test`: lint, every `tests/test_*.c` and `tests/os/<os>/test_*.c`
   binary, then `breadmixd` for ten minutes of 16-track audio in fast mode.
   The tests that open a real sound card (`tests/os/linux/test_alsa.c`) skip,
-  saying so, when the card is missing or held by another program.
+  saying so, when the card is missing or held by another program; one of
+  them plays quiet tones and listens for them, and only when
+  `BM_HW_TONE_DB` is set. The ALSA backend is tested on three levels: on
+  simulated cards behind its table of PCM operations (`test_alsa_sim.c`),
+  on a fake kernel behind its system calls (`test_alsa_kernel.c`, which
+  also records takes through `bm_app` while cards are unplugged), and on
+  the machine's cards. Longer runs on real cards are made with the scripts
+  in `tools/hw/` (`docs/notes/hardware.md`).
 - `make san` (AddressSanitizer + UBSan) and `make tsan` (ThreadSanitizer)
   run the same. The two-thread tests of the ring, the control queue, the
   engine and the controller exist for `tsan`.
