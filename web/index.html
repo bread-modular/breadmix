@@ -117,7 +117,11 @@
       <div class="applybar"><span class="badge warn" id="aDirty" hidden><span class="dot"></span>Not applied yet</span><div class="two"><button class="btn" id="aRevert">Revert</button><button class="btn" id="aApply">Apply</button></div></div>
     </div>
     <div class="tabbody" id="tab-midi" role="tabpanel" hidden>
-      <button class="btn" id="learnMode" title="Click a control, then move a knob or fader on the MIDI controller">MIDI learn</button>
+      <div class="sgroup">
+        <h4>Learn</h4>
+        <button class="btn learnmode" id="learnMode" aria-pressed="false" title="Click a control, then move a knob or fader on the MIDI controller"><span class="dot"></span><span id="learnModeText">Start MIDI learn</span></button>
+        <div class="note">Click a fader, knob, M or S, then move a control on the MIDI device.</div>
+      </div>
       <div class="sgroup"><h4>Input ports</h4><div id="portList" class="sgroup"></div></div>
       <div class="sgroup"><h4>Mappings</h4><div id="mapList" class="sgroup"></div></div>
     </div>

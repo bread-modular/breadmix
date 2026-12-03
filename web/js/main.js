@@ -54,6 +54,7 @@ app.learn = {
     this.mode = on;
     document.body.classList.toggle("learnmode", on);
     for (const id of ["learnBtn", "learnMode"]) { $(id).classList.toggle("on", on); $(id).setAttribute("aria-pressed", on); }
+    setText($("learnModeText"), on ? "Stop MIDI learn" : "Start MIDI learn");
     if (!on && app.store.midi.learn) this.cancel();
     this.show();
   },

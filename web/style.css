@@ -337,6 +337,10 @@ body.side-open #side { display: flex; }
 #tabs { flex: 1 1 0; min-height: 0; display: flex; }
 #tabs[inert] { opacity: 0.45; }
 .tabbody { display: flex; flex-direction: column; gap: 14px; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.tabbody > * { flex: 0 0 auto; }
+.btn.learnmode { display: flex; align-items: center; justify-content: center; gap: 8px; height: 32px; font-weight: 600; }
+.btn.learnmode .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); flex: 0 0 8px; }
+.btn.learnmode.on .dot { background: var(--accent-ink); animation: pulse 0.9s infinite; }
 #tab-session, #tab-status { overflow: hidden; }
 .path { font-size: 11px; color: var(--text-secondary); overflow-wrap: anywhere; user-select: text; }
 .scroll { overflow: hidden auto; min-height: 0; flex: 1; display: grid; gap: 4px; align-content: start; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
