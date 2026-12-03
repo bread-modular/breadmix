@@ -95,6 +95,7 @@ for (const t of ["pointermove", "pointerup", "pointercancel"]) main.addEventList
 main.addEventListener("click", (e) => { if (swallow) { swallow = false; e.preventDefault(); e.stopPropagation(); } }, true);
 main.addEventListener("wheel", (e) => { if (app.learn.mode && mapped(e)) e.stopPropagation(); }, true);
 main.addEventListener("keydown", (e) => {
+  swallow = false;
   const n = mapped(e);
   if (n && app.learn.mode && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); e.stopPropagation(); app.learn.arm(n.dataset.map); }
   else if (n && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) { e.preventDefault(); controlMenu(n.dataset.map, n); }
