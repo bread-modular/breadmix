@@ -754,16 +754,11 @@ BM_TEST(sessions)
     bm_json_free(v);
     EXPECT(w, "{\"op\":\"session.new\",\"name\":\"Friday \\u00e9\"", "exists");
 
-    /* Save, change, open again: the saved values are back for everyone. */
+    /* Save, change, open the open session again: the saved values are
+     * back for everyone (that is how a change is given up). */
     EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":-7.7", "ack");
     EXPECT(w, "{\"op\":\"session.save\"", "ack");
     EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":3", "ack");
-    EXPECT(w, "{\"op\":\"session.close\"", "ack");
-    EXPECT(w, "{\"op\":\"session.save\"", "state");
-    v = get_state(w);
-    BM_CHECK(!bm_json_bool(tc_path(v, "session.open"), true));
-    BM_CHECK_NEAR(tc_num(v, "master.gain"), 3, 0);
-    bm_json_free(v);
     snprintf(m, sizeof m, "{\"op\":\"session.open\",\"dir\":\"%s\"", dir);
     EXPECT(w, m, "ack");
     static const char *const follow[] = { "state", "transport", "midi", "takes" };
@@ -776,6 +771,26 @@ BM_TEST(sessions)
     BM_CHECK_NEAR(tc_num(v, "master.gain"), -7.7, 0);
     BM_CHECK_STR(tc_str(v, "session.dir"), dir);
     bm_json_free(v);
+
+    /* Change, close, open: a session is saved when it is closed (PROTOCOL
+     * 5.6), so it comes back as it was left; the mixer itself stays as it
+     * is when the session goes. */
+    EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":3", "ack");
+    EXPECT(w, "{\"op\":\"session.close\"", "ack");
+    EXPECT(w, "{\"op\":\"session.save\"", "state");
+    v = get_state(w);
+    BM_CHECK(!bm_json_bool(tc_path(v, "session.open"), true));
+    BM_CHECK_NEAR(tc_num(v, "master.gain"), 3, 0);
+    bm_json_free(v);
+    EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":-20", "ack");
+    EXPECT(w, m, "ack");
+    v = tc_wait(w, "takes", 5000);
+    bm_json_free(v);
+    v = get_state(other);
+    BM_CHECK_NEAR(tc_num(v, "master.gain"), 3, 0);
+    bm_json_free(v);
+    EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":-7.7", "ack");
+    EXPECT(w, "{\"op\":\"session.save\"", "ack");
 
     EXPECT(w, "{\"op\":\"session.list\"", "ack");
     v = tc_wait(w, "sessions", 3000);

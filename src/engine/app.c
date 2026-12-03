@@ -97,16 +97,29 @@ struct bm_app {
     uint16_t     held_track[BM_MAX_TRACKS], held_bus[BM_MAX_BUSES], held_master;
     bool         automation_replay;
 
+    /* The MIDI export of a long take, made beside everything else
+     * (export_mid_locked).  The job belongs to whoever starts and joins the
+     * thread, under `lock`. */
+    bm_thread          *mid_thread;
+    struct mid_job     *mid_job;
+
     /* The session timeline: the takes and where each begins. */
     bm_take_entry *tl;
     bm_frames_t   *tl_start;
     int            tl_n;
     bm_frames_t    tl_end;
 
+    /* Messages that belong together (a strip and its values), collected
+     * under vlock and pushed as one: group_begin_v / group_end_v. */
+    bm_ctl_msg  *group;
+    uint32_t     group_n;
+    bool         grouping;
+
     /* events for the server */
     bm_app_event evq[APP_EVENT_QUEUE];
     uint32_t     ev_head, ev_count;
     bool         ev_overflow;
+    uint32_t     ev_lost;           /* bit per bm_app_event_type that found no room */
 };
 
 /* ------------------------------------------------------------------------
@@ -121,6 +134,7 @@ static void emit_locked(bm_app *a, const bm_app_event *ev)
                                                        : APP_EVENT_QUEUE;
     if (a->ev_count >= room) {
         a->ev_overflow = true;
+        a->ev_lost |= 1u << (ev->type & 31u);
     } else {
         a->evq[(a->ev_head + a->ev_count) % APP_EVENT_QUEUE] = *ev;
         a->ev_count++;
@@ -158,9 +172,15 @@ static void notice_locked(bm_app *a, bm_log_level level, const char *fmt, ...)
 
 /* Queues a command.  While the stream runs a full queue empties within a
  * block, so wait for it a little; before the stream starts nobody reads. */
+#define GROUP_MAX 512u      /* a bus with its sends on 64 tracks: 133 */
+
 static bool push_v(bm_app *a, const bm_ctl_msg *m)
 {
     bm_ctlq *q = bm_engine_ctl_queue(a->engine);
+    if (a->grouping && a->group_n < GROUP_MAX) {
+        a->group[a->group_n++] = *m;
+        return true;
+    }
     /* This thread is the queue's only producer (it holds vlock), so room
      * seen here is still there for the push.  Waiting for room instead of
      * retrying the push keeps the queue's "dropped" counter honest: it
@@ -169,6 +189,36 @@ static bool push_v(bm_app *a, const bm_ctl_msg *m)
         for (int i = 0; i < 500 && bm_ctlq_count(q) >= bm_ctlq_capacity(q); i++)
             bm_sleep_ns(1000 * 1000);
     return bm_ctlq_push(q, m);
+}
+
+/*
+ * A change of structure is several messages: the strip's configuration and
+ * then its values.  The audio thread takes what is in the queue when a
+ * block begins; if it came between two of them, the strip would be heard
+ * for one block with the defaults (0 dB, not muted) before its mute or its
+ * fader arrived.  Between these two calls the messages are collected and
+ * then announced to the audio thread with one store.  vlock is held.
+ */
+static void group_begin_v(bm_app *a)
+{
+    a->group_n = 0;
+    a->grouping = a->running && a->group != NULL;
+}
+
+static void group_end_v(bm_app *a)
+{
+    if (!a->grouping) return;
+    a->grouping = false;
+    bm_ctlq *q = bm_engine_ctl_queue(a->engine);
+    const uint32_t n = a->group_n;
+    a->group_n = 0;
+    if (n == 0) return;
+    for (int i = 0; i < 500 && bm_ctlq_capacity(q) - bm_ctlq_count(q) < n; i++)
+        bm_sleep_ns(1000 * 1000);
+    if (bm_ctlq_push_n(q, a->group, n)) return;
+    /* No room for all at once (the stream stands still?): one by one, as
+     * before, rather than not at all. */
+    for (uint32_t i = 0; i < n; i++) push_v(a, &a->group[i]);
 }
 
 static bool push_locked(bm_app *a, const bm_ctl_msg *m)
@@ -433,6 +483,92 @@ static const char *open_error_text(int rc)
  * Takes
  * --------------------------------------------------------------------- */
 
+static void take_learned_locked(bm_app *a);
+
+/* The session is saved without being asked when a take starts and stops,
+ * when the session is closed and when the daemon exits (PROTOCOL.md 5.6):
+ * what was mixed and mapped is on the disk before hours of recording
+ * depend on it, and a crash during the take still has the mixer.  A save
+ * that fails is said, and nothing else follows from it. */
+static void autosave_locked(bm_app *a, const char *when)
+{
+    if (a->model.session_dir[0] == '\0') return;
+    take_learned_locked(a);
+    bm_model *m = malloc(sizeof *m);
+    if (!m) return;
+    copy_model_locked(a, m);
+    const int rc = bm_session_save(m->session_dir, m);
+    if (rc != BM_OK)
+        notice_locked(a, BM_LOG_WARN, "The session could not be saved %s: %s", when,
+                      bm_strerror(rc));
+    free(m);
+}
+
+/* ---- automation.mid ------------------------------------------------------
+ *
+ * The file is made from the finished log and can be made again at any time
+ * (SESSION_FORMAT.md 2.4), so nothing waits for it: a log of hours of
+ * constant movement takes seconds to turn into a .mid, and the take is
+ * complete without it.  A short log is exported on the spot, before the
+ * take is announced; a long one on a thread of its own, with copies of
+ * everything it needs, while the server goes on answering.
+ */
+#define MID_INLINE_BYTES (4u << 20)     /* 175 000 changes: some 30 ms */
+
+typedef struct mid_job {
+    bm_app  *app;
+    char     dir[BM_PATH_LEN];
+    uint32_t rate, take;
+    bm_model model;
+    int      rc;
+} mid_job;
+
+static void mid_job_run(void *arg)
+{
+    mid_job *j = arg;
+    j->rc = bm_automation_export_mid(j->dir, j->rate, &j->model, j->take);
+    if (j->rc != BM_OK)
+        notice_locked(j->app, BM_LOG_WARN, "Take %u: MIDI export failed: %s", (unsigned)j->take,
+                      bm_strerror(j->rc));
+}
+
+/* Waits for the export under way, if any.  Returns the take it was for (0 =
+ * there was none) and how it went. */
+static uint32_t mid_join_locked(bm_app *a, int *rc)
+{
+    if (!a->mid_thread) return 0;
+    bm_thread_join(a->mid_thread);
+    const uint32_t take = a->mid_job->take;
+    if (rc) *rc = a->mid_job->rc;
+    free(a->mid_job);
+    a->mid_thread = NULL;
+    a->mid_job = NULL;
+    return take;
+}
+
+static void export_mid_locked(bm_app *a, const char *dir, uint32_t take)
+{
+    char log[BM_PATH_LEN];
+    bm_fs_info info;
+    mid_join_locked(a, NULL);                /* one at a time */
+    mid_job *j = malloc(sizeof *j);
+    if (!j) return;
+    j->app = a;
+    j->rate = a->info.sample_rate;
+    j->take = take;
+    j->rc = BM_OK;
+    bm_strlcpy(j->dir, dir, sizeof j->dir);
+    copy_model_locked(a, &j->model);
+    const bool big = bm_path_join(log, sizeof log, dir, "automation.bmal") &&
+                     bm_fs_stat(log, &info) == BM_OK && info.size > MID_INLINE_BYTES;
+    if (big && (a->mid_thread = bm_thread_create("bm-mid", BM_PRIO_NORMAL, mid_job_run, j)) != NULL) {
+        a->mid_job = j;
+        return;
+    }
+    mid_job_run(j);
+    free(j);
+}
+
 /* Orchestration, "Record" (docs/ARCHITECTURE.md): everything up to the
  * moment the engine is told. */
 static int start_take_locked(bm_app *a)
@@ -466,7 +602,8 @@ static int start_take_locked(bm_app *a)
     rc = bm_automation_start(a->automation, spec.dir, &at_start, spec.take_uuid,
                              spec.start_unix_ms);
     if (rc != BM_OK) {
-        bm_recorder_stop(a->recorder, 0);
+        bm_automation_stop(a->automation, 0);   /* whatever it had begun */
+        bm_recorder_cancel(a->recorder);        /* no take of zero frames is left */
         return rc;
     }
     a->auto_dropped = bm_automation_dropped(a->automation);
@@ -478,12 +615,14 @@ static int start_take_locked(bm_app *a)
     return BM_OK;
 }
 
-/* The take could not be started after all: the engine was never told. */
+/* The take could not be started after all: the engine was never told.
+ * Nothing of it stays in the session. */
 static void abandon_take_locked(bm_app *a)
 {
     bm_automation_stop(a->automation, 0);
-    bm_recorder_stop(a->recorder, 0);
+    bm_recorder_cancel(a->recorder);
     a->rec_take = 0;
+    timeline_rebuild_locked(a);
 }
 
 /* The engine stopped recording after `frames` frames: finish the files. */
@@ -520,11 +659,7 @@ static void finish_take_locked(bm_app *a, bm_frames_t frames)
         notice_locked(a, BM_LOG_ERROR, "Take %u: closing the audio files failed: %s",
                       (unsigned)number, bm_strerror(rc));
     /* From a log that lost something, too: it is valid up to there. */
-    bm_model names;
-    copy_model_locked(a, &names);
-    if ((rc = bm_automation_export_mid(a->rec_dir, a->info.sample_rate, &names, number)) != BM_OK)
-        notice_locked(a, BM_LOG_WARN, "Take %u: MIDI export failed: %s",
-                      (unsigned)number, bm_strerror(rc));
+    export_mid_locked(a, a->rec_dir, number);
 
     if (rs.dropped_frames)
         notice_locked(a, BM_LOG_WARN,
@@ -535,6 +670,7 @@ static void finish_take_locked(bm_app *a, bm_frames_t frames)
     timeline_rebuild_locked(a);
     if (tl_find(a, number) >= 0) bm_tp_seek(&a->tp, number, 0);
     emit_type_locked(a, BM_APP_EVT_TAKES);
+    autosave_locked(a, "after the take");
 }
 
 /* ------------------------------------------------------------------------
@@ -1219,6 +1355,7 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     bm_model_init(&a->model);
     bm_tp_init(&a->tp);
     a->automation_replay = true;
+    a->group = malloc(GROUP_MAX * sizeof *a->group);    /* without it: one by one */
 
     if (cfg->sessions_root && *cfg->sessions_root) {
         bm_strlcpy(a->sessions_root, cfg->sessions_root, sizeof a->sessions_root);
@@ -1253,10 +1390,13 @@ void bm_app_destroy(bm_app *a)
     }
     bm_mutex_lock(a->lock);
     engine_stop_locked(a);
+    autosave_locked(a, "on exit");
+    mid_join_locked(a, NULL);
     bm_mutex_unlock(a->lock);
     destroy_locks(a);
     free(a->tl);
     free(a->tl_start);
+    free(a->group);
     free(a);
 }
 
@@ -1401,7 +1541,9 @@ int bm_app_track_add(bm_app *a, const char *name, uint8_t channels,
             rc = i;
         } else {
             if (id_out) *id_out = a->model.tracks[i].id;
+            group_begin_v(a);
             if (a->running) sync_track_v(a, &a->model.tracks[i]);
+            group_end_v(a);
             strips_changed_locked(a);
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
@@ -1445,7 +1587,9 @@ int bm_app_track_configure(bm_app *a, uint32_t id, const char *name,
             if (name && *name) bm_strlcpy(t->name, name, sizeof t->name);
             if (channels) t->channels = channels;
             if (input) t->input = *input;
+            group_begin_v(a);
             if (a->running && (channels || input)) sync_track_v(a, t);
+            group_end_v(a);
             strips_changed_locked(a);
             a->model.revision++;
             emit_type_locked(a, BM_APP_EVT_STATE);
@@ -1493,6 +1637,7 @@ int bm_app_bus_add(bm_app *a, const char *name, uint32_t *id_out)
             const bm_bus_model *b = &a->model.buses[i];
             if (id_out) *id_out = b->id;
             if (a->running) {
+                group_begin_v(a);
                 sync_bus_v(a, b->slot, b);
                 for (uint32_t t = 0; t < a->model.n_tracks; t++) {
                     uint16_t ts = a->model.tracks[t].slot;
@@ -1501,6 +1646,7 @@ int bm_app_bus_add(bm_app *a, const char *name, uint32_t *id_out)
                     push_param_v(a, BM_STRIP_TRACK, ts, BM_PARAM_SEND_PRE, (uint8_t)b->slot,
                                       0.0f);
                 }
+                group_end_v(a);
             }
             strips_changed_locked(a);
             emit_type_locked(a, BM_APP_EVT_STATE);
@@ -1522,10 +1668,12 @@ int bm_app_bus_remove(bm_app *a, uint32_t id)
             uint32_t maps = a->model.n_mappings;
             bm_model_remove_bus(&a->model, id);
             if (a->running) {
+                group_begin_v(a);
                 for (uint32_t t = 0; t < a->model.n_tracks; t++)
                     push_param_v(a, BM_STRIP_TRACK, a->model.tracks[t].slot, BM_PARAM_SEND,
                                       (uint8_t)slot, BM_GAIN_MIN_DB);
                 sync_bus_v(a, slot, NULL);
+                group_end_v(a);
             }
             strips_changed_locked(a);
             mappings_changed_locked(a, maps);
@@ -1694,6 +1842,9 @@ int bm_app_record(bm_app *a)
     if (!a->running || !bm_tp_idle(&a->tp) || a->model.session_dir[0] == '\0') {
         rc = BM_ERR_STATE;
     } else if ((rc = start_take_locked(a)) == BM_OK) {
+        /* The files exist: now the mixer as it stands goes to the disk,
+         * before the engine is told (a refused take saves nothing). */
+        autosave_locked(a, "before the take");
         bm_tp_record(&a->tp);
         transport_step_locked(a);
         if (a->tp.in_flight != BM_TP_RECORD) {
@@ -1858,10 +2009,14 @@ int bm_app_take_export_mid(bm_app *a, uint32_t number)
     else if (!take_dir_locked(a, number, dir, sizeof dir) ||
              !bm_path_join(marker, sizeof marker, dir, "RECORDING")) rc = BM_ERR_INVALID;
     copy_model_locked(a, m);
+    /* The export of a long take that is still being made: this is the wait
+     * for it, and its file is the answer. */
+    int made = BM_OK;
+    const bool have = rc == BM_OK && mid_join_locked(a, &made) == number && made == BM_OK;
     bm_mutex_unlock(a->lock);
 
     if (rc == BM_OK && bm_fs_stat(marker, NULL) == BM_OK) rc = BM_ERR_STATE;
-    if (rc == BM_OK) rc = bm_automation_export_mid(dir, 0, m, number);
+    if (rc == BM_OK && !have) rc = bm_automation_export_mid(dir, 0, m, number);
     free(m);
     return rc;
 }
@@ -1919,6 +2074,7 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
 
         rc = bm_session_create(full, &next);
         if (rc == BM_OK) {
+            autosave_locked(a, "before the new one was made");    /* the one that was open */
             const bool restart = a->running &&
                                  next.settings.sample_rate != a->model.settings.sample_rate;
             if (restart) engine_stop_locked(a);
@@ -1971,6 +2127,11 @@ int bm_app_session_open(bm_app *a, const char *dir)
 
         rc = bm_session_load(dir, loaded);
         if (rc == BM_OK) {
+            /* The session that was open is closed by this: saved, unless
+             * it is the same one, which is then read again as it was saved
+             * last. */
+            if (strcmp(a->model.session_dir, dir) != 0)
+                autosave_locked(a, "before the other one was opened");
             const bool was_running = a->running;
             if (was_running) engine_stop_locked(a);
             loaded->revision = a->model.revision + 1;
@@ -2021,6 +2182,7 @@ int bm_app_session_close(bm_app *a)
     if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else if (a->model.session_dir[0]) {
+        autosave_locked(a, "when it was closed");
         if (a->playback) bm_playback_close(a->playback);
         a->open_take = 0;
         a->model.session_dir[0] = '\0';
@@ -2139,6 +2301,18 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
         a->ev_count = keep;
         memset(&out[n], 0, sizeof out[n]);
         out[n++].type = BM_APP_EVT_STATE;
+        /* The others have room of their own; should one of them have found
+         * none all the same, it is made good here: each of these means
+         * "ask for it again", and carries nothing that could be lost.  (A
+         * notice that found no room is in the daemon's log.) */
+        static const bm_app_event_type again[] = { BM_APP_EVT_TRANSPORT, BM_APP_EVT_MIDI,
+                                                   BM_APP_EVT_TAKES, BM_APP_EVT_DEVICES };
+        for (size_t i = 0; i < BM_ARRAY_LEN(again) && n < max; i++) {
+            if (!(a->ev_lost & (1u << again[i]))) continue;
+            memset(&out[n], 0, sizeof out[n]);
+            out[n++].type = again[i];
+        }
+        a->ev_lost = 0;
     }
     while (n < max && a->ev_count) {
         out[n++] = a->evq[a->ev_head];
@@ -2188,13 +2362,22 @@ void bm_app_get_status(bm_app *a, bm_status *out)
     for (uint32_t i = 0; i < a->model.n_tracks; i++)
         if (a->model.tracks[i].rec_arm) out->armed_channels += a->model.tracks[i].channels;
 
-    if (a->model.session_dir[0] &&
-        bm_fs_free_bytes(a->model.session_dir, &out->disk_free_bytes) == BM_OK) {
+    /* How long a take can still run: the recorder ends it when less than
+     * its reserve is free, so that is what counts, not the last byte.
+     * During a take the recorder says so itself (for the channels of that
+     * take); before one, for the tracks that are armed now. */
+    if (a->model.session_dir[0] == '\0') {
+        /* no session: unknown */
+    } else if (out->rec.active && out->rec.disk_known) {
         out->disk_known = true;
-        double bytes_per_second = (double)out->armed_channels * (double)out->sample_rate *
-                                  (double)(a->model.settings.bit_depth / 8);
-        if (bytes_per_second > 0.0)
-            out->disk_seconds_left = (double)out->disk_free_bytes / bytes_per_second;
+        out->disk_free_bytes = out->rec.disk_free_bytes;
+        out->disk_seconds_left = out->rec.seconds_left;
+    } else if (bm_recorder_time_left(a->model.session_dir, out->sample_rate,
+                                     a->model.settings.bit_depth, out->armed_channels,
+                                     &out->disk_free_bytes, &out->disk_seconds_left) == BM_OK) {
+        out->disk_known = true;
+    } else {
+        out->disk_seconds_left = -1.0;
     }
     bm_mutex_unlock(a->lock);
 }
