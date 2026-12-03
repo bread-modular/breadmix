@@ -36,6 +36,26 @@ const char *bm_strerror(int err)
     }
 }
 
+const char *bm_err_code(int err)
+{
+    switch (err) {
+    case BM_OK:                  return "ok";
+    case BM_ERR_INVALID:         return "invalid";
+    case BM_ERR_IO:              return "io";
+    case BM_ERR_BUSY:            return "busy";
+    case BM_ERR_NOT_FOUND:       return "not_found";
+    case BM_ERR_EXISTS:          return "exists";
+    case BM_ERR_NO_SPACE:        return "no_space";
+    case BM_ERR_ACCESS:          return "access";
+    case BM_ERR_FULL:            return "full";
+    case BM_ERR_STATE:           return "state";
+    case BM_ERR_UNSUPPORTED:     return "unsupported";
+    case BM_ERR_NOT_IMPLEMENTED: return "not_implemented";
+    case BM_ERR_FORMAT:          return "format";
+    default:                     return "internal";
+    }
+}
+
 static atomic_int g_log_level = BM_LOG_INFO;
 
 void bm_log_set_level(bm_log_level level)

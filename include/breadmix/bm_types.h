@@ -101,6 +101,17 @@ typedef enum bm_err {
 /* A short constant English text for an error code ("ok" for BM_OK). */
 const char *bm_strerror(int err);
 
+/*
+ * The machine-readable code of an error, as the protocol sends it in
+ * {"op":"error","code":...} (docs/PROTOCOL.md, section 3): "invalid",
+ * "not_found", "exists", "state", "busy", "access", "unsupported",
+ * "no_space", "io", "full", "format", "not_implemented", and "internal"
+ * for everything else (BM_ERR, NOMEM, WOULD_BLOCK, CLOSED, TIMEOUT, unknown
+ * numbers).  "ok" for BM_OK.  The protocol's "bad_request" and
+ * "unknown_op" are not a bm_err; they are the server's own.
+ */
+const char *bm_err_code(int err);
+
 /* ------------------------------------------------------------------------
  * Mixer addressing
  * --------------------------------------------------------------------- */

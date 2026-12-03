@@ -219,6 +219,11 @@ BM_TEST(util_strings_and_atomic_files)
     BM_CHECK_STR(bm_strerror(BM_OK), "ok");
     BM_CHECK(strlen(bm_strerror(BM_ERR_NO_SPACE)) > 0);
     BM_CHECK(strlen(bm_strerror(-9999)) > 0);
+    BM_CHECK_STR(bm_err_code(BM_OK), "ok");
+    BM_CHECK_STR(bm_err_code(BM_ERR_NOT_FOUND), "not_found");
+    BM_CHECK_STR(bm_err_code(BM_ERR_FORMAT), "format");
+    BM_CHECK_STR(bm_err_code(BM_ERR_NOMEM), "internal");
+    BM_CHECK_STR(bm_err_code(-9999), "internal");
 
     char dir[BM_PATH_LEN], path[BM_PATH_LEN], tmp[BM_PATH_LEN];
     BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "util"));
