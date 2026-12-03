@@ -156,6 +156,13 @@ typedef struct bm_transport_info {
     uint32_t    recording_take; /* number of the take being recorded, or 0 */
     uint32_t    sample_rate;
     bool        automation_replay;
+    /* Added by phase (g): the session timeline (bm_transport.h).  `frame`
+     * counts within a take; `take_start + frame` is the same position on
+     * the timeline. */
+    bm_frames_t take_start;     /* timeline frame of frame 0 of the take the  */
+                                /* transport is on: the one being recorded    */
+                                /* while recording, else the selected one     */
+    bm_frames_t timeline_end;   /* end of the last take on the timeline       */
 } bm_transport_info;
 
 void bm_app_get_transport(bm_app *app, bm_transport_info *out);
@@ -168,19 +175,38 @@ void bm_app_get_transport(bm_app *app, bm_transport_info *out);
  */
 int bm_app_record(bm_app *app);
 
-/* Plays the selected take from `from` (BM_FRAME_NOW = from where it last
- * stopped).  BM_ERR_NOT_FOUND when no take is selected. */
+/*
+ * The transport's states and transitions are bm_transport.h's; the
+ * functions below only say what is wanted, and bm_app carries it out as
+ * the engine confirms each step (in bm_app_poll and in every call here).
+ * They may be called in any order from any number of threads.
+ */
+
+/* Plays the selected take from `from` (BM_FRAME_NOW = from where it stands;
+ * a position at or beyond its end = from its start).  BM_ERR_NOT_FOUND
+ * when no take is selected, BM_ERR_STATE while recording; while it plays
+ * already, BM_FRAME_NOW changes nothing and a frame is a seek.  A take
+ * that cannot be played is refused with the error of bm_playback_open
+ * (BM_ERR_UNSUPPORTED for another sample rate). */
 int bm_app_play(bm_app *app, bm_frames_t from);
 
 /* Stops recording or playing.  OK if already stopped.  The stop is
  * confirmed by a BM_APP_EVT_TRANSPORT. */
 int bm_app_stop(bm_app *app);
 
-/* Moves the play position; while playing, playback continues from there.
- * Not while recording. */
+/* Moves the play position within the selected take (a frame beyond its end
+ * is its end); while playing, playback continues from there.  Not while
+ * recording. */
 int bm_app_seek(bm_app *app, bm_frames_t frame);
 
-/* Chooses the take to play (transport stopped). */
+/* The same by a position on the session timeline: selects the take that
+ * lies there.  A position between two takes is the start of the later one,
+ * a position beyond the last take is its end.  BM_ERR_NOT_FOUND when the
+ * session has no take. */
+int bm_app_seek_timeline(bm_app *app, bm_frames_t timeline_frame);
+
+/* Chooses the take to play and moves to its start; while playing, playback
+ * continues there.  Not while recording. */
 int bm_app_take_select(bm_app *app, uint32_t take_number);
 
 /*

@@ -28,6 +28,7 @@
 #include "breadmix/bm_mixer.h"
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_session.h"
+#include "breadmix/bm_transport.h"
 #include "breadmix/bm_util.h"
 
 #include <stdarg.h>
@@ -40,6 +41,11 @@
  * server the controllers go on moving; what else happened must not be lost
  * over it (a take that is finished, an error). */
 #define APP_EVENT_RESERVE 64
+
+/* Transport housekeeping (see "Transport" below). */
+#define READY_WAIT_MS      10u     /* a locate may hold the lock this long */
+#define LOCATE_PATIENCE_MS 2000u   /* then the play starts, ready or not */
+#define LOST_EVENT_BLOCKS  256u    /* an answer this late was lost */
 
 struct bm_app {
     bm_app_config cfg;
@@ -66,18 +72,28 @@ struct bm_app {
     bool             learn_armed, learn_caught;
     bm_midi_mapping  learn_target, learn_found;
 
-    /* transport, as the control side knows it */
-    bm_transport_state tstate;
-    bm_frames_t  tframe;            /* play position while stopped */
-    uint32_t     take;              /* selected take, 0 = none */
-    bm_take_info take_info;
+    /* The transport: states and transitions are bm_transport.h's.  tp.take
+     * is the selected take (0 = none), tp.frame the position in it. */
+    bm_tp        tp;
+    uint32_t     open_take;         /* the take bm_playback has open, 0 = none */
+    bm_take_info take_info;         /* of that take */
+    uint64_t     locate_ns;         /* when the locate under way began */
+    uint64_t     sent_blocks;       /* engine blocks when a command was sent */
+    bm_frames_t  play_since;        /* engine frame of the current play's start */
+    uint64_t     play_underruns;    /* playback counters when it started */
+    uint64_t     play_read_errors;
     uint32_t     rec_take;          /* take being recorded, 0 = none */
     char         rec_dir[BM_PATH_LEN];
     uint64_t     auto_dropped;      /* bm_automation_dropped when it started */
-    uint32_t     epoch;
+    bm_frames_t  rec_start;         /* where it lies on the timeline */
+    bool         rec_stop_asked;    /* the recorder gave up; a stop is on its way */
     bool         automation_replay;
-    bool         seek_pending;
-    bm_frames_t  seek_frame;
+
+    /* The session timeline: the takes and where each begins. */
+    bm_take_entry *tl;
+    bm_frames_t   *tl_start;
+    int            tl_n;
+    bm_frames_t    tl_end;
 
     /* events for the server */
     bm_app_event evq[APP_EVENT_QUEUE];
@@ -311,24 +327,106 @@ static void make_uuid(const bm_app *a, uint8_t out[16])
     }
 }
 
-static int select_take_locked(bm_app *a, uint32_t number)
+/* ------------------------------------------------------------------------
+ * The session timeline
+ * --------------------------------------------------------------------- */
+
+static uint32_t engine_rate_locked(const bm_app *a)
+{
+    return a->running ? a->info.sample_rate : a->model.settings.sample_rate;
+}
+
+static int tl_find(const bm_app *a, uint32_t number)
+{
+    for (int i = 0; i < a->tl_n; i++)
+        if (a->tl[i].number == number) return i;
+    return -1;
+}
+
+/* A take's length in frames of the engine's rate; 0 when it is unknown. */
+static bm_frames_t tl_length(const bm_app *a, uint32_t number)
+{
+    int i = tl_find(a, number);
+    return i < 0 ? 0 : bm_timeline_length(&a->tl[i], engine_rate_locked(a));
+}
+
+static bm_frames_t tl_start_of(const bm_app *a, uint32_t number)
+{
+    int i = tl_find(a, number);
+    return i < 0 ? 0 : a->tl_start[i];
+}
+
+/* Lists the session's takes again and lays them out.  When the selected
+ * take is no longer there (another session, no session) and nothing is
+ * going on, the newest take is selected, so that Play has something to
+ * play. */
+static void timeline_rebuild_locked(bm_app *a)
+{
+    free(a->tl);
+    free(a->tl_start);
+    a->tl = NULL;
+    a->tl_start = NULL;
+    a->tl_n = 0;
+    a->tl_end = 0;
+
+    const char *dir = a->model.session_dir;
+    int n = dir[0] ? bm_session_list_takes(dir, NULL, 0) : 0;
+    if (n > 0) {
+        a->tl = calloc((size_t)n, sizeof *a->tl);
+        a->tl_start = calloc((size_t)n, sizeof *a->tl_start);
+        int got = a->tl && a->tl_start ? bm_session_list_takes(dir, a->tl, n) : 0;
+        a->tl_n = got < 0 ? 0 : (got > n ? n : got);
+        a->tl_end = bm_timeline_layout(a->tl, a->tl_n, engine_rate_locked(a), a->tl_start);
+    }
+    if (bm_tp_idle(&a->tp) && tl_find(a, a->tp.take) < 0) {
+        uint32_t newest = 0;
+        for (int i = 0; i < a->tl_n; i++)
+            if (!a->tl[i].recording) newest = a->tl[i].number;
+        bm_tp_seek(&a->tp, newest, 0);
+    }
+}
+
+/* Has bm_playback open the take (the transport is stopped).  Says what is
+ * wrong with a take that plays only in part. */
+static int open_take_locked(bm_app *a, uint32_t number)
 {
     char dir[BM_PATH_LEN];
     if (number == 0 || a->model.session_dir[0] == '\0') return BM_ERR_NOT_FOUND;
+    if (a->open_take == number) return BM_OK;
     if (!take_dir_locked(a, number, dir, sizeof dir)) return BM_ERR_INVALID;
 
     bm_take_info info;
+    a->open_take = 0;
     bm_model m;
     copy_model_locked(a, &m);
     int rc = bm_playback_open(a->playback, dir, &m, &info);
     if (rc != BM_OK) return rc;
-    a->take = number;
+    a->open_take = number;
     a->take_info = info;
-    a->tframe = 0;
+    if (info.n_unreadable || info.n_short)
+        notice_locked(a, BM_LOG_WARN,
+                      "Take %u: %s; %u track file(s) play as silence where they are missing",
+                      (unsigned)number, info.problem, (unsigned)(info.n_unreadable + info.n_short));
     return BM_OK;
 }
 
-/* Orchestration, "Record" (docs/ARCHITECTURE.md). */
+static const char *open_error_text(int rc)
+{
+    switch (rc) {
+    case BM_ERR_UNSUPPORTED: return "it was recorded at another sample rate than the engine runs at";
+    case BM_ERR_STATE:       return "it was not finished; open the session again to repair it";
+    case BM_ERR_NOT_FOUND:   return "it has no track files";
+    case BM_ERR_FORMAT:      return "none of its track files can be read";
+    default:                 return bm_strerror(rc);
+    }
+}
+
+/* ------------------------------------------------------------------------
+ * Takes
+ * --------------------------------------------------------------------- */
+
+/* Orchestration, "Record" (docs/ARCHITECTURE.md): everything up to the
+ * moment the engine is told. */
 static int start_take_locked(bm_app *a)
 {
     bm_take_spec spec;
@@ -363,32 +461,20 @@ static int start_take_locked(bm_app *a)
         bm_recorder_stop(a->recorder, 0);
         return rc;
     }
-
-    bm_ctl_msg m;
-    memset(&m, 0, sizeof m);
-    m.frame = BM_FRAME_NOW;
-    m.type = BM_CTL_TRANSPORT_RECORD;
-    /* The files took their time, and a controller may have moved since the
-     * model was copied.  With vlock held nothing can come between the values
-     * the log gets for frame 0 and the order to record. */
     a->auto_dropped = bm_automation_dropped(a->automation);
-    bm_mutex_lock(a->vlock);
-    /* A replayed move that was reported late can have put an older value into
-     * the model than the mixer has: make the mixer agree with what the log
-     * says.  What is the same already stays untouched by it. */
-    sync_all_v(a);
-    bm_automation_update_start(a->automation, &a->model);
-    const bool pushed = push_v(a, &m);
-    bm_mutex_unlock(a->vlock);
-    if (!pushed) {
-        bm_automation_stop(a->automation, 0);
-        bm_recorder_stop(a->recorder, 0);
-        return BM_ERR_FULL;
-    }
     a->rec_take = number;
+    a->rec_stop_asked = false;
+    a->rec_start = bm_timeline_next_start(a->tl, a->tl_n, a->info.sample_rate, spec.start_unix_ms);
     bm_strlcpy(a->rec_dir, spec.dir, sizeof a->rec_dir);
-    a->tstate = BM_TRANSPORT_RECORDING;   /* confirmed by the engine's event */
     return BM_OK;
+}
+
+/* The take could not be started after all: the engine was never told. */
+static void abandon_take_locked(bm_app *a)
+{
+    bm_automation_stop(a->automation, 0);
+    bm_recorder_stop(a->recorder, 0);
+    a->rec_take = 0;
 }
 
 /* The engine stopped recording after `frames` frames: finish the files. */
@@ -396,25 +482,32 @@ static void finish_take_locked(bm_app *a, bm_frames_t frames)
 {
     uint32_t number = a->rec_take;
     a->rec_take = 0;
+    if (number == 0) return;
 
-    /* First the log: the recorder removes the RECORDING marker, which has to
-     * go last (SESSION_FORMAT.md, 2.4).  A take the recorder ended early is
-     * as long as its audio. */
+    /* A take the recorder ended by itself (disk full, write error) is as
+     * long as its files, not as long as the transport ran on. */
     bm_recorder_stats rs;
     bm_recorder_get_stats(a->recorder, &rs);
-    const bm_frames_t log_frames = rs.error && rs.frames_written < frames ? rs.frames_written
-                                                                          : frames;
-    int log_rc = bm_automation_stop(a->automation, log_frames);
-    if (log_rc != BM_OK)
+    const int early = rs.error;
+    if (early != BM_OK && rs.frames_written < frames) frames = rs.frames_written;
+
+    /* The log first: the recorder's stop removes the RECORDING marker, and
+     * a take without the marker must be complete (SESSION_FORMAT 2.4). */
+    int arc = bm_automation_stop(a->automation, frames);
+    if (arc != BM_OK)
         notice_locked(a, BM_LOG_ERROR, "Take %u: closing the automation log failed: %s",
-                      (unsigned)number, bm_strerror(log_rc));
+                      (unsigned)number, bm_strerror(arc));
     const uint64_t lost = bm_automation_dropped(a->automation) - a->auto_dropped;
     if (lost)
         notice_locked(a, BM_LOG_WARN, "Take %u: %llu fader moves were not recorded",
                       (unsigned)number, (unsigned long long)lost);
 
     int rc = bm_recorder_stop(a->recorder, frames);
-    if (rc != BM_OK)
+    if (early != BM_OK)
+        notice_locked(a, BM_LOG_ERROR, "Take %u was stopped early after %.1f s: %s",
+                      (unsigned)number, (double)frames / (double)a->info.sample_rate,
+                      early == BM_ERR_NO_SPACE ? "the disk is full" : bm_strerror(early));
+    else if (rc != BM_OK)
         notice_locked(a, BM_LOG_ERROR, "Take %u: closing the audio files failed: %s",
                       (unsigned)number, bm_strerror(rc));
     /* From a log that lost something, too: it is valid up to there. */
@@ -424,34 +517,135 @@ static void finish_take_locked(bm_app *a, bm_frames_t frames)
         notice_locked(a, BM_LOG_WARN, "Take %u: MIDI export failed: %s",
                       (unsigned)number, bm_strerror(rc));
 
-    bm_recorder_get_stats(a->recorder, &rs);
     if (rs.dropped_frames)
         notice_locked(a, BM_LOG_WARN,
                       "Take %u: the disk fell behind; %llu frames were replaced by silence",
                       (unsigned)number, (unsigned long long)rs.dropped_frames);
 
     /* The new take becomes the one that Play plays. */
-    if (select_take_locked(a, number) != BM_OK) a->tframe = 0;
+    timeline_rebuild_locked(a);
+    if (tl_find(a, number) >= 0) bm_tp_seek(&a->tp, number, 0);
     emit_type_locked(a, BM_APP_EVT_TAKES);
 }
 
-/* Orchestration, "Play". */
-static int play_locked(bm_app *a, bm_frames_t from)
-{
-    uint32_t epoch = ++a->epoch;
-    int rc = bm_playback_locate(a->playback, from, epoch, a->automation_replay);
-    if (rc != BM_OK) return rc;
+/* ------------------------------------------------------------------------
+ * Transport: carrying out what bm_transport.h decides
+ * --------------------------------------------------------------------- */
 
-    bm_ctl_msg m;
-    memset(&m, 0, sizeof m);
-    m.frame = BM_FRAME_NOW;
-    m.type = BM_CTL_TRANSPORT_PLAY;
-    m.aux = epoch;
-    m.data.u64 = from;
-    if (!push_locked(a, &m)) return BM_ERR_FULL;
-    a->tstate = BM_TRANSPORT_PLAYING;
-    a->tframe = from;
-    return BM_OK;
+static void play_report_locked(bm_app *a)
+{
+    bm_playback_stats ps;
+    bm_playback_get_stats(a->playback, &ps);
+    if (ps.underruns > a->play_underruns)
+        notice_locked(a, BM_LOG_WARN,
+                      "Playback: the disk fell behind; %llu block(s) were silent",
+                      (unsigned long long)(ps.underruns - a->play_underruns));
+    if (ps.read_errors > a->play_read_errors)
+        notice_locked(a, BM_LOG_ERROR,
+                      "Playback: reading the take failed %llu time(s); those parts were silent",
+                      (unsigned long long)(ps.read_errors - a->play_read_errors));
+    a->play_underruns = ps.underruns;
+    a->play_read_errors = ps.read_errors;
+}
+
+/* What an engine event (or a resync) meant. */
+static void transport_result_locked(bm_app *a, bm_transport_state state, bm_frames_t engine_frame,
+                                    bm_transport_state before, const bm_tp_result *res)
+{
+    if (state == BM_TRANSPORT_PLAYING) {
+        a->play_since = engine_frame;
+    } else if (state == BM_TRANSPORT_STOPPED && before == BM_TRANSPORT_PLAYING) {
+        play_report_locked(a);
+    }
+    if (res->finish_take) finish_take_locked(a, res->take_frames);
+    if (res->changed || res->finish_take) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+}
+
+/* Does what the transport asks for, until it asks for nothing or has to
+ * wait for the engine or the disk. */
+static void transport_step_locked(bm_app *a)
+{
+    if (!a->running) return;
+    for (int guard = 0; guard < 8; guard++) {
+        bm_tp_step st;
+        bm_tp_next(&a->tp, &st);
+        switch (st.what) {
+        case BM_TP_NOTHING:
+            return;
+
+        case BM_TP_STOP:
+        case BM_TP_RECORD:
+        case BM_TP_PLAY: {
+            bm_ctl_msg m;
+            memset(&m, 0, sizeof m);
+            m.frame = BM_FRAME_NOW;
+            m.type = st.what == BM_TP_STOP ? BM_CTL_TRANSPORT_STOP
+                     : st.what == BM_TP_RECORD ? BM_CTL_TRANSPORT_RECORD : BM_CTL_TRANSPORT_PLAY;
+            if (st.what == BM_TP_PLAY) {
+                m.aux = st.epoch;
+                m.data.u64 = st.frame;
+                bm_playback_stats ps;
+                bm_playback_get_stats(a->playback, &ps);
+                a->play_underruns = ps.underruns;
+                a->play_read_errors = ps.read_errors;
+            }
+            bool ok;
+            if (st.what == BM_TP_RECORD) {
+                /* The take's files took their time, and a controller may
+                 * have moved since the model was copied for the log.  With
+                 * vlock held nothing can come between the values the log
+                 * gets for frame 0 and the order to record. */
+                bm_mutex_lock(a->vlock);
+                /* A replayed move that was reported late can have put an
+                 * older value into the model than the mixer has: make the
+                 * mixer agree with what the log says.  What is the same
+                 * already stays untouched by it. */
+                sync_all_v(a);
+                bm_automation_update_start(a->automation, &a->model);
+                ok = push_v(a, &m);
+                bm_mutex_unlock(a->vlock);
+            } else {
+                ok = push_locked(a, &m);
+            }
+            bm_tp_sent(&a->tp, &st, ok);
+            if (!ok) return;
+            bm_engine_stats es;
+            bm_engine_get_stats(a->engine, &es);
+            a->sent_blocks = es.blocks;
+            break;
+        }
+
+        case BM_TP_LOCATE: {
+            int rc = open_take_locked(a, st.take);
+            if (rc == BM_OK)
+                rc = bm_playback_locate_begin(a->playback, st.frame, st.epoch, a->automation_replay);
+            bm_tp_located(&a->tp, &st, rc);
+            if (rc != BM_OK) {
+                notice_locked(a, BM_LOG_ERROR, "Take %u cannot be played: %s", (unsigned)st.take,
+                              open_error_text(rc));
+                emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+                break;
+            }
+            a->locate_ns = bm_time_ns();
+            /* On a healthy disk this is a millisecond; a slow one is not
+             * waited for here, with the lock held: see BM_TP_WAIT. */
+            bm_tp_ready(&a->tp, bm_playback_wait_ready(a->playback, READY_WAIT_MS));
+            break;
+        }
+
+        case BM_TP_WAIT: {
+            bool ready = bm_playback_wait_ready(a->playback, 0);
+            if (!ready && bm_time_ns() - a->locate_ns > (uint64_t)LOCATE_PATIENCE_MS * 1000000u) {
+                notice_locked(a, BM_LOG_WARN,
+                              "Playback: the disk is slow; playing starts before it is ready");
+                ready = true;
+            }
+            bm_tp_ready(&a->tp, ready);
+            if (!ready) return;
+            break;
+        }
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------
@@ -466,8 +660,10 @@ static void drain_engine_events_locked(bm_app *a)
     if (!a->engine) return;
     bm_ctlq *q = bm_engine_event_queue(a->engine);
     bm_ctl_msg ev;
+    bool any = false;
 
     while (bm_ctlq_pop(q, &ev)) {
+        any = true;
         switch (ev.type) {
         case BM_EVT_PARAM: {
             /* Replayed automation: the fader moved by itself. */
@@ -483,12 +679,18 @@ static void drain_engine_events_locked(bm_app *a)
                 if (idx < 0) break;
                 out.strip_id = a->model.buses[idx].id;
             }
+            /* The state a seek brings is every parameter of the take; most
+             * of them are where they were.  Only what moved is news. */
+            float old = 0.0f;
+            const float v = bm_param_clamp((bm_param)ev.param, ev.value.f);
             bm_mutex_lock(a->vlock);
-            const int set = bm_model_set_param(&a->model, (bm_strip_kind)ev.strip_kind,
-                                               (uint32_t)idx, (bm_param)ev.param, ev.index,
-                                               ev.value.f);
+            const bool news =
+                !(bm_model_get_param(&a->model, (bm_strip_kind)ev.strip_kind, (uint32_t)idx,
+                                     (bm_param)ev.param, ev.index, &old) == BM_OK && old == v) &&
+                bm_model_set_param(&a->model, (bm_strip_kind)ev.strip_kind, (uint32_t)idx,
+                                   (bm_param)ev.param, ev.index, ev.value.f) == BM_OK;
             bm_mutex_unlock(a->vlock);
-            if (set != BM_OK) break;
+            if (!news) break;
             if (ev.param == BM_PARAM_SEND || ev.param == BM_PARAM_SEND_PRE) {
                 int b = bm_model_find_bus_slot(&a->model, ev.index);
                 if (b >= 0) out.bus_id = a->model.buses[b].id;
@@ -497,31 +699,16 @@ static void drain_engine_events_locked(bm_app *a)
             out.strip_kind = ev.strip_kind;
             out.param = ev.param;
             out.origin = BM_ORIGIN_AUTOMATION;
-            out.value = bm_param_clamp((bm_param)ev.param, ev.value.f);
+            out.value = v;
             emit_locked(a, &out);
             break;
         }
 
         case BM_EVT_TRANSPORT: {
-            bm_transport_state now = (bm_transport_state)ev.value.u;
-            a->tstate = now;
-            if (now == BM_TRANSPORT_STOPPED) {
-                if (a->rec_take) {
-                    finish_take_locked(a, ev.data.u64);
-                } else {
-                    /* Stopped by hand: stay there.  End of take: rewind. */
-                    a->tframe = ev.aux ? 0 : ev.data.u64;
-                }
-                if (a->seek_pending) {
-                    a->seek_pending = false;
-                    int rc = play_locked(a, a->seek_frame);
-                    if (rc != BM_OK) {
-                        a->tframe = a->seek_frame;
-                        notice_locked(a, BM_LOG_WARN, "Seek failed: %s", bm_strerror(rc));
-                    }
-                }
-            }
-            emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+            const bm_transport_state before = (bm_transport_state)a->tp.engine;
+            bm_tp_result res;
+            bm_tp_event(&a->tp, (bm_transport_state)ev.value.u, ev.data.u64, ev.aux != 0, &res);
+            transport_result_locked(a, (bm_transport_state)ev.value.u, ev.frame, before, &res);
             break;
         }
 
@@ -535,6 +722,36 @@ static void drain_engine_events_locked(bm_app *a)
             break;
         }
     }
+
+    /* The recorder gave up (disk full, write error): its files are closed
+     * and valid; stop the transport, which finishes the take. */
+    if (a->running && a->rec_take && !a->rec_stop_asked &&
+        a->tp.engine == BM_TRANSPORT_RECORDING && a->tp.want == BM_TRANSPORT_RECORDING) {
+        bm_recorder_stats rs;
+        bm_recorder_get_stats(a->recorder, &rs);
+        if (rs.error != BM_OK) {
+            a->rec_stop_asked = true;
+            bm_tp_stop(&a->tp);
+        }
+    }
+
+    /* An answer of the engine that never came (its event queue overflowed
+     * for a long time): read the engine's state instead of waiting for
+     * ever. */
+    if (a->running && !any && a->tp.in_flight != BM_TP_NOTHING) {
+        bm_engine_stats es;
+        bm_engine_get_stats(a->engine, &es);
+        if (es.blocks > a->sent_blocks + LOST_EVENT_BLOCKS && bm_ctlq_count(q) == 0) {
+            const bm_transport_state before = (bm_transport_state)a->tp.engine;
+            bm_tp_result res;
+            bm_log(BM_LOG_WARN, "transport: an event of the engine was lost; state read back");
+            bm_tp_resync(&a->tp, (bm_transport_state)es.transport_state, es.transport_frame, &res);
+            transport_result_locked(a, (bm_transport_state)es.transport_state, es.frames, before,
+                                    &res);
+        }
+    }
+
+    transport_step_locked(a);
 }
 
 /* ------------------------------------------------------------------------
@@ -632,12 +849,11 @@ static int engine_start_locked(bm_app *a)
     bm_mutex_lock(a->vlock);
     a->running = true;
     bm_mutex_unlock(a->vlock);
-    a->tstate = BM_TRANSPORT_STOPPED;
-    a->tframe = 0;
-    a->take = 0;
+    bm_tp_init(&a->tp);
+    a->open_take = 0;
     a->rec_take = 0;
-    a->seek_pending = false;
     memset(&a->take_info, 0, sizeof a->take_info);
+    timeline_rebuild_locked(a);
     a->model.revision++;
     emit_type_locked(a, BM_APP_EVT_STATE);
     return BM_OK;
@@ -650,17 +866,11 @@ static void engine_stop_locked(bm_app *a)
 
     /* Let the realtime thread end a take or a play in its own time, so the
      * take's length is the one it counted. */
-    a->seek_pending = false;
-    if (a->tstate != BM_TRANSPORT_STOPPED) {
-        bm_ctl_msg m;
-        memset(&m, 0, sizeof m);
-        m.frame = BM_FRAME_NOW;
-        m.type = BM_CTL_TRANSPORT_STOP;
-        push_locked(a, &m);
-        for (int i = 0; i < 500 && a->tstate != BM_TRANSPORT_STOPPED; i++) {
-            bm_sleep_ns(1000 * 1000);
-            drain_engine_events_locked(a);
-        }
+    bm_tp_stop(&a->tp);
+    drain_engine_events_locked(a);
+    for (int i = 0; i < 500 && !bm_tp_idle(&a->tp); i++) {
+        bm_sleep_ns(1000 * 1000);
+        drain_engine_events_locked(a);
     }
 
     b->vt->stop(b);
@@ -682,8 +892,13 @@ static void engine_stop_locked(bm_app *a)
 
     bm_playback_close(a->playback);
     free_modules_locked(a);
-    a->tstate = BM_TRANSPORT_STOPPED;
-    a->take = 0;
+    a->running = false;
+    /* The position survives an engine restart; what was under way does not. */
+    const uint32_t take = a->tp.take;
+    const bm_frames_t frame = a->tp.frame;
+    bm_tp_init(&a->tp);
+    bm_tp_seek(&a->tp, take, frame);
+    a->open_take = 0;
     a->model.revision++;
     emit_type_locked(a, BM_APP_EVT_STATE);
 }
@@ -833,6 +1048,7 @@ bm_app *bm_app_create(const bm_app_config *cfg)
         return NULL;
     }
     bm_model_init(&a->model);
+    bm_tp_init(&a->tp);
     a->automation_replay = true;
 
     if (cfg->sessions_root && *cfg->sessions_root) {
@@ -870,6 +1086,8 @@ void bm_app_destroy(bm_app *a)
     engine_stop_locked(a);
     bm_mutex_unlock(a->lock);
     destroy_locks(a);
+    free(a->tl);
+    free(a->tl_start);
     free(a);
 }
 
@@ -939,7 +1157,7 @@ int bm_app_set_settings(bm_app *a, const bm_settings *settings)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc = BM_OK;
-    if (a->tstate != BM_TRANSPORT_STOPPED) {
+    if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else {
         const bm_settings old = a->model.settings;
@@ -981,7 +1199,14 @@ static int structure_begin(bm_app *a)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     bm_mutex_lock(a->vlock);
-    return a->tstate == BM_TRANSPORT_RECORDING ? BM_ERR_STATE : BM_OK;
+    return bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING ? BM_ERR_STATE : BM_OK;
+}
+
+/* The strips changed: the take that is open is matched to them again.
+ * Both locks are held (the model stands still). */
+static void strips_changed_locked(bm_app *a)
+{
+    if (a->playback) bm_playback_set_model(a->playback, &a->model);
 }
 
 static void structure_end(bm_app *a)
@@ -1008,6 +1233,7 @@ int bm_app_track_add(bm_app *a, const char *name, uint8_t channels,
         } else {
             if (id_out) *id_out = a->model.tracks[i].id;
             if (a->running) sync_track_v(a, &a->model.tracks[i]);
+            strips_changed_locked(a);
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
     }
@@ -1027,6 +1253,7 @@ int bm_app_track_remove(bm_app *a, uint32_t id)
             uint32_t maps = a->model.n_mappings;
             bm_model_remove_track(&a->model, id);
             if (a->running) sync_track_gone_v(a, slot);
+            strips_changed_locked(a);
             mappings_changed_locked(a, maps);
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
@@ -1050,6 +1277,7 @@ int bm_app_track_configure(bm_app *a, uint32_t id, const char *name,
             if (channels) t->channels = channels;
             if (input) t->input = *input;
             if (a->running && (channels || input)) sync_track_v(a, t);
+            strips_changed_locked(a);
             a->model.revision++;
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
@@ -1105,6 +1333,7 @@ int bm_app_bus_add(bm_app *a, const char *name, uint32_t *id_out)
                                       0.0f);
                 }
             }
+            strips_changed_locked(a);
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
     }
@@ -1129,6 +1358,7 @@ int bm_app_bus_remove(bm_app *a, uint32_t id)
                                       (uint8_t)slot, BM_GAIN_MIN_DB);
                 sync_bus_v(a, slot, NULL);
             }
+            strips_changed_locked(a);
             mappings_changed_locked(a, maps);
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
@@ -1253,17 +1483,31 @@ void bm_app_get_transport(bm_app *a, bm_transport_info *out)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     memset(out, 0, sizeof *out);
-    out->state = a->tstate;
-    out->frame = a->tframe;
-    if (a->running && a->tstate != BM_TRANSPORT_STOPPED) {
+    out->state = bm_tp_shown(&a->tp);
+    out->frame = a->tp.frame;
+    out->take = a->tp.take;
+    out->take_length = tl_length(a, a->tp.take);
+    out->take_start = tl_start_of(a, a->tp.take);
+    out->timeline_end = a->tl_end;
+    if (out->state == BM_TRANSPORT_RECORDING) {
+        /* The position is the take's length so far; the take being
+         * recorded has its place on the timeline already. */
+        out->frame = 0;
+        out->take_start = a->rec_start;
+        if (a->running && a->tp.engine == BM_TRANSPORT_RECORDING) {
+            bm_engine_stats st;
+            bm_engine_get_stats(a->engine, &st);
+            if (st.transport_state == BM_TRANSPORT_RECORDING) out->frame = st.transport_frame;
+        }
+        if (a->rec_start + out->frame > out->timeline_end)
+            out->timeline_end = a->rec_start + out->frame;
+    } else if (a->running && bm_tp_engine_has_position(&a->tp)) {
         bm_engine_stats st;
         bm_engine_get_stats(a->engine, &st);
-        if (st.transport_state == (uint32_t)a->tstate) out->frame = st.transport_frame;
+        if (st.transport_state == BM_TRANSPORT_PLAYING) out->frame = st.transport_frame;
     }
-    out->take = a->take;
-    out->take_length = a->take ? a->take_info.length : 0;
     out->recording_take = a->rec_take;
-    out->sample_rate = a->running ? a->info.sample_rate : a->model.settings.sample_rate;
+    out->sample_rate = engine_rate_locked(a);
     out->automation_replay = a->automation_replay;
     bm_mutex_unlock(a->lock);
 }
@@ -1273,31 +1517,74 @@ int bm_app_record(bm_app *a)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc;
-    if (!a->running || a->tstate != BM_TRANSPORT_STOPPED || a->seek_pending ||
-        a->model.session_dir[0] == '\0')
+    /* Only from a full stop: no overdubbing, and nothing half under way. */
+    if (!a->running || !bm_tp_idle(&a->tp) || a->model.session_dir[0] == '\0') {
         rc = BM_ERR_STATE;
-    else
-        rc = start_take_locked(a);
+    } else if ((rc = start_take_locked(a)) == BM_OK) {
+        bm_tp_record(&a->tp);
+        transport_step_locked(a);
+        if (a->tp.in_flight != BM_TP_RECORD) {
+            /* The engine could not be told (its queue is full). */
+            abandon_take_locked(a);
+            rc = BM_ERR_FULL;
+        } else {
+            /* What is recorded should be what is heard: an armed track
+             * that was listening to the take goes back to its input. */
+            for (uint32_t i = 0; i < a->model.n_tracks; i++) {
+                bm_track_model *t = &a->model.tracks[i];
+                if (!t->rec_arm || t->source != BM_SOURCE_TAKE) continue;
+                t->source = BM_SOURCE_LIVE;
+                bm_mutex_lock(a->vlock);
+                push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SOURCE, 0, 0.0f);
+                bm_mutex_unlock(a->vlock);
+                bm_app_event ev;
+                memset(&ev, 0, sizeof ev);
+                ev.type = BM_APP_EVT_PARAM;
+                ev.strip_kind = BM_STRIP_TRACK;
+                ev.param = BM_PARAM_SOURCE;
+                ev.origin = BM_ORIGIN_INTERNAL;
+                ev.strip_id = t->id;
+                emit_locked(a, &ev);
+            }
+        }
+    }
     if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     bm_mutex_unlock(a->lock);
     return rc;
+}
+
+/* Play and seek to a take that is not the open one: when nothing is going
+ * on it is opened here and now, so that a take that cannot be played is
+ * refused to the caller's face.  (During a play that has to wait until the
+ * engine has stopped; a failure then comes as a notice.) */
+static int precheck_take_locked(bm_app *a, uint32_t number)
+{
+    if (tl_find(a, number) < 0) {
+        timeline_rebuild_locked(a);          /* a take made by other means */
+        if (tl_find(a, number) < 0) return BM_ERR_NOT_FOUND;
+    }
+    return bm_tp_idle(&a->tp) ? open_take_locked(a, number) : BM_OK;
 }
 
 int bm_app_play(bm_app *a, bm_frames_t from)
 {
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
-    int rc;
-    if (!a->running || a->tstate != BM_TRANSPORT_STOPPED || a->seek_pending) {
+    int rc = BM_OK;
+    const bm_transport_state shown = bm_tp_shown(&a->tp);
+    if (!a->running || shown == BM_TRANSPORT_RECORDING) {
         rc = BM_ERR_STATE;
-    } else if (a->take == 0) {
+    } else if (a->tp.take == 0) {
         rc = BM_ERR_NOT_FOUND;
-    } else {
-        if (from == BM_FRAME_NOW) from = a->tframe;
-        if (from >= a->take_info.length) from = 0;
-        rc = play_locked(a, from);
+    } else if (shown == BM_TRANSPORT_PLAYING && from == BM_FRAME_NOW) {
+        /* it plays already */
+    } else if ((rc = precheck_take_locked(a, a->tp.take)) == BM_OK) {
+        if (from == BM_FRAME_NOW) from = a->tp.frame;
+        if (from >= tl_length(a, a->tp.take)) from = 0;
+        rc = bm_tp_play(&a->tp, a->tp.take, from);
+        transport_step_locked(a);
+        emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     }
-    if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     bm_mutex_unlock(a->lock);
     return rc;
 }
@@ -1306,16 +1593,26 @@ int bm_app_stop(bm_app *a)
 {
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
-    int rc = BM_OK;
-    a->seek_pending = false;
-    if (a->running && a->tstate != BM_TRANSPORT_STOPPED) {
-        bm_ctl_msg m;
-        memset(&m, 0, sizeof m);
-        m.frame = BM_FRAME_NOW;
-        m.type = BM_CTL_TRANSPORT_STOP;
-        if (!push_locked(a, &m)) rc = BM_ERR_FULL;
+    if (a->running) {
+        const bm_transport_state shown = bm_tp_shown(&a->tp);
+        bm_tp_stop(&a->tp);
+        transport_step_locked(a);
+        if (shown != bm_tp_shown(&a->tp)) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     }
     bm_mutex_unlock(a->lock);
+    return BM_OK;
+}
+
+/* Moves the transport to (take, frame); the caller has checked the state. */
+static int seek_locked(bm_app *a, uint32_t take, bm_frames_t frame)
+{
+    int rc = precheck_take_locked(a, take);
+    if (rc != BM_OK) return rc;
+    const bm_frames_t len = tl_length(a, take);
+    if (frame > len) frame = len;
+    rc = bm_tp_seek(&a->tp, take, frame);
+    transport_step_locked(a);
+    if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     return rc;
 }
 
@@ -1323,30 +1620,40 @@ int bm_app_seek(bm_app *a, bm_frames_t frame)
 {
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
-    int rc = BM_OK;
-    if (!a->running || a->tstate == BM_TRANSPORT_RECORDING) {
+    int rc;
+    if (!a->running || bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
+    else if (a->tp.take == 0) rc = BM_ERR_NOT_FOUND;
+    else rc = seek_locked(a, a->tp.take, frame);
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
+int bm_app_seek_timeline(bm_app *a, bm_frames_t timeline_frame)
+{
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    int rc;
+    if (!a->running || bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) {
         rc = BM_ERR_STATE;
-    } else if (a->take == 0) {
-        rc = BM_ERR_NOT_FOUND;
     } else {
-        if (frame > a->take_info.length) frame = a->take_info.length;
-        if (a->tstate == BM_TRANSPORT_STOPPED) {
-            a->tframe = frame;
-            emit_type_locked(a, BM_APP_EVT_TRANSPORT);
-        } else {
-            /* Playing: stop; when the engine confirms, locate and play
-             * again (drain_engine_events_locked). */
-            bm_ctl_msg m;
-            memset(&m, 0, sizeof m);
-            m.frame = BM_FRAME_NOW;
-            m.type = BM_CTL_TRANSPORT_STOP;
-            if (push_locked(a, &m)) {
-                a->seek_pending = true;
-                a->seek_frame = frame;
-            } else {
-                rc = BM_ERR_FULL;
+        /* The take that lies there; between two takes, the later one's
+         * start; beyond the last, its end.  Takes that are being recorded
+         * or cannot be measured take no room and are passed over. */
+        int at = -1;
+        bm_frames_t frame = 0;
+        for (int i = 0; i < a->tl_n; i++) {
+            const bm_frames_t len = bm_timeline_length(&a->tl[i], engine_rate_locked(a));
+            if (a->tl[i].recording || len == 0) continue;
+            at = i;
+            if (timeline_frame < a->tl_start[i]) {
+                frame = 0;
+                break;
             }
+            frame = timeline_frame - a->tl_start[i];
+            if (frame < len) break;
+            frame = len;
         }
+        rc = at < 0 ? BM_ERR_NOT_FOUND : seek_locked(a, a->tl[at].number, frame);
     }
     bm_mutex_unlock(a->lock);
     return rc;
@@ -1357,9 +1664,9 @@ int bm_app_take_select(bm_app *a, uint32_t take_number)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc;
-    if (!a->running || a->tstate != BM_TRANSPORT_STOPPED || a->seek_pending) rc = BM_ERR_STATE;
-    else rc = select_take_locked(a, take_number);
-    if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+    if (!a->running || bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
+    else if (take_number == 0 || a->model.session_dir[0] == '\0') rc = BM_ERR_NOT_FOUND;
+    else rc = seek_locked(a, take_number, 0);
     bm_mutex_unlock(a->lock);
     return rc;
 }
@@ -1423,7 +1730,7 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
     drain_engine_events_locked(a);
     int rc = BM_OK;
     char full[BM_PATH_LEN];
-    if (a->tstate != BM_TRANSPORT_STOPPED) rc = BM_ERR_STATE;
+    if (!bm_tp_idle(&a->tp)) rc = BM_ERR_STATE;
     else if (dir[0] == '/') rc = bm_strlcpy(full, dir, sizeof full) ? BM_OK : BM_ERR_INVALID;
     else if (strchr(dir, '/')) rc = BM_ERR_INVALID;   /* a bare name or absolute */
     else rc = bm_path_join(full, sizeof full, a->sessions_root, dir) ? BM_OK : BM_ERR_INVALID;
@@ -1448,14 +1755,15 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
             bm_strlcpy(a->model.session_dir, next.session_dir, sizeof a->model.session_dir);
             bm_strlcpy(a->model.session_name, next.session_name, sizeof a->model.session_name);
             a->model.revision++;
-            a->take = 0;
-            a->tframe = 0;
+            a->open_take = 0;
+            bm_tp_init(&a->tp);
             if (restart) {
                 int started = engine_start_locked(a);
                 if (started != BM_OK)
                     notice_locked(a, BM_LOG_ERROR, "Audio engine stopped: %s",
                                   bm_strerror(started));
             }
+            timeline_rebuild_locked(a);
             emit_type_locked(a, BM_APP_EVT_STATE);
             emit_type_locked(a, BM_APP_EVT_TAKES);
         }
@@ -1475,7 +1783,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc = BM_OK;
-    if (a->tstate != BM_TRANSPORT_STOPPED) {
+    if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else {
         /* Orchestration, "Open session": repair first, then read. */
@@ -1492,11 +1800,12 @@ int bm_app_session_open(bm_app *a, const char *dir)
             const bool was_running = a->running;
             if (was_running) engine_stop_locked(a);
             loaded->revision = a->model.revision + 1;
+            if (a->playback) bm_playback_close(a->playback);
+            a->open_take = 0;
             bm_mutex_lock(a->vlock);
             a->model = *loaded;
             bm_mutex_unlock(a->vlock);
-            a->take = 0;
-            a->tframe = 0;
+            bm_tp_init(&a->tp);
             if (a->midi) {
                 bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
                 arm_learn_locked(a, NULL);              /* it was for the other session */
@@ -1508,6 +1817,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
                     notice_locked(a, BM_LOG_ERROR, "Audio engine not started: %s",
                                   bm_strerror(started));
             }
+            timeline_rebuild_locked(a);
             emit_type_locked(a, BM_APP_EVT_STATE);
             emit_type_locked(a, BM_APP_EVT_MIDI);
             emit_type_locked(a, BM_APP_EVT_TAKES);
@@ -1534,14 +1844,15 @@ int bm_app_session_close(bm_app *a)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc = BM_OK;
-    if (a->tstate != BM_TRANSPORT_STOPPED) {
+    if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else if (a->model.session_dir[0]) {
         if (a->playback) bm_playback_close(a->playback);
+        a->open_take = 0;
         a->model.session_dir[0] = '\0';
         a->model.session_name[0] = '\0';
-        a->take = 0;
-        a->tframe = 0;
+        bm_tp_init(&a->tp);
+        timeline_rebuild_locked(a);
         a->model.revision++;
         emit_type_locked(a, BM_APP_EVT_STATE);
         emit_type_locked(a, BM_APP_EVT_TAKES);
@@ -1669,6 +1980,14 @@ bool bm_app_read_meters(bm_app *a, bm_meter_snapshot *out)
 {
     bm_mutex_lock(a->lock);
     bool got = a->engine && bm_engine_read_meters(a->engine, out);
+    /* A snapshot from a play that is no longer the one wanted (the take it
+     * was in may not even be the selected one any more) carries a position
+     * that means nothing now: it is a snapshot of a stopped transport. */
+    if (got && out->transport_state == BM_TRANSPORT_PLAYING &&
+        (!bm_tp_engine_has_position(&a->tp) || out->frame <= a->play_since)) {
+        out->transport_state = BM_TRANSPORT_STOPPED;
+        out->transport_frame = 0;
+    }
     bm_mutex_unlock(a->lock);
     return got;
 }
