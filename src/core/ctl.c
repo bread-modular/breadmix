@@ -69,6 +69,20 @@ bool bm_ctlq_push(bm_ctlq *q, const bm_ctl_msg *msg)
     return true;
 }
 
+bool bm_ctlq_push_n(bm_ctlq *q, const bm_ctl_msg *msgs, uint32_t n)
+{
+    uint32_t head = (uint32_t)atomic_load_explicit(&q->head, memory_order_relaxed);
+    uint32_t tail = (uint32_t)atomic_load_explicit(&q->tail, memory_order_acquire);
+    if (n > q->cap || (uint32_t)(head - tail) > q->cap - n) {
+        atomic_fetch_add_explicit(&q->dropped, n, memory_order_relaxed);
+        return false;
+    }
+    for (uint32_t i = 0; i < n; i++) q->buf[(head + i) & q->mask] = msgs[i];
+    /* One store announces them all. */
+    atomic_store_explicit(&q->head, (uint32_t)(head + n), memory_order_release);
+    return true;
+}
+
 const bm_ctl_msg *bm_ctlq_peek(bm_ctlq *q)
 {
     uint32_t tail = (uint32_t)atomic_load_explicit(&q->tail, memory_order_relaxed);

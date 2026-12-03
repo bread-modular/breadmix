@@ -184,6 +184,14 @@ void bm_ctlq_destroy(bm_ctlq *q);
 /* Producer.  Returns false, and counts a drop, when the queue is full. */
 bool bm_ctlq_push(bm_ctlq *q, const bm_ctl_msg *msg);
 
+/*
+ * Producer.  All `n` messages or none: they become visible to the consumer
+ * together, so a consumer that takes what it finds at one moment (as the
+ * engine does at the start of a block) never sees a part of the group.
+ * Returns false, and counts n drops, when there is not room for all.
+ */
+bool bm_ctlq_push_n(bm_ctlq *q, const bm_ctl_msg *msgs, uint32_t n);
+
 /* Consumer.  Returns false when the queue is empty. */
 bool bm_ctlq_pop(bm_ctlq *q, bm_ctl_msg *out);
 

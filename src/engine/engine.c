@@ -566,7 +566,11 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
 static void rt_drain_timed(bm_engine *e, bm_frames_t engine_frame, uint32_t nframes)
 {
     const bm_ctl_msg *head;
-    while ((head = bm_ctlq_peek(e->timed_q)) != NULL) {
+    /* What is there now: the reader thread reads seconds ahead, so nothing
+     * that is due in this block arrives during it, and a reader that goes
+     * on pushing cannot keep this thread here. */
+    for (uint32_t waiting = bm_ctlq_count(e->timed_q);
+         waiting > 0 && (head = bm_ctlq_peek(e->timed_q)) != NULL; waiting--) {
         const bool playing = e->state == BM_TRANSPORT_PLAYING;
         if (head->aux != e->epoch) {
             if (!playing) break;
@@ -601,8 +605,13 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
     if (e->held_n) rt_flush_held(e);
 
     /* 1. Commands from the control side, then replayed automation. */
+    /* What is there now, and no more: a control thread that goes on
+     * pushing cannot keep this thread here, and a group that was pushed as
+     * one (bm_ctlq_push_n: a strip's configuration with its values) is
+     * applied in one block or in the next, never split over two. */
     bm_ctl_msg m;
-    while (bm_ctlq_pop(e->ctl_q, &m)) rt_apply(e, &m, blk->frame);
+    for (uint32_t waiting = bm_ctlq_count(e->ctl_q); waiting > 0 && bm_ctlq_pop(e->ctl_q, &m); waiting--)
+        rt_apply(e, &m, blk->frame);
     rt_drain_timed(e, blk->frame, n);
 
     /* 2. The take, if one is playing. */
