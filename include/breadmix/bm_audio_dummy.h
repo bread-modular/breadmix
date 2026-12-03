@@ -108,7 +108,8 @@ bool bm_audio_dummy_finished(bm_audio_backend *b);
 const bm_sample_t *bm_audio_dummy_captured(bm_audio_backend *b, uint32_t out_channel,
                                            uint32_t *nframes);
 
-/* Peak absolute sample each output channel has seen since start. */
+/* Peak absolute sample each output channel has seen since start.  Any
+ * thread, also while the stream runs. */
 float bm_audio_dummy_output_peak(bm_audio_backend *b, uint32_t out_channel);
 
 #ifdef __cplusplus

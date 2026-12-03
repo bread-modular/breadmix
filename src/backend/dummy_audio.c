@@ -14,6 +14,23 @@
 
 static const uint32_t k_rates[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
 
+/* The output peaks are written by the audio thread and read by any thread
+ * while the stream runs, so they travel as the float's bits in an atomic. */
+static inline float peak_load(atomic_uint_fast32_t *p)
+{
+    uint32_t bits = (uint32_t)atomic_load_explicit(p, memory_order_relaxed);
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+static inline void peak_store(atomic_uint_fast32_t *p, float f)
+{
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof bits);
+    atomic_store_explicit(p, bits, memory_order_relaxed);
+}
+
 typedef struct dummy {
     bm_audio_backend base;
     bm_dummy_options opt;
@@ -35,7 +52,7 @@ typedef struct dummy {
     uint32_t             phase_inc[BM_MAX_INPUTS];  /* sine: per channel */
     bm_sample_t         *capture;                   /* n_out * capture_frames */
     uint32_t             captured;                  /* frames kept so far */
-    float                out_peak[BM_MAX_OUTPUTS];
+    atomic_uint_fast32_t out_peak_bits[BM_MAX_OUTPUTS];  /* float bits; any thread reads */
 
     /* the running stream */
     bm_thread           *thread;
@@ -197,12 +214,12 @@ static void deliver_block(dummy *d)
 
     for (uint32_t c = 0; c < d->info.n_out; c++) {
         const bm_sample_t *o = d->out_ptrs[c];
-        float peak = d->out_peak[c];
+        float peak = peak_load(&d->out_peak_bits[c]);
         for (uint32_t i = 0; i < n; i++) {
             float a = o[i] < 0.0f ? -o[i] : o[i];
             if (a > peak) peak = a;
         }
-        d->out_peak[c] = peak;
+        peak_store(&d->out_peak_bits[c], peak);
     }
     if (d->capture && d->captured < d->opt.capture_frames) {
         uint32_t take = d->opt.capture_frames - d->captured;
@@ -373,7 +390,7 @@ static int dummy_start(bm_audio_backend *b)
     d->blocks_done = 0;
     d->captured = 0;
     d->xrun_pending = false;
-    memset(d->out_peak, 0, sizeof d->out_peak);
+    for (uint32_t c = 0; c < BM_MAX_OUTPUTS; c++) peak_store(&d->out_peak_bits[c], 0.0f);
     atomic_store(&d->frames, 0);
     atomic_store(&d->xruns, 0);
     atomic_store(&d->finished, false);
@@ -522,5 +539,5 @@ float bm_audio_dummy_output_peak(bm_audio_backend *b, uint32_t out_channel)
 {
     dummy *d = as_dummy(b);
     if (!d || !d->opened || out_channel >= d->info.n_out) return 0.0f;
-    return d->out_peak[out_channel];
+    return peak_load(&d->out_peak_bits[out_channel]);
 }
