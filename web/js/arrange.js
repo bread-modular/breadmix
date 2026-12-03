@@ -6,6 +6,7 @@
 import { Meter, StripMeters, METER_NO_DATA_MS } from "./meters.js";
 import { clamp, fmtTime } from "./levels.js";
 import { spec } from "./controls.js";
+import { drag } from "./drag.js";
 import { paramKey } from "./protocol.js";
 import { PEAK_STATE, TileStore } from "./tiles.js";
 import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, clipsOf, levelFor, sampleLine, ticks, waveColumns } from "./timeline.js";
@@ -105,16 +106,11 @@ class Head {
   }
 
   #gripDrag() {
-    this.grip.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      const y0 = e.clientY, h0 = this.view.laneHeight(this.key);
-      try { this.grip.setPointerCapture(e.pointerId); } catch { /* scripted */ }
-      const move = (ev) => this.view.setHeight(this.key, h0 + ev.clientY - y0);
-      const up = () => { for (const t of ["pointermove", "pointerup", "pointercancel"]) this.grip.removeEventListener(t, t === "pointermove" ? move : up); this.view.save(); };
-      this.grip.addEventListener("pointermove", move);
-      this.grip.addEventListener("pointerup", up);
-      this.grip.addEventListener("pointercancel", up);
+    let y0 = 0, h0 = 0;
+    drag(this.grip, {
+      start: (e) => { y0 = e.clientY; h0 = this.view.laneHeight(this.key); },
+      move: (e) => this.view.setHeight(this.key, h0 + e.clientY - y0),
+      end: () => this.view.save(),
     });
     this.grip.addEventListener("dblclick", () => { this.view.setHeight(this.key, null); this.view.save(); });
   }
@@ -525,18 +521,13 @@ export class Arrange {
   // The ruler: a press asks the transport to move there (PROTOCOL.md 5.4, 9.6)
   #ruler() {
     const r = this.ruler, frame = (e) => clamp(this.win.frame(e.clientX - r.getBoundingClientRect().left), 0, Math.max(0, this.total() - 1));
-    let drag = null;
-    r.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      r.focus?.({ preventScroll: true });
-      try { r.setPointerCapture(e.pointerId); } catch { /* scripted */ }
-      drag = frame(e);
-      this.#showMark(drag);
+    let to = 0;
+    const move = (e) => { to = frame(e); this.#showMark(to); };
+    drag(r, {
+      start: (e) => { r.focus?.({ preventScroll: true }); move(e); },
+      move,
+      end: (done) => { this.#showMark(null); if (done) this.goTo(to); },
     });
-    r.addEventListener("pointermove", (e) => { if (drag !== null) { drag = frame(e); this.#showMark(drag); } });
-    r.addEventListener("pointerup", () => { const f = drag; drag = null; this.#showMark(null); if (f !== null) this.goTo(f); });
-    r.addEventListener("pointercancel", () => { drag = null; this.#showMark(null); });
   }
   #showMark(f) { this.mark.hidden = f === null; if (f !== null) this.mark.style.transform = `translateX(${this.win.x(f).toFixed(1)}px)`; }
 
@@ -553,21 +544,18 @@ export class Arrange {
   #overview() {
     const box = this.over = $("arrOver");
     this.overWin = $("arrOverWin");
-    let grab = null;
+    let grab = 0;
     const frame = (e) => { const r = box.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * this.total(); };
-    box.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      try { box.setPointerCapture(e.pointerId); } catch { /* scripted */ }
-      const f = frame(e), inside = f >= this.win.t0 && f <= this.win.t0 + this.win.span;
-      grab = inside ? f - this.win.t0 : this.win.span / 2;
-      this.win.t0 = f - grab;
-      this.win.limit(this.total());
-      this.unfollow();
-      this.moved();
+    const move = (e) => { this.win.t0 = frame(e) - grab; this.win.limit(this.total()); this.moved(); };
+    drag(box, {
+      start: (e) => {
+        const f = frame(e), inside = f >= this.win.t0 && f <= this.win.t0 + this.win.span;
+        grab = inside ? f - this.win.t0 : this.win.span / 2;
+        this.unfollow();
+        move(e);
+      },
+      move,
     });
-    box.addEventListener("pointermove", (e) => { if (grab === null) return; this.win.t0 = frame(e) - grab; this.win.limit(this.total()); this.moved(); });
-    for (const t of ["pointerup", "pointercancel"]) box.addEventListener(t, () => { grab = null; });
   }
   #drawOverview() {
     const total = Math.max(1, this.total()), t = this.take, sig = t ? `${t.take}:${t.live ? "l" : Math.round(this.length)}:${total}` : "";
