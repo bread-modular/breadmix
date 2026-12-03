@@ -482,7 +482,11 @@ static int master_block(alsa_backend *b)
     alsa_status st;
     int rc = io->status(clk, &st);
     if (rc != 0) return rc;
-    if (st.avail < n) return 1;
+    /* Not yet: a wake-up that was not for us (a signal).  For a master
+     * without capture "a block" is not "room for a block" (the deep buffer
+     * always has that) but the queue being down to the prefill: writing on
+     * every wake-up would let the queue, and the output latency, grow. */
+    if (st.avail < (m->cap ? n : m->play_hw.wake_frames)) return 1;
     m->idle_waits = 0;
     const uint64_t t_start = bm_time_ns();
     const uint64_t now = st.tstamp_ns ? st.tstamp_ns : t_start;

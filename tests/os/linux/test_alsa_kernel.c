@@ -87,6 +87,7 @@ typedef struct fk_card {
 
     /* what its playback side was given */
     atomic_uint_fast64_t play_frames, play_breaks, play_nonzero;
+    atomic_uint_fast64_t play_queue_max;   /* most frames waiting to be played */
     int32_t play_last;
     bool    play_have;
     uint64_t epoch;                   /* capture frames delivered before this start */
@@ -146,6 +147,7 @@ static void fk_card_init(fk_card *c, const char *id, const char *name, unsigned 
     atomic_init(&c->play_frames, 0);
     atomic_init(&c->play_breaks, 0);
     atomic_init(&c->play_nonzero, 0);
+    atomic_init(&c->play_queue_max, 0);
 }
 
 /* The next `count` calls of this kind on the card fail (count < 0: all). */
@@ -577,6 +579,11 @@ static int fk_write(fk_file *f, struct snd_xferi *x, uint64_t now)
     atomic_fetch_add(&c->play_breaks, breaks);
     atomic_fetch_add(&c->play_nonzero, nonzero);
     f->appl += n;
+    if (f->state == SNDRV_PCM_STATE_RUNNING) {
+        const uint64_t hw = fk_hw(f, now);
+        const uint64_t queued = f->appl > hw ? f->appl - hw : 0;
+        if (queued > atomic_load(&c->play_queue_max)) atomic_store(&c->play_queue_max, queued);
+    }
     x->result = (snd_pcm_sframes_t)n;
     return 0;
 }
@@ -1291,6 +1298,47 @@ BM_TEST(kernel_error_storm)
     }
 }
 
+/* A master without capture is paced by its playback queue: it writes a
+ * block when the queue is down to the prefill.  Wake-ups that are not that
+ * (signals; forty of them here) must not make it write: each would leave a
+ * block more in the queue for good, which is output latency. */
+BM_TEST(kernel_playback_master_wakeups)
+{
+    fk_card cards[1];
+    fk_card_init(&cards[0], "O", "Fake Out", 0, 8, FMT(S32_LE));
+    cards[0].out_min = 2;
+    fk_boot(cards, 1);
+    bm_audio_backend *b = bm_audio_alsa_create();
+    BM_REQUIRE(b != NULL);
+    probe p;
+    probe_init(&p, 256, 0, false);
+    bm_audio_config cfg = make_cfg(&p, 256, "alsa:O:0");
+    bm_audio_stream_info info;
+    BM_REQUIRE(b->vt->open(b, &cfg, &info) == BM_OK);
+    BM_CHECK_EQ_U(info.n_in, 0);
+    BM_CHECK_EQ_U(info.n_out, 8);
+    BM_REQUIRE(b->vt->start(b) == BM_OK);
+    run_ms(300);
+    const uint64_t calm = atomic_load(&cards[0].play_queue_max);
+    /* the queue: the prefill, and the block just written */
+    BM_CHECK(calm <= info.out_latency_frames + 256u);
+    for (int burst = 0; burst < 8; burst++) {
+        fk_fail(&cards[0], FK_POLL, EINTR, 5);
+        run_ms(40);
+    }
+    run_ms(200);
+    b->vt->stop(b);
+    const uint64_t after = atomic_load(&cards[0].play_queue_max);
+    if (after > info.out_latency_frames + 256u + 64u)
+        BM_FAIL_("the playback queue grew to %llu frames (prefill %u)", (unsigned long long)after,
+                 (unsigned)info.out_latency_frames);
+    BM_CHECK(atomic_load(&p.blocks) > 100);
+    BM_CHECK_EQ_U(atomic_load(&p.bad_frame), 0);
+    if (!SLOW_BUILD) BM_CHECK_EQ_U(xruns(b), 0);
+    BM_CHECK(atomic_load(&cards[0].play_breaks) <= 2 * xruns(b));
+    b->vt->destroy(b);
+}
+
 /* Errors while the streams are being set up are answers to open(), and
  * leave nothing open. */
 BM_TEST(kernel_setup_errors)
@@ -1620,6 +1668,7 @@ BM_TEST_MAIN("alsa-kernel",
              BM_CASE(kernel_errors_recovered),
              BM_CASE(kernel_unplug_at_every_call),
              BM_CASE(kernel_error_storm),
+             BM_CASE(kernel_playback_master_wakeups),
              BM_CASE(kernel_setup_errors),
              BM_CASE(kernel_take_while_cards_go),
              BM_CASE(kernel_shutdown_while_master_gone))
