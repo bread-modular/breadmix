@@ -1,10 +1,24 @@
 /*
  * app.c - the controller (see bm_app.h).
  *
- * One mutex guards everything in struct bm_app.  The realtime thread never
- * sees this file: it is reached through the engine's queues only.
+ * The realtime thread never sees this file: it is reached through the
+ * engine's queues only.  Three mutexes, always taken in this order:
  *
- * Functions ending in _locked expect the mutex to be held.
+ *   lock    everything in struct bm_app; one operation at a time.  Held
+ *           while files are written and devices opened, so it can take
+ *           seconds (the end of a take, opening a session).
+ *   vlock   what a fader move needs: the strips in the model, whether the
+ *           engine listens (`rt_open`), and the producing end of its control
+ *           queue.  Held for memory operations only.  Whoever changes the
+ *           strips holds both locks, with one exception: a move that comes
+ *           from a MIDI controller takes only this one, so it never waits
+ *           for a disk, a device or the server.  Hence a reader of the
+ *           values a controller can move needs it too; ids, names, routing,
+ *           arm and source are safe under `lock` alone.
+ *   evlock  the queue of events for the server.
+ *
+ * Functions ending in _locked expect `lock` to be held, those ending in _v
+ * expect `vlock` (with or without `lock`).
  */
 #include "breadmix/bm_app.h"
 
@@ -26,11 +40,13 @@
 struct bm_app {
     bm_app_config cfg;
     char          sessions_root[BM_PATH_LEN];
-    bm_mutex     *lock;
+    bm_mutex     *lock, *vlock, *evlock;
     bm_model      model;
 
     /* the engine and its modules: all NULL while stopped */
     bool                 running;
+    bool                 rt_open;   /* the control queue has the whole model: */
+                                    /* changes go there from now on (vlock)   */
     bm_engine           *engine;
     bm_mixer            *mixer;
     bm_recorder         *recorder;
@@ -62,14 +78,17 @@ struct bm_app {
  * Events
  * --------------------------------------------------------------------- */
 
+/* Either lock or none: the queue has its own. */
 static void emit_locked(bm_app *a, const bm_app_event *ev)
 {
+    bm_mutex_lock(a->evlock);
     if (a->ev_count == APP_EVENT_QUEUE) {
         a->ev_overflow = true;
-        return;
+    } else {
+        a->evq[(a->ev_head + a->ev_count) % APP_EVENT_QUEUE] = *ev;
+        a->ev_count++;
     }
-    a->evq[(a->ev_head + a->ev_count) % APP_EVENT_QUEUE] = *ev;
-    a->ev_count++;
+    bm_mutex_unlock(a->evlock);
 }
 
 static void emit_type_locked(bm_app *a, bm_app_event_type type)
@@ -102,10 +121,10 @@ static void notice_locked(bm_app *a, bm_log_level level, const char *fmt, ...)
 
 /* Queues a command.  While the stream runs a full queue empties within a
  * block, so wait for it a little; before the stream starts nobody reads. */
-static bool push_locked(bm_app *a, const bm_ctl_msg *m)
+static bool push_v(bm_app *a, const bm_ctl_msg *m)
 {
     bm_ctlq *q = bm_engine_ctl_queue(a->engine);
-    /* This thread is the queue's only producer (it holds the lock), so room
+    /* This thread is the queue's only producer (it holds vlock), so room
      * seen here is still there for the push.  Waiting for room instead of
      * retrying the push keeps the queue's "dropped" counter honest: it
      * counts commands that were lost, not attempts. */
@@ -115,11 +134,19 @@ static bool push_locked(bm_app *a, const bm_ctl_msg *m)
     return bm_ctlq_push(q, m);
 }
 
-static void push_param_locked(bm_app *a, bm_strip_kind kind, uint16_t slot, bm_param p,
+static bool push_locked(bm_app *a, const bm_ctl_msg *m)
+{
+    bm_mutex_lock(a->vlock);
+    const bool ok = push_v(a, m);
+    bm_mutex_unlock(a->vlock);
+    return ok;
+}
+
+static void push_param_v(bm_app *a, bm_strip_kind kind, uint16_t slot, bm_param p,
                               uint8_t index, float v)
 {
     bm_ctl_msg m = bm_ctl_param(kind, slot, p, index, v, BM_ORIGIN_INTERNAL);
-    push_locked(a, &m);
+    push_v(a, &m);
 }
 
 /* (device id, channel) -> flat input channel of the open stream. */
@@ -135,7 +162,7 @@ static uint16_t resolve_input_locked(const bm_app *a, const bm_input_ref *in, ui
     return BM_NO_INPUT;
 }
 
-static void sync_track_locked(bm_app *a, const bm_track_model *t)
+static void sync_track_v(bm_app *a, const bm_track_model *t)
 {
     bm_ctl_msg m;
     memset(&m, 0, sizeof m);
@@ -147,25 +174,25 @@ static void sync_track_locked(bm_app *a, const bm_track_model *t)
     uint16_t in_l = resolve_input_locked(a, &t->input, 0);
     uint16_t in_r = t->channels == 2 ? resolve_input_locked(a, &t->input, 1) : BM_NO_INPUT;
     m.aux = (uint32_t)in_l | ((uint32_t)in_r << 16);
-    push_locked(a, &m);
+    push_v(a, &m);
 
-    push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_GAIN, 0, t->gain_db);
-    push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_PAN, 0, t->pan);
-    push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_MUTE, 0, t->mute ? 1.0f : 0.0f);
-    push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SOLO, 0, t->solo ? 1.0f : 0.0f);
-    push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_TO_MASTER, 0, t->to_master ? 1.0f : 0.0f);
-    push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SOURCE, 0,
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_GAIN, 0, t->gain_db);
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_PAN, 0, t->pan);
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_MUTE, 0, t->mute ? 1.0f : 0.0f);
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SOLO, 0, t->solo ? 1.0f : 0.0f);
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_TO_MASTER, 0, t->to_master ? 1.0f : 0.0f);
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SOURCE, 0,
                       t->source == BM_SOURCE_TAKE ? 1.0f : 0.0f);
-    push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_REC_ARM, 0, t->rec_arm ? 1.0f : 0.0f);
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_REC_ARM, 0, t->rec_arm ? 1.0f : 0.0f);
     for (uint32_t b = 0; b < a->model.n_buses; b++) {
         uint8_t bs = (uint8_t)a->model.buses[b].slot;
-        push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND, bs, t->sends[bs].level_db);
-        push_param_locked(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND_PRE, bs,
+        push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND, bs, t->sends[bs].level_db);
+        push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND_PRE, bs,
                           t->sends[bs].pre_fader ? 1.0f : 0.0f);
     }
 }
 
-static void sync_track_gone_locked(bm_app *a, uint16_t slot)
+static void sync_track_gone_v(bm_app *a, uint16_t slot)
 {
     bm_ctl_msg m;
     memset(&m, 0, sizeof m);
@@ -175,10 +202,10 @@ static void sync_track_gone_locked(bm_app *a, uint16_t slot)
     m.strip = slot;
     m.value.u = 0;
     m.aux = (uint32_t)BM_NO_INPUT | ((uint32_t)BM_NO_INPUT << 16);
-    push_locked(a, &m);
+    push_v(a, &m);
 }
 
-static void sync_bus_locked(bm_app *a, uint16_t slot, const bm_bus_model *b)
+static void sync_bus_v(bm_app *a, uint16_t slot, const bm_bus_model *b)
 {
     bm_ctl_msg m;
     memset(&m, 0, sizeof m);
@@ -187,30 +214,38 @@ static void sync_bus_locked(bm_app *a, uint16_t slot, const bm_bus_model *b)
     m.strip_kind = BM_STRIP_BUS;
     m.strip = slot;
     m.value.u = b ? 1u : 0u;
-    push_locked(a, &m);
+    push_v(a, &m);
     if (!b) return;
-    push_param_locked(a, BM_STRIP_BUS, slot, BM_PARAM_GAIN, 0, b->gain_db);
-    push_param_locked(a, BM_STRIP_BUS, slot, BM_PARAM_PAN, 0, b->pan);
-    push_param_locked(a, BM_STRIP_BUS, slot, BM_PARAM_MUTE, 0, b->mute ? 1.0f : 0.0f);
-    push_param_locked(a, BM_STRIP_BUS, slot, BM_PARAM_SOLO, 0, b->solo ? 1.0f : 0.0f);
+    push_param_v(a, BM_STRIP_BUS, slot, BM_PARAM_GAIN, 0, b->gain_db);
+    push_param_v(a, BM_STRIP_BUS, slot, BM_PARAM_PAN, 0, b->pan);
+    push_param_v(a, BM_STRIP_BUS, slot, BM_PARAM_MUTE, 0, b->mute ? 1.0f : 0.0f);
+    push_param_v(a, BM_STRIP_BUS, slot, BM_PARAM_SOLO, 0, b->solo ? 1.0f : 0.0f);
+}
+
+/* A copy of the model for something that takes its time with it. */
+static void copy_model_locked(bm_app *a, bm_model *out)
+{
+    bm_mutex_lock(a->vlock);
+    *out = a->model;
+    bm_mutex_unlock(a->vlock);
 }
 
 /* Sends the whole model to a freshly prepared engine. */
-static void sync_all_locked(bm_app *a)
+static void sync_all_v(bm_app *a)
 {
     bm_ctl_msg m;
     memset(&m, 0, sizeof m);
     m.frame = BM_FRAME_NOW;
     m.type = BM_CTL_OUTPUT_CONFIG;
     m.aux = (uint32_t)a->model.settings.out_left | ((uint32_t)a->model.settings.out_right << 16);
-    push_locked(a, &m);
+    push_v(a, &m);
 
     for (uint32_t i = 0; i < a->model.n_buses; i++)
-        sync_bus_locked(a, a->model.buses[i].slot, &a->model.buses[i]);
+        sync_bus_v(a, a->model.buses[i].slot, &a->model.buses[i]);
     for (uint32_t i = 0; i < a->model.n_tracks; i++)
-        sync_track_locked(a, &a->model.tracks[i]);
-    push_param_locked(a, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, a->model.master.gain_db);
-    push_param_locked(a, BM_STRIP_MASTER, 0, BM_PARAM_MUTE, 0, a->model.master.mute ? 1.0f : 0.0f);
+        sync_track_v(a, &a->model.tracks[i]);
+    push_param_v(a, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, a->model.master.gain_db);
+    push_param_v(a, BM_STRIP_MASTER, 0, BM_PARAM_MUTE, 0, a->model.master.mute ? 1.0f : 0.0f);
 }
 
 /* ------------------------------------------------------------------------
@@ -270,7 +305,9 @@ static int select_take_locked(bm_app *a, uint32_t number)
     if (!take_dir_locked(a, number, dir, sizeof dir)) return BM_ERR_INVALID;
 
     bm_take_info info;
-    int rc = bm_playback_open(a->playback, dir, &a->model, &info);
+    bm_model m;
+    copy_model_locked(a, &m);
+    int rc = bm_playback_open(a->playback, dir, &m, &info);
     if (rc != BM_OK) return rc;
     a->take = number;
     a->take_info = info;
@@ -403,9 +440,12 @@ static void drain_engine_events_locked(bm_app *a)
                 if (idx < 0) break;
                 out.strip_id = a->model.buses[idx].id;
             }
-            if (bm_model_set_param(&a->model, (bm_strip_kind)ev.strip_kind, (uint32_t)idx,
-                                   (bm_param)ev.param, ev.index, ev.value.f) != BM_OK)
-                break;
+            bm_mutex_lock(a->vlock);
+            const int set = bm_model_set_param(&a->model, (bm_strip_kind)ev.strip_kind,
+                                               (uint32_t)idx, (bm_param)ev.param, ev.index,
+                                               ev.value.f);
+            bm_mutex_unlock(a->vlock);
+            if (set != BM_OK) break;
             if (ev.param == BM_PARAM_SEND || ev.param == BM_PARAM_SEND_PRE) {
                 int b = bm_model_find_bus_slot(&a->model, ev.index);
                 if (b >= 0) out.bus_id = a->model.buses[b].id;
@@ -473,6 +513,15 @@ static void free_modules_locked(bm_app *a)
     memset(&a->info, 0, sizeof a->info);
 }
 
+/* From here on nobody but us touches the engine. */
+static void close_rt_locked(bm_app *a)
+{
+    bm_mutex_lock(a->vlock);
+    a->rt_open = false;
+    a->running = false;
+    bm_mutex_unlock(a->vlock);
+}
+
 static int engine_start_locked(bm_app *a)
 {
     if (a->running) return BM_ERR_STATE;
@@ -518,10 +567,14 @@ static int engine_start_locked(bm_app *a)
         rc = bm_engine_prepare(a->engine, &a->info, &mods);
     }
     if (rc == BM_OK) {
-        sync_all_locked(a);
+        bm_mutex_lock(a->vlock);
+        sync_all_v(a);
+        a->rt_open = true;
+        bm_mutex_unlock(a->vlock);
         rc = b->vt->start(b);
     }
     if (rc != BM_OK) {
+        close_rt_locked(a);
         b->vt->close(b);
         free_modules_locked(a);
         return rc;
@@ -530,7 +583,9 @@ static int engine_start_locked(bm_app *a)
     /* The settings now say what is really running. */
     a->model.settings.sample_rate = a->info.sample_rate;
     a->model.settings.block_frames = a->info.block_frames;
+    bm_mutex_lock(a->vlock);
     a->running = true;
+    bm_mutex_unlock(a->vlock);
     a->tstate = BM_TRANSPORT_STOPPED;
     a->tframe = 0;
     a->take = 0;
@@ -563,6 +618,7 @@ static void engine_stop_locked(bm_app *a)
     }
 
     b->vt->stop(b);
+    close_rt_locked(a);   /* nobody empties the control queue any more */
     /* Whatever the realtime thread reported last, including events it was
      * still holding for want of room in the queue. */
     do {
@@ -580,7 +636,6 @@ static void engine_stop_locked(bm_app *a)
 
     bm_playback_close(a->playback);
     free_modules_locked(a);
-    a->running = false;
     a->tstate = BM_TRANSPORT_STOPPED;
     a->take = 0;
     a->model.revision++;
@@ -591,20 +646,31 @@ static void engine_stop_locked(bm_app *a)
  * MIDI sink (called on the MIDI thread by bm_midi_control)
  * --------------------------------------------------------------------- */
 
-static uint32_t bus_id_of_slot_locked(const bm_app *a, uint8_t slot)
+static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                       uint32_t bus_id, float value, bm_origin origin, uint32_t client);
+
+static uint32_t bus_id_of_slot_v(const bm_app *a, uint8_t slot)
 {
     int b = bm_model_find_bus_slot(&a->model, slot);
     return b >= 0 ? a->model.buses[b].id : 0;
 }
 
+static bool midi_may_set(bm_param p)
+{
+    /* Arm and source are read by operations that hold `lock` alone. */
+    return p != BM_PARAM_REC_ARM && p != BM_PARAM_SOURCE;
+}
+
+/* A controller moved.  Only vlock: from here to the control queue nothing
+ * waits for an operation in progress. */
 static void midi_set_param(void *user, const bm_midi_mapping *mp, float value)
 {
     bm_app *a = user;
-    bm_mutex_lock(a->lock);
-    uint32_t bus_id = bus_id_of_slot_locked(a, mp->index);
-    bm_mutex_unlock(a->lock);
-    bm_app_set_param(a, (bm_strip_kind)mp->strip_kind, mp->strip_id, (bm_param)mp->param,
-                     bus_id, value, BM_ORIGIN_MIDI, 0);
+    if (!midi_may_set((bm_param)mp->param)) return;
+    bm_mutex_lock(a->vlock);
+    (void)set_param_v(a, (bm_strip_kind)mp->strip_kind, mp->strip_id, (bm_param)mp->param,
+                      bus_id_of_slot_v(a, mp->index), value, BM_ORIGIN_MIDI, 0);
+    bm_mutex_unlock(a->vlock);
 }
 
 static bool same_target(const bm_midi_mapping *x, const bm_midi_mapping *y)
@@ -651,6 +717,13 @@ static void midi_ports_changed(void *user)
  * Create / destroy
  * --------------------------------------------------------------------- */
 
+static void destroy_locks(bm_app *a)
+{
+    bm_mutex *const m[] = { a->lock, a->vlock, a->evlock };
+    for (size_t i = 0; i < BM_ARRAY_LEN(m); i++)
+        if (m[i]) bm_mutex_destroy(m[i]);
+}
+
 bm_app *bm_app_create(const bm_app_config *cfg)
 {
     if (!cfg || !cfg->audio) return NULL;
@@ -658,7 +731,10 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     if (!a) return NULL;
     a->cfg = *cfg;
     a->lock = bm_mutex_create();
-    if (!a->lock) {
+    a->vlock = bm_mutex_create();
+    a->evlock = bm_mutex_create();
+    if (!a->lock || !a->vlock || !a->evlock) {
+        destroy_locks(a);
         free(a);
         return NULL;
     }
@@ -699,7 +775,7 @@ void bm_app_destroy(bm_app *a)
     bm_mutex_lock(a->lock);
     engine_stop_locked(a);
     bm_mutex_unlock(a->lock);
-    bm_mutex_destroy(a->lock);
+    destroy_locks(a);
     free(a);
 }
 
@@ -709,9 +785,7 @@ void bm_app_destroy(bm_app *a)
 
 void bm_app_devices_changed(bm_app *a)
 {
-    bm_mutex_lock(a->lock);
     emit_type_locked(a, BM_APP_EVT_DEVICES);
-    bm_mutex_unlock(a->lock);
 }
 
 int bm_app_list_audio_devices(bm_app *a, bm_audio_device_info *out, int max)
@@ -797,7 +871,7 @@ int bm_app_set_settings(bm_app *a, const bm_settings *settings)
 void bm_app_get_model(bm_app *a, bm_model *out)
 {
     bm_mutex_lock(a->lock);
-    *out = a->model;
+    copy_model_locked(a, out);
     bm_mutex_unlock(a->lock);
 }
 
@@ -805,11 +879,20 @@ void bm_app_get_model(bm_app *a, bm_model *out)
  * Strips
  * --------------------------------------------------------------------- */
 
-/* Common entry check for structure changes. */
-static int structure_guard_locked(bm_app *a)
+/* Entry and exit of every change of structure: both locks, and not while
+ * recording. */
+static int structure_begin(bm_app *a)
 {
+    bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
+    bm_mutex_lock(a->vlock);
     return a->tstate == BM_TRANSPORT_RECORDING ? BM_ERR_STATE : BM_OK;
+}
+
+static void structure_end(bm_app *a)
+{
+    bm_mutex_unlock(a->vlock);
+    bm_mutex_unlock(a->lock);
 }
 
 static void mappings_changed_locked(bm_app *a, uint32_t before)
@@ -821,26 +904,24 @@ static void mappings_changed_locked(bm_app *a, uint32_t before)
 int bm_app_track_add(bm_app *a, const char *name, uint8_t channels,
                      const bm_input_ref *input, uint32_t *id_out)
 {
-    bm_mutex_lock(a->lock);
-    int rc = structure_guard_locked(a);
+    int rc = structure_begin(a);
     if (rc == BM_OK) {
         int i = bm_model_add_track(&a->model, name, channels, input);
         if (i < 0) {
             rc = i;
         } else {
             if (id_out) *id_out = a->model.tracks[i].id;
-            if (a->running) sync_track_locked(a, &a->model.tracks[i]);
+            if (a->running) sync_track_v(a, &a->model.tracks[i]);
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
     }
-    bm_mutex_unlock(a->lock);
+    structure_end(a);
     return rc;
 }
 
 int bm_app_track_remove(bm_app *a, uint32_t id)
 {
-    bm_mutex_lock(a->lock);
-    int rc = structure_guard_locked(a);
+    int rc = structure_begin(a);
     if (rc == BM_OK) {
         int i = bm_model_find_track(&a->model, id);
         if (i < 0) {
@@ -849,12 +930,12 @@ int bm_app_track_remove(bm_app *a, uint32_t id)
             uint16_t slot = a->model.tracks[i].slot;
             uint32_t maps = a->model.n_mappings;
             bm_model_remove_track(&a->model, id);
-            if (a->running) sync_track_gone_locked(a, slot);
+            if (a->running) sync_track_gone_v(a, slot);
             mappings_changed_locked(a, maps);
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
     }
-    bm_mutex_unlock(a->lock);
+    structure_end(a);
     return rc;
 }
 
@@ -862,8 +943,7 @@ int bm_app_track_configure(bm_app *a, uint32_t id, const char *name,
                            uint8_t channels, const bm_input_ref *input)
 {
     if (channels > BM_MAX_TRACK_CHANNELS) return BM_ERR_INVALID;
-    bm_mutex_lock(a->lock);
-    int rc = structure_guard_locked(a);
+    int rc = structure_begin(a);
     if (rc == BM_OK) {
         int i = bm_model_find_track(&a->model, id);
         if (i < 0) {
@@ -873,19 +953,18 @@ int bm_app_track_configure(bm_app *a, uint32_t id, const char *name,
             if (name && *name) bm_strlcpy(t->name, name, sizeof t->name);
             if (channels) t->channels = channels;
             if (input) t->input = *input;
-            if (a->running && (channels || input)) sync_track_locked(a, t);
+            if (a->running && (channels || input)) sync_track_v(a, t);
             a->model.revision++;
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
     }
-    bm_mutex_unlock(a->lock);
+    structure_end(a);
     return rc;
 }
 
 int bm_app_track_move(bm_app *a, uint32_t id, uint32_t new_index)
 {
-    bm_mutex_lock(a->lock);
-    int rc = structure_guard_locked(a);
+    int rc = structure_begin(a);
     int i = bm_model_find_track(&a->model, id);
     if (rc != BM_OK) {
         /* not while recording */
@@ -906,14 +985,13 @@ int bm_app_track_move(bm_app *a, uint32_t id, uint32_t new_index)
         a->model.revision++;
         emit_type_locked(a, BM_APP_EVT_STATE);
     }
-    bm_mutex_unlock(a->lock);
+    structure_end(a);
     return rc;
 }
 
 int bm_app_bus_add(bm_app *a, const char *name, uint32_t *id_out)
 {
-    bm_mutex_lock(a->lock);
-    int rc = structure_guard_locked(a);
+    int rc = structure_begin(a);
     if (rc == BM_OK) {
         int i = bm_model_add_bus(&a->model, name);
         if (i < 0) {
@@ -922,26 +1000,25 @@ int bm_app_bus_add(bm_app *a, const char *name, uint32_t *id_out)
             const bm_bus_model *b = &a->model.buses[i];
             if (id_out) *id_out = b->id;
             if (a->running) {
-                sync_bus_locked(a, b->slot, b);
+                sync_bus_v(a, b->slot, b);
                 for (uint32_t t = 0; t < a->model.n_tracks; t++) {
                     uint16_t ts = a->model.tracks[t].slot;
-                    push_param_locked(a, BM_STRIP_TRACK, ts, BM_PARAM_SEND, (uint8_t)b->slot,
+                    push_param_v(a, BM_STRIP_TRACK, ts, BM_PARAM_SEND, (uint8_t)b->slot,
                                       BM_GAIN_MIN_DB);
-                    push_param_locked(a, BM_STRIP_TRACK, ts, BM_PARAM_SEND_PRE, (uint8_t)b->slot,
+                    push_param_v(a, BM_STRIP_TRACK, ts, BM_PARAM_SEND_PRE, (uint8_t)b->slot,
                                       0.0f);
                 }
             }
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
     }
-    bm_mutex_unlock(a->lock);
+    structure_end(a);
     return rc;
 }
 
 int bm_app_bus_remove(bm_app *a, uint32_t id)
 {
-    bm_mutex_lock(a->lock);
-    int rc = structure_guard_locked(a);
+    int rc = structure_begin(a);
     if (rc == BM_OK) {
         int i = bm_model_find_bus(&a->model, id);
         if (i < 0) {
@@ -952,23 +1029,22 @@ int bm_app_bus_remove(bm_app *a, uint32_t id)
             bm_model_remove_bus(&a->model, id);
             if (a->running) {
                 for (uint32_t t = 0; t < a->model.n_tracks; t++)
-                    push_param_locked(a, BM_STRIP_TRACK, a->model.tracks[t].slot, BM_PARAM_SEND,
+                    push_param_v(a, BM_STRIP_TRACK, a->model.tracks[t].slot, BM_PARAM_SEND,
                                       (uint8_t)slot, BM_GAIN_MIN_DB);
-                sync_bus_locked(a, slot, NULL);
+                sync_bus_v(a, slot, NULL);
             }
             mappings_changed_locked(a, maps);
             emit_type_locked(a, BM_APP_EVT_STATE);
         }
     }
-    bm_mutex_unlock(a->lock);
+    structure_end(a);
     return rc;
 }
 
 int bm_app_bus_rename(bm_app *a, uint32_t id, const char *name)
 {
     if (!name || !*name) return BM_ERR_INVALID;
-    bm_mutex_lock(a->lock);
-    int rc = structure_guard_locked(a);
+    int rc = structure_begin(a);
     int i = bm_model_find_bus(&a->model, id);
     if (rc != BM_OK) {
         /* not while recording */
@@ -979,7 +1055,7 @@ int bm_app_bus_rename(bm_app *a, uint32_t id, const char *name)
         a->model.revision++;
         emit_type_locked(a, BM_APP_EVT_STATE);
     }
-    bm_mutex_unlock(a->lock);
+    structure_end(a);
     return rc;
 }
 
@@ -987,8 +1063,9 @@ int bm_app_bus_rename(bm_app *a, uint32_t id, const char *name)
  * Parameters
  * --------------------------------------------------------------------- */
 
-/* Finds a strip; fills its index in the model and its slot. */
-static int locate_strip_locked(const bm_app *a, bm_strip_kind kind, uint32_t id,
+/* Finds a strip; fills its index in the model and its slot.  This and the
+ * next one need `lock` or `vlock`, either will do. */
+static int locate_strip(const bm_app *a, bm_strip_kind kind, uint32_t id,
                                uint32_t *index, uint16_t *slot)
 {
     *index = 0;
@@ -1015,7 +1092,7 @@ static int locate_strip_locked(const bm_app *a, bm_strip_kind kind, uint32_t id,
 }
 
 /* The bus slot a send parameter refers to (0 for other parameters). */
-static int locate_send_locked(const bm_app *a, bm_param param, uint32_t bus_id, uint8_t *slot)
+static int locate_send(const bm_app *a, bm_param param, uint32_t bus_id, uint8_t *slot)
 {
     *slot = 0;
     if (param != BM_PARAM_SEND && param != BM_PARAM_SEND_PRE) return BM_OK;
@@ -1025,27 +1102,24 @@ static int locate_send_locked(const bm_app *a, bm_param param, uint32_t bus_id, 
     return BM_OK;
 }
 
-int bm_app_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
-                     bm_param param, uint32_t bus_id, float value,
-                     bm_origin origin, uint32_t client)
+static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                       uint32_t bus_id, float value, bm_origin origin, uint32_t client)
 {
-    bm_mutex_lock(a->lock);
-
     uint32_t index;
     uint16_t slot;
     uint8_t send_slot;
     float old = 0.0f;
-    int rc = locate_strip_locked(a, kind, strip_id, &index, &slot);
+    int rc = locate_strip(a, kind, strip_id, &index, &slot);
     if (rc == BM_OK && !bm_param_applies(kind, param)) rc = BM_ERR_INVALID;
-    if (rc == BM_OK) rc = locate_send_locked(a, param, bus_id, &send_slot);
+    if (rc == BM_OK) rc = locate_send(a, param, bus_id, &send_slot);
     if (rc == BM_OK) rc = bm_model_get_param(&a->model, kind, index, param, send_slot, &old);
 
     const float v = bm_param_clamp(param, value);
     if (rc == BM_OK && v != old) {
         bm_model_set_param(&a->model, kind, index, param, send_slot, v);
-        if (a->running) {
+        if (a->rt_open) {
             bm_ctl_msg m = bm_ctl_param(kind, slot, param, send_slot, v, origin);
-            if (!push_locked(a, &m)) rc = BM_ERR_FULL;
+            if (!push_v(a, &m)) rc = BM_ERR_FULL;
         }
         bm_app_event ev;
         memset(&ev, 0, sizeof ev);
@@ -1059,7 +1133,17 @@ int bm_app_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
         ev.client = client;
         emit_locked(a, &ev);
     }
+    return rc;
+}
 
+int bm_app_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
+                     bm_param param, uint32_t bus_id, float value,
+                     bm_origin origin, uint32_t client)
+{
+    bm_mutex_lock(a->lock);
+    bm_mutex_lock(a->vlock);
+    const int rc = set_param_v(a, kind, strip_id, param, bus_id, value, origin, client);
+    bm_mutex_unlock(a->vlock);
     bm_mutex_unlock(a->lock);
     return rc;
 }
@@ -1228,7 +1312,8 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
     else rc = bm_path_join(full, sizeof full, a->sessions_root, dir) ? BM_OK : BM_ERR_INVALID;
 
     if (rc == BM_OK) {
-        bm_model next = a->model;
+        bm_model next;
+        copy_model_locked(a, &next);
         if (sample_rate) next.settings.sample_rate = sample_rate;
         if (bit_depth) next.settings.bit_depth = bit_depth;
         bm_strlcpy(next.session_dir, full, sizeof next.session_dir);
@@ -1241,8 +1326,11 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
             if (restart) engine_stop_locked(a);
             /* The previous session's take must not stay open for Play. */
             if (a->playback) bm_playback_close(a->playback);
-            next.revision = a->model.revision + 1;
-            a->model = next;
+            /* Not the strips: a controller may have moved one meanwhile. */
+            a->model.settings = next.settings;
+            bm_strlcpy(a->model.session_dir, next.session_dir, sizeof a->model.session_dir);
+            bm_strlcpy(a->model.session_name, next.session_name, sizeof a->model.session_name);
+            a->model.revision++;
             a->take = 0;
             a->tframe = 0;
             if (restart) {
@@ -1287,7 +1375,9 @@ int bm_app_session_open(bm_app *a, const char *dir)
             const bool was_running = a->running;
             if (was_running) engine_stop_locked(a);
             loaded->revision = a->model.revision + 1;
+            bm_mutex_lock(a->vlock);
             a->model = *loaded;
+            bm_mutex_unlock(a->vlock);
             a->take = 0;
             a->tframe = 0;
             if (a->midi)
@@ -1311,8 +1401,9 @@ int bm_app_session_open(bm_app *a, const char *dir)
 int bm_app_session_save(bm_app *a)
 {
     bm_mutex_lock(a->lock);
-    int rc = a->model.session_dir[0] ? bm_session_save(a->model.session_dir, &a->model)
-                                     : BM_ERR_STATE;
+    bm_model m;
+    copy_model_locked(a, &m);
+    int rc = m.session_dir[0] ? bm_session_save(m.session_dir, &m) : BM_ERR_STATE;
     bm_mutex_unlock(a->lock);
     return rc;
 }
@@ -1348,9 +1439,9 @@ static int make_target_locked(const bm_app *a, bm_strip_kind kind, uint32_t stri
     uint32_t index;
     uint16_t slot;
     uint8_t send_slot;
-    int rc = locate_strip_locked(a, kind, strip_id, &index, &slot);
+    int rc = locate_strip(a, kind, strip_id, &index, &slot);
     if (rc == BM_OK && !bm_param_applies(kind, param)) rc = BM_ERR_INVALID;
-    if (rc == BM_OK) rc = locate_send_locked(a, param, bus_id, &send_slot);
+    if (rc == BM_OK) rc = locate_send(a, param, bus_id, &send_slot);
     if (rc != BM_OK) return rc;
 
     memset(out, 0, sizeof *out);
@@ -1419,6 +1510,7 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
     drain_engine_events_locked(a);
 
     int n = 0;
+    bm_mutex_lock(a->evlock);
     if (a->ev_overflow && max > 0) {
         /* Events were lost: one "read everything again" replaces them. */
         a->ev_overflow = false;
@@ -1431,6 +1523,7 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
         a->ev_head = (a->ev_head + 1) % APP_EVENT_QUEUE;
         a->ev_count--;
     }
+    bm_mutex_unlock(a->evlock);
     bm_mutex_unlock(a->lock);
     return n;
 }
