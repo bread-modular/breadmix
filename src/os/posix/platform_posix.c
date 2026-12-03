@@ -402,6 +402,25 @@ static int fault_check(bm_fs_op op, const char *path, uint64_t offset, uint64_t 
     return rc;
 }
 
+/* The read hook (bm_fs_set_read_hook): a pair of its own. */
+static _Atomic(bm_fs_fault_fn) g_read_fn;
+static void *g_read_user;
+
+void bm_fs_set_read_hook(bm_fs_fault_fn fn, void *user)
+{
+    atomic_store(&g_read_fn, (bm_fs_fault_fn)0);
+    g_read_user = user;
+    atomic_store(&g_read_fn, fn);
+}
+
+static int read_check(const char *path, uint64_t offset, size_t n)
+{
+    bm_fs_fault_fn fn = atomic_load_explicit(&g_read_fn, memory_order_acquire);
+    if (!fn) return BM_OK;
+    bm_fs_fault ft = { BM_FS_OP_READ, path, offset, n };
+    return fn(g_read_user, &ft);
+}
+
 int bm_file_open(bm_file **out, const char *path, unsigned flags)
 {
     if (!out || !path) return BM_ERR_INVALID;
@@ -449,6 +468,8 @@ void bm_file_close(bm_file *f)
 
 int64_t bm_file_read(bm_file *f, void *buf, size_t n)
 {
+    const int frc = read_check(f->path, UINT64_MAX, n);
+    if (frc != BM_OK) return frc;
     size_t got = 0;
     while (got < n) {
         ssize_t r = read(f->fd, (char *)buf + got, n - got);
@@ -482,6 +503,8 @@ int bm_file_write(bm_file *f, const void *buf, size_t n)
 
 int64_t bm_file_pread(bm_file *f, void *buf, size_t n, uint64_t offset)
 {
+    const int frc = read_check(f->path, offset, n);
+    if (frc != BM_OK) return frc;
     size_t got = 0;
     while (got < n) {
         ssize_t r = pread(f->fd, (char *)buf + got, n - got, (off_t)(offset + got));

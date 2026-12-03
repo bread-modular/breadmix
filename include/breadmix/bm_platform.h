@@ -215,7 +215,8 @@ typedef enum bm_fs_op {
     BM_FS_OP_REMOVE,       /* bm_fs_remove                                   */
     BM_FS_OP_RENAME,       /* bm_fs_rename; `path` = the old name            */
     BM_FS_OP_SYNC_DIR,     /* bm_fs_sync_dir                                 */
-    BM_FS_OP_FREE_BYTES    /* bm_fs_free_bytes                               */
+    BM_FS_OP_FREE_BYTES,   /* bm_fs_free_bytes                               */
+    BM_FS_OP_READ          /* bm_file_read, bm_file_pread: read hook only    */
 } bm_fs_op;
 
 typedef struct bm_fs_fault {
@@ -234,6 +235,16 @@ typedef int (*bm_fs_fault_fn)(void *user, bm_fs_fault *fault);
 /* Sets the hook (NULL removes it).  Only while no other thread is inside a
  * file function: before the threads under test start, after they ended. */
 void bm_fs_set_fault_hook(bm_fs_fault_fn fn, void *user);
+
+/*
+ * The same for reading, as a hook of its own so that the hooks of the
+ * writing tests never see a read: while it is set it is asked before every
+ * bm_file_read and bm_file_pread with BM_FS_OP_READ (`offset` as for a
+ * write, `size` = the bytes asked for).  It may sleep (a slow disk) and may
+ * fail the call with a bm_err (a failing disk); nothing is read then.  The
+ * same rule for when it may be set.
+ */
+void bm_fs_set_read_hook(bm_fs_fault_fn fn, void *user);
 
 /* ------------------------------------------------------------------------
  * Sockets (TCP over IPv4, for the HTTP / WebSocket server)
