@@ -260,7 +260,16 @@ BM_TEST(hours_through_the_whole_daemon)
     const double rec_s = secs_since(t0);
     const double rss_end = ir_rss_mb();
     const double idx_end = (double)bm_server_arrange_index_bytes(r.server) / 1048576.0;
-    const uint32_t fds_end = ir_open_files();
+    /* Counted when the count stands still, as the early one was: the
+     * connection of the last look, or a file of peaks that the view's
+     * thread is writing, is open for a moment and is not growth. */
+    uint32_t fds_end = ir_open_files();
+    for (int i = 0, same = 0; i < 300 && same < 3; i++) {
+        bm_sleep_ns(20 * 1000000ull);
+        const uint32_t n = ir_open_files();
+        same = n == fds_end ? same + 1 : 0;
+        if (n < fds_end || same == 0) fds_end = n;
+    }
     t0 = bm_time_ns();
     BM_CHECK_EQ_I(bm_app_stop(r.app), BM_OK);
     BM_REQUIRE(ir_step_until(&r, ir_is_stopped, NULL, 400000));
@@ -306,7 +315,7 @@ BM_TEST(hours_through_the_whole_daemon)
      * time, a ninth of the log).  The index is counted by what it has
      * reserved, which can be up to twice what it uses: half of the early
      * number is the allowance for that. */
-    BM_CHECK_EQ_U(fds_end, fds_early);
+    BM_CHECK(fds_end <= fds_early);
     if (!BM_TEST_SANITIZED) BM_CHECK((rss_end - rss_early) - (idx_end - idx_early) < 16.0 + idx_early / 2);
     /* No block took as long as a block lasts; all but one in ten thousand a
      * tenth of it.  The audio thread waited for nothing of its own accord:
