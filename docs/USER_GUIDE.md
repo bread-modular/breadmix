@@ -33,7 +33,11 @@ the menu button. A SOLO button appears while something is soloed; click it to
 clear every solo. The thin line under the bar is the position in the take:
 click or drag it to move.
 
-The menu button opens the side panel with four tabs:
+CPU is the share of each block's time that the engine needs. The dropouts of the
+clock master are counted in XRUNS.
+
+The menu button opens and closes the side panel. On a wide window it is open from
+the start. It has four tabs:
 
 | Tab | For |
 |---|---|
@@ -47,7 +51,7 @@ Keys:
 | Key | Does |
 |---|---|
 | V | mixer view / arrangement view |
-| Space | play and stop a take. It never stops a recording. |
+| Space | play and stop a take. It never stops a recording. It works only when no button or field has the focus: after you clicked a button, Space presses that button again. Click an empty place first. |
 | Esc | cancel MIDI learn |
 
 ## 2. The mixer
@@ -253,7 +257,7 @@ Each recording makes a new take. Nothing is ever overwritten.
 ## 8. Playback
 
 Choose a take in the top bar, in the list of takes on the Session tab, or by clicking
-the ruler in the arrangement view. Then press play or Space.
+the ruler in the arrangement view. Then click the play button.
 
 - The take plays through the mixer: your faders, buses and master apply.
 - **AUTOMATION** on: the faders move as they did in the take. Moving the

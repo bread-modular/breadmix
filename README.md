@@ -119,8 +119,8 @@ If another program holds the sound card, the page opens all the same. See
 ## Your first session, in five minutes
 
 1. Start BreadMix with `make run` and look at the page.
-2. Click the menu button (three lines, top right). On the **Session** tab
-   click **New…**, type a name and click **Create**. Recording needs an open
+2. If the side panel is not open, click the menu button (three lines, top
+   right). On its **Session** tab click **New…**, type a name and click **Create**. Recording needs an open
    session. It becomes a directory under `~/BreadMix`.
 3. Click **+ Track**. The new strip says "no input". Click that text, choose the
    card, mono or stereo, and the channel, then click **Set**. (Or use one of
@@ -132,7 +132,7 @@ If another program holds the sound card, the page opens all the same. See
    Click R on the tracks you do not want.
 6. Click **REC**. Play something and move the fader.
 7. Click the stop button. The take is finished and selected.
-8. Click the play button, or press Space. You hear the take, and the fader
+8. Click the play button. You hear the take, and the fader
    moves as it did. When the take ends you hear the inputs again.
 9. Press **V** to see the take on the timeline. Press V again for the mixer.
 
