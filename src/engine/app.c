@@ -464,7 +464,8 @@ static int start_take_locked(bm_app *a)
     a->auto_dropped = bm_automation_dropped(a->automation);
     a->rec_take = number;
     a->rec_stop_asked = false;
-    a->rec_start = bm_timeline_next_start(a->tl, a->tl_n, a->info.sample_rate, spec.start_unix_ms);
+    timeline_rebuild_locked(a);
+    a->rec_start = a->tl_end;              /* where the last take ends */
     bm_strlcpy(a->rec_dir, spec.dir, sizeof a->rec_dir);
     return BM_OK;
 }
@@ -1638,9 +1639,9 @@ int bm_app_seek_timeline(bm_app *a, bm_frames_t timeline_frame)
     if (!a->running || bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) {
         rc = BM_ERR_STATE;
     } else {
-        /* The take that lies there; between two takes, the later one's
-         * start; beyond the last, its end.  Takes that are being recorded
-         * or cannot be measured take no room and are passed over. */
+        /* The take that lies there; beyond the last one, its end.  Takes
+         * that are being recorded or cannot be measured take no room and
+         * are passed over. */
         int at = -1;
         bm_frames_t frame = 0;
         for (int i = 0; i < a->tl_n; i++) {

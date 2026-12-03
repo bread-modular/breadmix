@@ -236,19 +236,9 @@ void bm_tp_resync(bm_tp *t, bm_transport_state state, bm_frames_t take_frame,
 
 bm_frames_t bm_timeline_length(const bm_take_entry *take, uint32_t rate)
 {
-    if (take->sample_rate == 0 || take->sample_rate == rate) return take->length;
-    /* rounded up: the take needs the room */
-    const long double f = (long double)take->length * rate / take->sample_rate;
-    bm_frames_t n = (bm_frames_t)f;
-    return (long double)n < f ? n + 1 : n;
-}
-
-static bm_frames_t wall_frames(int64_t ms, int64_t origin_ms, uint32_t rate)
-{
-    if (ms <= origin_ms) return 0;
-    const uint64_t d = (uint64_t)(ms - origin_ms);
-    /* d * rate / 1000 without overflow for any plausible date */
-    return d / 1000u * rate + d % 1000u * rate / 1000u;
+    if (take->sample_rate == 0 || rate == 0) return 0;
+    if (take->sample_rate == rate) return take->length;
+    return (bm_frames_t)((double)take->length * rate / take->sample_rate + 0.5);
 }
 
 bm_frames_t bm_timeline_layout(const bm_take_entry *takes, int n, uint32_t rate,
@@ -256,19 +246,8 @@ bm_frames_t bm_timeline_layout(const bm_take_entry *takes, int n, uint32_t rate,
 {
     bm_frames_t end = 0;
     for (int i = 0; i < n; i++) {
-        bm_frames_t at = i == 0 ? 0 : wall_frames(takes[i].start_unix_ms, takes[0].start_unix_ms, rate);
-        if (at < end) at = end;
-        if (starts) starts[i] = at;
-        end = at + bm_timeline_length(&takes[i], rate);
+        if (starts) starts[i] = end;
+        end += bm_timeline_length(&takes[i], rate);
     }
     return end;
-}
-
-bm_frames_t bm_timeline_next_start(const bm_take_entry *takes, int n, uint32_t rate,
-                                   int64_t start_unix_ms)
-{
-    if (n <= 0) return 0;
-    const bm_frames_t end = bm_timeline_layout(takes, n, rate, NULL);
-    const bm_frames_t at = wall_frames(start_unix_ms, takes[0].start_unix_ms, rate);
-    return at < end ? end : at;
 }

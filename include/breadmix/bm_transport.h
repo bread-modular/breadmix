@@ -183,24 +183,20 @@ bool bm_tp_engine_has_position(const bm_tp *t);
  * The session timeline
  *
  * Takes are recorded one after the other, each starting at its own frame 0.
- * The timeline lays them out on one axis, each at the place in time at
- * which it was recorded (docs/SESSION_FORMAT.md, "The session timeline"):
- * the first take starts at 0, a later one at the wall-clock distance of
- * its start from the first take's start, converted to frames, and never
- * before the end of the take before it.  Positions and lengths are in
- * frames of `sample_rate`; a take of another rate takes the room its
- * duration needs.
+ * The timeline lays them out on one axis.  The rule is the arrangement
+ * view's (docs/PROTOCOL.md 9.1, where it is defined): the unit is a frame
+ * at the session's sample rate; takes lie end to end in ascending number,
+ * take 1 at 0 and every other take where the one before it ends; the pauses
+ * between takes are not part of it.  A take of another sample rate takes
+ * the room its duration needs (rounded to the nearest frame).  A take whose
+ * length is not known (0) takes none.
  * --------------------------------------------------------------------- */
 
 /* The start of each take (in the order given: ascending number).  Returns
- * the end of the timeline: the end of the last take. */
+ * the end of the timeline: the end of the last take, which is also where
+ * the next take to be recorded will lie.  `starts` may be NULL. */
 bm_frames_t bm_timeline_layout(const bm_take_entry *takes, int n, uint32_t sample_rate,
                                bm_frames_t *starts);
-
-/* The same for one more take that starts at `start_unix_ms` (the one about
- * to be recorded), given the layout of the others: where it will begin. */
-bm_frames_t bm_timeline_next_start(const bm_take_entry *takes, int n, uint32_t sample_rate,
-                                   int64_t start_unix_ms);
 
 /* A take's length in frames of `sample_rate`. */
 bm_frames_t bm_timeline_length(const bm_take_entry *take, uint32_t sample_rate);

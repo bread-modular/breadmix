@@ -344,9 +344,8 @@ BM_TEST(several_takes_on_the_timeline)
 {
     afix f;
     BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
-    /* Take 1: 20000 frames.  Take 2 two seconds after take 1 began.  Take 3
-     * "began" 100 ms after take 2 (the clock was set back): it lies right
-     * after take 2. */
+    /* Takes lie end to end on the timeline, whatever the clock said when
+     * they were recorded: 0, 20000, 50000. */
     const int64_t t0 = 1796259600000;
     BM_REQUIRE(make_take(&f, 1, 20000, RATE, t0));
     BM_REQUIRE(make_take(&f, 2, 30000, RATE, t0 + 2000));
@@ -357,17 +356,17 @@ BM_TEST(several_takes_on_the_timeline)
     bm_transport_info ti;
     bm_app_get_transport(f.app, &ti);
     BM_CHECK_EQ_U(ti.take, 3);
-    BM_CHECK_EQ_U(ti.take_start, 96000 + 30000);
+    BM_CHECK_EQ_U(ti.take_start, 50000);
     BM_CHECK_EQ_U(ti.take_length, 10000);
-    BM_CHECK_EQ_U(ti.timeline_end, 136000);
+    BM_CHECK_EQ_U(ti.timeline_end, 60000);
     advance(&f, 10);
 
     /* Into take 2 by timeline position. */
-    BM_REQUIRE(bm_app_seek_timeline(f.app, 96000 + 5000) == BM_OK);
+    BM_REQUIRE(bm_app_seek_timeline(f.app, 20000 + 5000) == BM_OK);
     bm_app_get_transport(f.app, &ti);
     BM_CHECK_EQ_U(ti.take, 2);
     BM_CHECK_EQ_U(ti.frame, 5000);
-    BM_CHECK_EQ_U(ti.take_start, 96000);
+    BM_CHECK_EQ_U(ti.take_start, 20000);
     BM_REQUIRE(bm_app_play(f.app, BM_FRAME_NOW) == BM_OK);
     int64_t off = 0;
     BM_REQUIRE(until_playing_from(&f, 5000, &off));
@@ -386,8 +385,9 @@ BM_TEST(several_takes_on_the_timeline)
     BM_CHECK_EQ_U(ti.take, 1);
     BM_CHECK_EQ_U(ti.take_start, 0);
 
-    /* Between two takes: the start of the later one. */
-    BM_REQUIRE(bm_app_seek_timeline(f.app, 50000) == BM_OK);
+    /* The first frame of a take is that take's, not the end of the one
+     * before it. */
+    BM_REQUIRE(bm_app_seek_timeline(f.app, 20000) == BM_OK);
     BM_REQUIRE(until_playing_from(&f, 0, &off));
     bm_app_get_transport(f.app, &ti);
     BM_CHECK_EQ_U(ti.take, 2);

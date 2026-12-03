@@ -614,36 +614,38 @@ BM_TEST(timeline_layout)
     memset(t, 0, sizeof t);
     bm_frames_t at[5];
     BM_CHECK_EQ_U(bm_timeline_layout(t, 0, 48000, at), 0);
-    BM_CHECK_EQ_U(bm_timeline_next_start(t, 0, 48000, 123456789), 0);
 
-    /* Take 1 at 10:00:00.000 for 10 s; take 2 at 10:00:30.500; take 3
-     * "before" take 2 ended (the clock was set back): right after it; take
-     * 4 at another sample rate; take 5 of unknown length. */
+    /* End to end in ascending number, whatever the clock said: take 3
+     * "began" before take 2 ended, take 5 an hour later; take 4 is of
+     * another sample rate; take 7's length is not known. */
     const int64_t t0 = 1796259600000;
     t[0] = (bm_take_entry){ .number = 1, .start_unix_ms = t0, .length = 480000, .sample_rate = 48000 };
     t[1] = (bm_take_entry){ .number = 2, .start_unix_ms = t0 + 30500, .length = 96000, .sample_rate = 48000 };
-    t[2] = (bm_take_entry){ .number = 3, .start_unix_ms = t0 + 31000, .length = 48000, .sample_rate = 48000 };
+    t[2] = (bm_take_entry){ .number = 3, .start_unix_ms = t0 + 31000, .length = 48001, .sample_rate = 48000 };
     t[3] = (bm_take_entry){ .number = 4, .start_unix_ms = t0 + 60000, .length = 44100, .sample_rate = 44100 };
     t[4] = (bm_take_entry){ .number = 7, .start_unix_ms = t0 + 3600000, .length = 0, .sample_rate = 48000 };
     const bm_frames_t end = bm_timeline_layout(t, 5, 48000, at);
     BM_CHECK_EQ_U(at[0], 0);
-    BM_CHECK_EQ_U(at[1], 30500 * 48);
-    BM_CHECK_EQ_U(at[2], 30500 * 48 + 96000);
-    BM_CHECK_EQ_U(at[3], 60000 * 48);
+    BM_CHECK_EQ_U(at[1], 480000);
+    BM_CHECK_EQ_U(at[2], 576000);
+    BM_CHECK_EQ_U(at[3], 624001);
     BM_CHECK_EQ_U(bm_timeline_length(&t[3], 48000), 48000);
-    BM_CHECK_EQ_U(at[4], 3600000ull * 48);
-    BM_CHECK_EQ_U(end, 3600000ull * 48);
-    BM_CHECK_EQ_U(bm_timeline_layout(t, 4, 48000, NULL), 60000 * 48 + 48000);
+    BM_CHECK_EQ_U(at[4], 672001);
+    BM_CHECK_EQ_U(end, 672001);
+    BM_CHECK_EQ_U(bm_timeline_layout(t, 2, 48000, NULL), 576000);
 
-    /* Where the next recording will lie. */
-    BM_CHECK_EQ_U(bm_timeline_next_start(t, 4, 48000, t0 + 90000), 90000 * 48);
-    BM_CHECK_EQ_U(bm_timeline_next_start(t, 4, 48000, t0 + 60500), 60000 * 48 + 48000);
-    BM_CHECK_EQ_U(bm_timeline_next_start(t, 4, 48000, t0 - 5000), 60000 * 48 + 48000);
-
-    /* Four days later, at 96 kHz: no overflow. */
-    t[1].start_unix_ms = t0 + 4ll * 86400 * 1000 + 1;
-    bm_timeline_layout(t, 2, 96000, at);
-    BM_CHECK_EQ_U(at[1], 4ull * 86400 * 96000 + 96);
+    /* Another rate: to the nearest frame. */
+    t[0].length = 3;
+    t[0].sample_rate = 44100;
+    BM_CHECK_EQ_U(bm_timeline_length(&t[0], 48000), 3);          /* 3.27 */
+    t[0].length = 5;
+    BM_CHECK_EQ_U(bm_timeline_length(&t[0], 48000), 5);          /* 5.44 */
+    t[0].length = 6;
+    BM_CHECK_EQ_U(bm_timeline_length(&t[0], 48000), 7);          /* 6.53 */
+    /* Eight hours at 96 kHz in a 48 kHz session: no overflow. */
+    t[0].length = 8ull * 3600 * 96000;
+    t[0].sample_rate = 96000;
+    BM_CHECK_EQ_U(bm_timeline_length(&t[0], 48000), 8ull * 3600 * 48000);
 }
 
 BM_TEST_MAIN("transport", BM_CASE(play_stop_and_position),

@@ -199,10 +199,10 @@ int bm_app_stop(bm_app *app);
  * recording. */
 int bm_app_seek(bm_app *app, bm_frames_t frame);
 
-/* The same by a position on the session timeline: selects the take that
- * lies there.  A position between two takes is the start of the later one,
- * a position beyond the last take is its end.  BM_ERR_NOT_FOUND when the
- * session has no take. */
+/* The same by a position on the session timeline (bm_transport.h; takes
+ * lie end to end): selects the take that lies there.  A position beyond
+ * the last take is its end.  BM_ERR_NOT_FOUND when the session has no take
+ * that can be played. */
 int bm_app_seek_timeline(bm_app *app, bm_frames_t timeline_frame);
 
 /* Chooses the take to play and moves to its start; while playing, playback

@@ -44,7 +44,7 @@ static bool setup(fixture *f)
         if (bm_app_track_add(f->app, NULL, 1, &in, &f->id[i]) != BM_OK) return false;
         tracks[i] = (pbt_track){ f->id[i], 1 };
     }
-    /* Two takes: 3 s, and 2 s that began ten seconds after the first. */
+    /* Two takes: 3 s and 2 s.  On the timeline the second follows the first. */
     char dir[BM_PATH_LEN], session[BM_PATH_LEN];
     if (!bm_path_join(session, sizeof session, f->root, "s")) return false;
     if (!bm_path_join(dir, sizeof dir, session, "takes/0001") ||
@@ -121,7 +121,7 @@ BM_TEST(two_pages_drive_the_transport)
     BM_CHECK_EQ_U(bm_json_len(bm_json_get(m, "takes")), 2);
     BM_CHECK_NEAR(tc_num(m, "takes.0.start"), 0, 0);
     BM_CHECK_NEAR(tc_num(m, "takes.0.length"), 3 * RATE, 0);
-    BM_CHECK_NEAR(tc_num(m, "takes.1.start"), 10 * RATE, 0);
+    BM_CHECK_NEAR(tc_num(m, "takes.1.start"), 3 * RATE, 0);
     bm_json_free(m);
 
     /* Opening the session selected the newest take; page A chooses take 1
@@ -132,7 +132,7 @@ BM_TEST(two_pages_drive_the_transport)
     BM_CHECK_NEAR(tc_num(m, "frame"), 0, 0);
     BM_CHECK_NEAR(tc_num(m, "length"), 3 * RATE, 0);
     BM_CHECK_NEAR(tc_num(m, "take_start"), 0, 0);
-    BM_CHECK_NEAR(tc_num(m, "timeline_end"), 12 * RATE, 0);
+    BM_CHECK_NEAR(tc_num(m, "timeline_end"), 5 * RATE, 0);
     bm_json_free(m);
     BM_CHECK_STR(tc_result(a, "{\"op\":\"take.select\",\"take\":99"), "not_found");
 
@@ -160,11 +160,11 @@ BM_TEST(two_pages_drive_the_transport)
     /* B seeks by timeline position into take 2 while it plays: both stay
      * "playing", now in take 2; the meter frames continue there. */
     char cmd[128];
-    snprintf(cmd, sizeof cmd, "{\"op\":\"transport.seek\",\"timeline\":%u", 10 * RATE + RATE / 2);
+    snprintf(cmd, sizeof cmd, "{\"op\":\"transport.seek\",\"timeline\":%u", 3 * RATE + RATE / 2);
     BM_CHECK_STR(tc_result(b, cmd), "ack");
     m = wait_transport(a, "playing", 2);
     BM_REQUIRE(m != NULL);
-    BM_CHECK_NEAR(tc_num(m, "take_start"), 10 * RATE, 0);
+    BM_CHECK_NEAR(tc_num(m, "take_start"), 3 * RATE, 0);
     BM_CHECK_NEAR(tc_num(m, "length"), 2 * RATE, 0);
     bm_json_free(m);
     bool there = false;
