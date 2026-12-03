@@ -182,6 +182,15 @@ bool bm_pk_valid(const char *base, const bm_pk_audio *a, uint64_t frames)
     return true;
 }
 
+bool bm_pk_present(const char *base)
+{
+    for (uint32_t L = 0; L < BM_PK_LEVELS; L++) {
+        char path[BM_PATH_LEN];
+        if (!level_path(path, sizeof path, base, L) || bm_fs_stat(path, NULL) != BM_OK) return false;
+    }
+    return true;
+}
+
 /* ------------------------------------------------------------------------
  * Building
  * --------------------------------------------------------------------- */

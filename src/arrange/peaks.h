@@ -84,6 +84,9 @@ void bm_pk_end(bm_pk_builder *b);
  * frames. */
 bool bm_pk_valid(const char *base, const bm_pk_audio *a, uint64_t frames);
 
+/* Whether the files of the cache are there (not whether they are good). */
+bool bm_pk_present(const char *base);
+
 /* What a query needs; a plain value, so it can be copied under a lock and
  * used without it. */
 typedef struct bm_pk_view {
