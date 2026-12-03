@@ -10,10 +10,10 @@
  * Everything happens on the backend's audio thread, in the process
  * callback, so a run is exactly repeatable:
  *
- *   before each block   random changes: a few through the engine's control
- *                       queue ("now"), a few stamped with a frame up to
- *                       three blocks ahead, now and then a strip switched
- *                       on or off or between mono and stereo
+ *   before each block   random changes: a few stamped with a frame up to
+ *                       three blocks ahead, a few through the engine's
+ *                       control queue ("now"), now and then a strip
+ *                       switched on or off or between mono and stereo
  *   the block           bm_engine_process
  *   after each block    every output sample and every meter value must be
  *                       a normal number or zero: no NaN, no Inf, no
@@ -254,11 +254,33 @@ static void fill_bus_config(bm_ctl_msg *m, uint16_t slot, bool on)
     m->value.u = on ? 1u : 0u;
 }
 
-/* Through the engine's control queue: applied when the block starts. */
-static void send_now(soak *s, const bm_ctl_msg *m)
+/*
+ * The mixer's rule for WHEN a parameter change happens (bm_mixer.h): at
+ * once if it is due and nothing is waiting; otherwise it queues up behind
+ * what is waiting, in frame order, "now" being the next block's first
+ * frame.  `next` is that frame.
+ */
+static void shadow_param(soak *s, const bm_ctl_msg *m, bm_frames_t next)
+{
+    const bool later = m->frame != BM_FRAME_NOW && m->frame > next;
+    if (!later && s->pend_n == 0) {
+        shadow_apply(&s->sh, m);
+        return;
+    }
+    bm_ctl_msg q = *m;
+    if (!later) q.frame = next;
+    uint32_t at = s->pend_n++;
+    for (; at > 0 && s->pend[at - 1].frame > q.frame; at--) s->pend[at] = s->pend[at - 1];
+    s->pend[at] = q;
+}
+
+/* Through the engine's control queue: handed to the mixer when the block
+ * that starts at frame `next` begins. */
+static void send_now(soak *s, const bm_ctl_msg *m, bm_frames_t next)
 {
     if (!bm_ctlq_push(bm_engine_ctl_queue(s->engine), m)) s->push_failed++;
-    shadow_apply(&s->sh, m);
+    if (m->type == BM_CTL_PARAM) shadow_param(s, m, next);
+    else shadow_apply(&s->sh, m);
 }
 
 /* A random parameter change.  Values go beyond the ranges on purpose. */
@@ -324,7 +346,7 @@ static void random_param(soak *s, bm_ctl_msg *m)
 }
 
 /* A strip comes, goes or changes between mono and stereo. */
-static void random_strip_change(soak *s)
+static void random_strip_change(soak *s, bm_frames_t frame)
 {
     bm_ctl_msg m;
     if (rig_rand(&s->seed) % 3) {
@@ -337,7 +359,7 @@ static void random_strip_change(soak *s)
         const uint16_t slot = (uint16_t)(rig_rand(&s->seed) % s->n_buses);
         fill_bus_config(&m, slot, !s->sh.b[slot].on);
     }
-    send_now(s, &m);
+    send_now(s, &m, frame);
     s->strip_changes++;
 }
 
@@ -350,31 +372,24 @@ static void make_changes(soak *s, bm_frames_t frame)
      * made in the same block: then the shadow never has to know how far a
      * strip's fade-out has come when a stamped change meets it. */
     if (s->pend_n == 0 && rig_rand(sd) % 300 == 0) {
-        random_strip_change(s);
+        random_strip_change(s, frame);
     } else if (rig_rand(sd) % 3 == 0) {
         /* Stamped changes go to the mixer directly, as the engine hands
          * them over while a take plays: with their engine frame. */
         const uint32_t n = 1 + rig_rand(sd) % 2;
-        for (uint32_t i = 0; i < n && s->pend_n < SHADOW_PEND; i++) {
+        for (uint32_t i = 0; i < n && s->pend_n < SHADOW_PEND - 8; i++) {
             random_param(s, &m);
             m.origin = BM_ORIGIN_AUTOMATION;
             m.frame = frame + rig_rand(sd) % (STAMP_AHEAD * s->block);
             bm_mixer_rt_apply(s->mixer, &m);
+            shadow_param(s, &m, frame);
             s->stamped_changes++;
-            if (m.frame <= frame) {
-                shadow_apply(&s->sh, &m);              /* due at once */
-            } else {
-                uint32_t at = s->pend_n++;
-                for (; at > 0 && s->pend[at - 1].frame > m.frame; at--)
-                    s->pend[at] = s->pend[at - 1];
-                s->pend[at] = m;
-            }
         }
     }
-    const uint32_t n = rig_rand(sd) % 4;
+    const uint32_t n = s->pend_n < SHADOW_PEND - 8 ? rig_rand(sd) % 4 : 0;
     for (uint32_t i = 0; i < n; i++) {
         random_param(s, &m);
-        send_now(s, &m);
+        send_now(s, &m, frame);
         s->now_changes++;
     }
 }
@@ -628,14 +643,14 @@ BM_TEST(hours_of_random_changes)
     bm_ctl_msg m;
     for (uint16_t k = 0; k < s.n_buses / 2; k++) {
         fill_bus_config(&m, k, true);
-        send_now(&s, &m);
+        send_now(&s, &m, 0);
     }
     for (uint16_t t = 0; t < s.n_tracks; t++) {
         fill_track_config(&s, &m, t, 1 + (t & 1u));
-        send_now(&s, &m);
+        send_now(&s, &m, 0);
         m = bm_ctl_param(BM_STRIP_TRACK, t, BM_PARAM_SEND, (uint8_t)(t % (s.n_buses / 2)), -6.0f,
                          BM_ORIGIN_INTERNAL);
-        send_now(&s, &m);
+        send_now(&s, &m, 0);
     }
 
     const uint64_t t0 = bm_time_ns();

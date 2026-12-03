@@ -1151,7 +1151,7 @@ BM_TEST(block_size_does_not_change_the_mix)
 BM_TEST(stamped_changes_late_early_and_too_many)
 {
     rig r;
-    BM_REQUIRE(rig_open(&r, RATE, 64, 16384));
+    BM_REQUIRE(rig_open(&r, RATE, 64, 32768));
     rig_dc(&r, 0, 0, 1.0f);
     rig_track(&r, 0, 1);
     T_SET(&r, 0, BM_PARAM_PAN, -1.0f);
@@ -1179,8 +1179,25 @@ BM_TEST(stamped_changes_late_early_and_too_many)
     check_ramp(r.out[0], at + 2000, 960, bm_db_to_gain(-20.0f), 1.0f, 100, "first handed, second due");
     BM_CHECK(bm_mixer_rt_settled(r.m));
 
-    /* More waiting than the mixer holds: the extra one is applied at once
-     * and counted, none is lost. */
+    /* On the same frame the order of arrival counts, also when the first
+     * one has waited a block and the second comes when its frame is the
+     * very next one, and also against a change that says "now". */
+    at = r.pos;
+    rig_set_at(&r, at + 64, BM_STRIP_TRACK, 0, BM_PARAM_GAIN, 0, -20.0f);
+    rig_run(&r, 64);
+    rig_set_at(&r, at + 64, BM_STRIP_TRACK, 0, BM_PARAM_GAIN, 0, -6.0f);
+    rig_run(&r, 2048);
+    BM_CHECK(r.out[0][r.pos - 1] == bm_db_to_gain(-6.0f));
+    at = r.pos;
+    rig_set_at(&r, at + 64, BM_STRIP_TRACK, 0, BM_PARAM_GAIN, 0, -20.0f);
+    rig_run(&r, 64);
+    T_SET(&r, 0, BM_PARAM_GAIN, 0.0f);
+    rig_run(&r, 2048);
+    BM_CHECK(r.out[0][r.pos - 1] == 1.0f);
+    BM_CHECK(bm_mixer_rt_settled(r.m));
+
+    /* More waiting than the mixer holds: the one that is due first is
+     * applied early and counted; none is lost and the order stays. */
     at = r.pos;
     for (uint32_t i = 0; i < BM_MIX_MAX_TIMED; i++)
         rig_set_at(&r, at + 1000 + i, BM_STRIP_TRACK, 0, BM_PARAM_GAIN, 0, -30.0f + 0.01f * (float)i);
@@ -1188,9 +1205,12 @@ BM_TEST(stamped_changes_late_early_and_too_many)
     rig_set_at(&r, at + 5000, BM_STRIP_TRACK, 0, BM_PARAM_PAN, 0, 1.0f);
     BM_CHECK_EQ_U(bm_mixer_timed_overflows(r.m), 1);
     rig_run(&r, 64);
-    BM_CHECK(r.out[1][at] > 0.0f);                       /* the pan started now */
-    BM_CHECK(r.out[0][at + 63] > 0.9f);                  /* the fader has not */
-    rig_run(&r, 4096);
+    BM_CHECK(r.out[0][at + 63] < 0.95f);                 /* the first fader move started now */
+    BM_CHECK(all_equal(r.out[1] + at, 64, 0.0f));        /* the pan has not */
+    rig_run(&r, 5000);
+    BM_CHECK(r.out[1][at + 4999] == 0.0f);               /* ... until its frame */
+    BM_CHECK(r.out[1][at + 5000] > 0.0f);
+    rig_run(&r, 2048);
     BM_CHECK(bm_mixer_rt_settled(r.m));
     const float last = bm_db_to_gain(-30.0f + 0.01f * (float)(BM_MIX_MAX_TIMED - 1));
     BM_CHECK(r.out[1][r.pos - 1] == last);               /* panned right, at the last level */
@@ -1336,6 +1356,7 @@ typedef struct tproc {
     float    mul, add;
     bool     garbage;              /* writes NaN, Inf and denormals */
     uint32_t calls, frames, channels;
+    uint32_t denormals_in;         /* samples it was handed that were denormal */
 } tproc;
 
 static void tproc_process(bm_processor *p, bm_sample_t *const *io, uint32_t channels,
@@ -1347,6 +1368,7 @@ static void tproc_process(bm_processor *p, bm_sample_t *const *io, uint32_t chan
     t->channels = channels;
     for (uint32_t c = 0; c < channels; c++)
         for (uint32_t i = 0; i < nframes; i++) {
+            if (fpclassify(io[c][i]) == FP_SUBNORMAL) t->denormals_in++;
             io[c][i] = io[c][i] * t->mul + t->add;
             if (t->garbage) io[c][i] = (i % 3 == 0) ? NAN : (i % 3 == 1) ? INFINITY : 1e-41f;
         }
@@ -1671,6 +1693,119 @@ BM_TEST(garbage_and_denormals_become_silence)
     rig_close(&r);
 }
 
+/* A gain restarted again and again just before its ramp reaches zero must
+ * not sink into the denormals (each restart would begin 1/480 lower than
+ * the one before).  The output would not show it, the master's input
+ * does: a spy sits in the master's insert chain and in a bus's. */
+BM_TEST(restarted_ramps_do_not_sink_into_denormals)
+{
+    rig r;
+    BM_REQUIRE(rig_open(&r, RATE, 64, 48000));
+    rig_dc(&r, 0, 0, 0.5f);
+    rig_track(&r, 0, 1);
+    rig_bus(&r, 0, true);
+    T_SEND(&r, 0, 0, 0.0f);
+    tproc spy_master, spy_bus;
+    tproc_init(&spy_master, 1.0f, 0.0f);
+    tproc_init(&spy_bus, 1.0f, 0.0f);
+    insert_set(&r, BM_STRIP_MASTER, 0, 0, &spy_master);
+    insert_set(&r, BM_STRIP_BUS, 0, 0, &spy_bus);
+    BM_REQUIRE(rig_settle(&r) != UINT32_MAX);
+
+    /* stamped: mute, then unmute + mute on the last sample before silence,
+     * forty times over */
+    const bm_frames_t f = r.pos + 100;
+    rig_set_at(&r, f, BM_STRIP_TRACK, 0, BM_PARAM_MUTE, 0, 1.0f);
+    for (uint32_t j = 1; j <= 40; j++) {
+        rig_run(&r, 479);
+        rig_set_at(&r, f + 479u * j, BM_STRIP_TRACK, 0, BM_PARAM_MUTE, 0, 0.0f);
+        rig_set_at(&r, f + 479u * j, BM_STRIP_TRACK, 0, BM_PARAM_MUTE, 0, 1.0f);
+    }
+    rig_run(&r, 2048);
+    BM_CHECK(bm_mixer_rt_settled(r.m));
+    BM_CHECK(r.out[0][r.pos - 1] == 0.0f);
+
+    /* unstamped: the same with whole blocks, the fader and the master */
+    T_SET(&r, 0, BM_PARAM_MUTE, 0.0f);
+    rig_settle(&r);
+    for (uint32_t j = 0; j < 60; j++) {
+        T_SET(&r, 0, BM_PARAM_GAIN, 0.0f);
+        T_SET(&r, 0, BM_PARAM_GAIN, -60.0f);
+        M_SET(&r, BM_PARAM_MUTE, 0.0f);
+        M_SET(&r, BM_PARAM_MUTE, 1.0f);
+        rig_run(&r, j % 2 ? 448 : 896);
+    }
+    rig_run(&r, 2048);
+    BM_CHECK(spy_master.frames > 20000);
+    BM_CHECK_EQ_U(spy_master.denormals_in, 0);
+    BM_CHECK_EQ_U(spy_bus.denormals_in, 0);
+    BM_CHECK_EQ_U(rig_bad_samples(r.out[0], r.pos) + rig_bad_samples(r.out[1], r.pos), 0);
+    rig_close(&r);
+}
+
+/* What the first block hears is the session, not the defaults on their way
+ * to it: a strip that starts with its level down, muted or not routed to
+ * the master is never louder than it should be while it fades in. */
+BM_TEST(nothing_leaks_while_strips_fade_in)
+{
+    const float g40 = bm_db_to_gain(-40.0f);
+    /* what is sent before the first block, and the most the master may
+     * show in the first 100 ms (the input is 1.0 on both channels) */
+    for (int scene_no = 0; scene_no < 9; scene_no++) {
+        rig r;
+        BM_REQUIRE(rig_open(&r, RATE, 256, 8192));
+        rig_dc(&r, 0, 0, 1.0f);
+        rig_dc(&r, 0, 1, 1.0f);
+        if (scene_no == 8) {
+            /* the same at run time: a track added to a running mixer */
+            rig_run(&r, 2048);
+            BM_CHECK(bm_mixer_rt_settled(r.m));
+        }
+        rig_bus(&r, 0, true);
+        rig_track(&r, 0, 2);
+        float limit = 0.0f;
+        const char *what = "";
+        switch (scene_no) {
+        case 0: what = "master at -40 dB"; M_SET(&r, BM_PARAM_GAIN, -40.0f); limit = g40; break;
+        case 1: what = "master muted"; M_SET(&r, BM_PARAM_MUTE, 1.0f); break;
+        case 2: what = "track not to the master"; T_SET(&r, 0, BM_PARAM_TO_MASTER, 0.0f); break;
+        case 3: what = "track at -40 dB"; T_SET(&r, 0, BM_PARAM_GAIN, -40.0f); limit = g40; break;
+        case 4: what = "track muted"; T_SET(&r, 0, BM_PARAM_MUTE, 1.0f); break;
+        case 5:
+            what = "through a bus at -40 dB";
+            T_SET(&r, 0, BM_PARAM_TO_MASTER, 0.0f);
+            T_SEND(&r, 0, 0, 0.0f);
+            B_SET(&r, 0, BM_PARAM_GAIN, -40.0f);
+            limit = g40;
+            break;
+        case 6:
+            what = "through a muted bus";
+            T_SET(&r, 0, BM_PARAM_TO_MASTER, 0.0f);
+            T_SEND(&r, 0, 0, 0.0f);
+            B_SET(&r, 0, BM_PARAM_MUTE, 1.0f);
+            break;
+        case 7:
+            what = "another strip soloed";
+            T_SEND(&r, 0, 0, 0.0f);
+            rig_track(&r, 1, 1);
+            T_SET(&r, 1, BM_PARAM_SOLO, 1.0f);
+            break;
+        default:
+            what = "track added later, not to the master";
+            T_SET(&r, 0, BM_PARAM_TO_MASTER, 0.0f);
+            break;
+        }
+        const uint32_t from = r.pos;
+        rig_run(&r, 4800);
+        const float loudest = absmax(r.out[0] + from, 4800) > absmax(r.out[1] + from, 4800)
+            ? absmax(r.out[0] + from, 4800) : absmax(r.out[1] + from, 4800);
+        if (loudest > limit) BM_FAIL_("%s: %.6f was heard, the most allowed is %.6f", what, (double)loudest, (double)limit);
+        bm_test_checks_++;
+        BM_CHECK(r.out[0][r.pos - 1] == limit);          /* and it ends where it belongs */
+        rig_close(&r);
+    }
+}
+
 /* ------------------------------------------------------------------------
  * Strips coming and going, odd calls
  * --------------------------------------------------------------------- */
@@ -1681,8 +1816,10 @@ BM_TEST(strips_fade_in_and_out)
     BM_REQUIRE(rig_open(&r, RATE, 64, 16384));
     rig_dc(&r, 0, 0, 1.0f);
     rig_dc(&r, 0, 1, 1.0f);
-    rig_run(&r, 64);
-    BM_CHECK(all_equal(r.out[0], 64, 0.0f));             /* no strip: silence */
+    /* A new mixer: no strip, silence; its master opens in 20 ms. */
+    BM_CHECK(!bm_mixer_rt_settled(r.m));
+    rig_run(&r, 1024);
+    BM_CHECK(all_equal(r.out[0], 1024, 0.0f));
     BM_CHECK(bm_mixer_rt_settled(r.m));
 
     /* Switched on: from silence to the defaults (0 dB, centre, to the
@@ -1880,5 +2017,7 @@ BM_TEST_MAIN("mixer",
              BM_CASE(insert_chains_sit_where_the_graph_says),
              BM_CASE(sources_are_never_written),
              BM_CASE(garbage_and_denormals_become_silence),
+             BM_CASE(restarted_ramps_do_not_sink_into_denormals),
+             BM_CASE(nothing_leaks_while_strips_fade_in),
              BM_CASE(strips_fade_in_and_out),
              BM_CASE(odd_calls_are_harmless))

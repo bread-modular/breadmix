@@ -94,7 +94,8 @@ typedef struct bm_mix_io {
 
 /* Control thread.  Allocates every strip up to the BM_MAX_* limits and
  * touches the memory; all strips start unused, the master at 0 dB.  NULL
- * when out of memory or for a block size of 0 or above BM_MAX_BLOCK. */
+ * when out of memory, for a block size of 0 or above BM_MAX_BLOCK, or for a
+ * sample rate of 0. */
 bm_mixer *bm_mixer_create(const bm_mixer_config *cfg);
 
 /* Control thread, with the audio stream stopped.  Does not destroy inserted
@@ -114,19 +115,30 @@ void bm_mixer_destroy(bm_mixer *m);
  * engine converts the take frames of its timed queue): the ramp to the new
  * value starts on exactly that sample, so the sample before it still has
  * the old gain.  A frame that has already passed means "now".  A frame
- * beyond the next block is kept until its block comes (up to
- * BM_MIX_MAX_TIMED changes; one more applies at once and is counted, see
- * bm_mixer_timed_overflows).  Values are limited to their ranges
- * (bm_param_clamp).
+ * beyond the next block is kept until its block comes.  Parameter changes
+ * always happen in frame order and, on the same frame, in the order they
+ * were handed over ("now" being the first frame of the next block).  Up to
+ * BM_MIX_MAX_TIMED changes can wait; when one more comes, the one that is
+ * due first is applied early and counted (bm_mixer_timed_overflows).
+ * Values are limited to their ranges (bm_param_clamp).
  *
  * Strips.  A track or bus switched on by its CONFIG message starts with
  * the model's defaults (0 dB, centre, not muted, not soloed, to master,
  * sends off and post-fader) and fades in from silence; the parameter
  * messages that follow it in the same block set its real values before a
- * sample is heard.  A CONFIG that repeats what the slot already is (the
- * controller re-sends it when only the input routing changes) changes
- * nothing.  Switching a strip off fades it out; switching a bus off also
- * resets every track's send to it.
+ * sample is heard, and no gain is ever above its target on the way (a
+ * strip that starts muted, turned down or not routed to the master is not
+ * heard fading in; for the same reason the master itself starts silent
+ * and opens in BM_MIX_RAMP_MS, and a track's to_master switch is thrown
+ * without a ramp while nothing comes out of the track).  A CONFIG that
+ * repeats what the slot already is (the controller re-sends it when only
+ * the input routing changes) changes nothing.  Switching a strip off fades
+ * it out as long as its source keeps coming (the engine withdraws a
+ * removed track's source in the same block, so in the daemon a removed
+ * track ends at the block boundary; a removed bus does fade).  A bus that
+ * has gone takes every track's send to its slot with it.  A track changed
+ * between mono and stereo keeps its values; its gains move to the other
+ * pan law on a ramp, but the signal itself changes with the block.
  *
  * Returns NULL, or for BM_CTL_INSERT_SET the processor that left the slot
  * (the engine sends it back to the control side to be destroyed; for a

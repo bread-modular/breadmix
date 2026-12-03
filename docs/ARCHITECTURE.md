@@ -178,13 +178,25 @@ a level. The mixer (`src/mixer/mixer.c`, phase b) implements exactly this:
 
 The mixer allocates all `BM_MAX_TRACKS` and `BM_MAX_BUSES` strips at creation.
 Adding a track is a `BM_CTL_TRACK_CONFIG` message that switches a slot on;
-nothing is allocated or freed while audio runs. A strip switched on starts
-from the model's defaults (0 dB, centre, sends off) and fades in from
-silence; the parameter messages that follow its configuration set the real
-values. A strip switched off fades out; a bus that has gone takes the sends
-to its slot with it. A configuration message that repeats what the slot
-already is (the controller re-sends it when the input routing changes)
-changes nothing.
+nothing is allocated or freed while audio runs.
+
+- A strip switched on starts from the model's defaults (0 dB, centre, sends
+  off) and fades in from silence; the parameter messages that follow its
+  configuration in the same block set the real values. No gain passes above
+  its target on the way, so a strip that starts muted, turned down or not
+  routed to the master is never heard fading in. The master itself starts
+  silent and opens in 20 ms, for the same reason: a session whose master is
+  down or muted makes no sound when the engine starts.
+- A configuration message that repeats what the slot already is (the
+  controller re-sends it when the input routing changes) changes nothing.
+- A bus switched off fades out and takes the sends to its slot with it.
+- A track switched off fades out in the mixer, but the engine withdraws its
+  source in the same block, so in the daemon a removed track ends at the
+  block boundary. The same goes for a change of a track's input or of its
+  channel count: the gains move on ramps, the signal itself changes with
+  the block. These are edits of the session, not moves on the desk; making
+  them click-free is the engine's job (it would have to keep the old source
+  coming for 10 ms) and is not done in v1.
 
 ### 5.1 Solo
 
@@ -245,9 +257,10 @@ mixer). The solo switches themselves are automated like the faders.
   message stamped with a frame (replayed automation, section 6) starts its
   ramp on exactly that sample: the mixer keeps stamped changes in frame
   order (up to `BM_MIX_MAX_TIMED`) and mixes the block in segments that end
-  where one is due. The mix therefore does not depend on the block size: the
-  same changes at the same frames give the same output samples, bit for
-  bit, at any block size.
+  where one is due. Changes always happen in frame order and, on the same
+  frame, in the order they were handed over. The mix therefore does not
+  depend on the block size: the same changes at the same frames give the
+  same output samples, bit for bit, at any block size.
 
 ## 6. The clock model
 
@@ -789,4 +802,6 @@ Taken in phase b (the mixer):
     changes stay on block boundaries.
 17. **The meter snapshot carries RMS and clip counts** besides the peaks.
     Version 1 of the binary meter frame still sends the peaks only.
-18. **Strips fade** in and out in 10 ms when they are added or removed.
+18. **Strips fade in** over 10 ms when they are added, the master over 20 ms
+    when the engine starts, and a removed bus fades out. A removed track
+    does not: see the end of section 5.

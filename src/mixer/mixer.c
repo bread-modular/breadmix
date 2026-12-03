@@ -24,12 +24,15 @@
  *
  * Denormals and garbage.  A strip's input (after its inserts) passes
  * through sane(): anything below BM_MIX_FLOOR, above BM_MIX_CEIL or NaN
- * becomes 0.  Coefficients below COEF_FLOOR are 0.  Between two such
- * points a signal is multiplied by at most one coefficient, and
- * FLOOR x COEF_FLOOR / (longest ramp) is far above the smallest normal
- * float, so no operation in here can produce or meet a denormal, on any
- * CPU, without touching the floating-point mode.  The meters floor the
- * value before squaring it for the same reason.
+ * becomes 0.  A coefficient is 0 or at least COEF_FLOOR, at both ends of
+ * every ramp (coef_set floors where a restarted ramp starts), so on a
+ * ramp it is at least COEF_FLOOR / (ramp length).  Between two sane()
+ * points a signal is multiplied by at most two coefficients (a track's
+ * output gain and its switch to the master), and
+ * FLOOR x COEF_FLOOR / (longest ramp) / (longest ramp) is far above the
+ * smallest normal float, so no operation in here can produce or meet a
+ * denormal, on any CPU, without touching the floating-point mode.  The
+ * meters floor the value before squaring it for the same reason.
  *
  * Everything below bm_mixer_rt_* runs on the audio thread: no locks, no
  * allocation, no system calls.
@@ -81,7 +84,11 @@ static inline float coef_now(const coef *c)
 static bool coef_set(coef *c, float target, int32_t len)
 {
     if (target == c->target) return coef_moving(c);
-    const float now = coef_now(c);
+    float now = coef_now(c);
+    /* A ramp never starts in the dust: restarted again and again near its
+     * end, each new ramp would start lower than the last (x 1/len every
+     * time) and the gain would sink into the denormals. */
+    if (now < COEF_FLOOR) now = 0.0f;
     c->target = target;
     if (now == target || len <= 0) {
         c->pos = c->len = 0;
@@ -432,10 +439,19 @@ static void track_update(bm_mixer *m, track *t, int32_t len)
     const float direct = (open && (!any_solo || t->solo)) ? t->fader : 0.0f;
     bool moving = false;
 
+    /* The switch to the master, alone: a strip that comes or goes fades on
+     * `dir`.  While nothing comes out of the strip (new, muted, fader off)
+     * the switch is thrown unheard; ramping it would let a strip that is
+     * just fading in be heard through a switch that is on its way to off. */
+    const float to_mst = t->to_master ? 1.0f : 0.0f;
+    if (coef_now(&t->dir[0]) == 0.0f && coef_now(&t->dir[1]) == 0.0f) {
+        memset(&t->to_mst, 0, sizeof t->to_mst);
+        t->to_mst.target = to_mst;
+    } else {
+        moving |= coef_set(&t->to_mst, to_mst, len);
+    }
     moving |= coef_set(&t->dir[0], coef_floor(direct * t->pan_l), len);
     moving |= coef_set(&t->dir[1], coef_floor(direct * t->pan_r), len);
-    /* The switch alone: a strip that comes or goes fades on `dir`. */
-    moving |= coef_set(&t->to_mst, t->to_master ? 1.0f : 0.0f, len);
 
     uint32_t live = 0;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
@@ -542,12 +558,8 @@ static void track_config(bm_mixer *m, uint32_t slot, uint32_t channels)
         track_update(m, t, m->ramp_fast);
         return;
     }
-    /* A new strip.  From off its gains start at 0 and only `dir` has to
-     * move; one that was still fading out goes on from where its gains are. */
-    if (t->state == ST_OFF) {
-        memset(&t->to_mst, 0, sizeof t->to_mst);
-        t->to_mst.target = 1.0f;
-    }
+    /* A new strip.  From off its gains start at 0; one that was still
+     * fading out goes on from where its gains are. */
     t->state = ST_ON;
     t->channels = (uint8_t)channels;
     track_defaults(t);
@@ -758,8 +770,12 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
         bm_insert_chain_init(&b->chain);
     }
     bm_insert_chain_init(&m->mst.chain);
+    /* The master starts silent and opens to 0 dB, or to wherever the
+     * messages before the first block send it.  Starting open, a session
+     * whose master is down or muted would be heard for the length of the
+     * ramp that closes it. */
     m->mst.fader = 1.0f;
-    m->mst.out.target = 1.0f;           /* the master is there from the start */
+    master_update(m, m->ramp);
     return m;
 }
 
@@ -814,16 +830,26 @@ static bm_insert_chain *chain_of(bm_mixer *m, const bm_ctl_msg *msg)
 void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
 {
     switch (msg->type) {
-    case BM_CTL_PARAM:
-        if (msg->frame != BM_FRAME_NOW && msg->frame > m->next_frame) {
-            if (m->pend_n < BM_MIX_MAX_TIMED) {
-                pend_insert(m, msg);
-                break;
-            }
-            m->pend_overflows++;        /* early beats lost */
+    case BM_CTL_PARAM: {
+        const bool later = msg->frame != BM_FRAME_NOW && msg->frame > m->next_frame;
+        if (!later && m->pend_n == 0) {
+            apply_param(m, msg);
+            break;
         }
-        apply_param(m, msg);
+        /* Not due yet, or others are waiting: it takes its place in the
+         * line, so that changes always happen in frame order and, on the
+         * same frame, in the order they came.  "Now" is the next block's
+         * first frame. */
+        if (m->pend_n == BM_MIX_MAX_TIMED) {
+            apply_param(m, pend_at(m, 0));      /* full: the one due first goes early */
+            pend_pop(m);
+            m->pend_overflows++;
+        }
+        bm_ctl_msg q = *msg;
+        if (!later) q.frame = m->next_frame;
+        pend_insert(m, &q);
         break;
+    }
 
     case BM_CTL_TRACK_CONFIG:
         if (msg->strip < BM_MAX_TRACKS) track_config(m, msg->strip, msg->value.u);
