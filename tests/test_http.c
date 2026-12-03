@@ -111,13 +111,15 @@ BM_TEST(size_limits)
     free(big);
 }
 
+static const char *g_lan;   /* NULL = this machine only */
+
 static bool host(const char *value, uint16_t port)
 {
     char t[200];
     bm_http_request r;
     snprintf(t, sizeof t, "GET / HTTP/1.1\r\n%s%s%s\r\n", value ? "Host: " : "",
              value ? value : "", value ? "\r\n" : "");
-    return parse(t, &r) > 0 && bm_http_host_ok(&r, port);
+    return parse(t, &r) > 0 && bm_http_host_ok(&r, port, g_lan);
 }
 
 static bool origin(const char *value, uint16_t port)
@@ -126,7 +128,7 @@ static bool origin(const char *value, uint16_t port)
     bm_http_request r;
     snprintf(t, sizeof t, "GET / HTTP/1.1\r\n%s%s%s\r\n", value ? "Origin: " : "",
              value ? value : "", value ? "\r\n" : "");
-    return parse(t, &r) > 0 && bm_http_origin_ok(&r, port);
+    return parse(t, &r) > 0 && bm_http_origin_ok(&r, port, g_lan);
 }
 
 BM_TEST(host_rule)
@@ -169,6 +171,63 @@ BM_TEST(origin_rule)
     BM_CHECK(!origin("http://localhost:8686\r\nOrigin: http://localhost:8686", 8686));
 }
 
+/* Open to the network: addresses and this machine's name, no other name. */
+BM_TEST(lan_host_rule)
+{
+    static const char *const good[] = {
+        "127.0.0.1:8686", "localhost:8686", "192.168.8.161:8686", "10.0.0.1:8686",
+        "studio:8686", "Studio:8686", "studio.local:8686",
+    };
+    static const char *const bad[] = {
+        "", "192.168.8.161", "192.168.8.161:80", "192.168.8:8686", "192.168.8.256:8686",
+        "192.168.8.1611:8686", "192.168.08.1:8686", "192.168.8.161.:8686", "1.2.3.4.5:8686",
+        "192.168.8.161.evil.example:8686", "evil.example:8686", "studio.evil.example:8686",
+        "studio.local.evil.example:8686", "xstudio:8686", "2130706433:8686", ":8686", ".local:8686",
+        "a@192.168.8.161:8686", "[::1]:8686",
+    };
+    g_lan = "studio";
+    for (size_t i = 0; i < BM_ARRAY_LEN(good); i++) {
+        bm_test_checks_++;
+        if (!host(good[i], 8686)) BM_FAIL_("host refused: %s", good[i]);
+    }
+    for (size_t i = 0; i < BM_ARRAY_LEN(bad); i++) {
+        bm_test_checks_++;
+        if (host(bad[i], 8686)) BM_FAIL_("host accepted: %s", bad[i]);
+    }
+    BM_CHECK(host("192.168.8.161", 80) && !host(NULL, 8686));
+    g_lan = "studio.example.org";
+    BM_CHECK(host("studio.example.org:8686", 8686) && host("studio.local:8686", 8686));
+    g_lan = "";   /* no name known */
+    BM_CHECK(host("192.168.8.161:8686", 8686));
+    BM_CHECK(!host(":8686", 8686) && !host(".local:8686", 8686));
+    g_lan = NULL;
+}
+
+static bool lan_origin(const char *host_value, const char *origin_value)
+{
+    char t[300];
+    bm_http_request r;
+    snprintf(t, sizeof t, "GET /ws HTTP/1.1\r\nHost: %s\r\nOrigin: %s\r\n\r\n", host_value,
+             origin_value);
+    return parse(t, &r) > 0 && bm_http_host_ok(&r, 8686, "studio") &&
+           bm_http_origin_ok(&r, 8686, "studio");
+}
+
+BM_TEST(lan_origin_rule)
+{
+    BM_CHECK(lan_origin("192.168.8.161:8686", "http://192.168.8.161:8686"));
+    BM_CHECK(lan_origin("localhost:8686", "http://localhost:8686"));
+    BM_CHECK(lan_origin("Studio.local:8686", "http://studio.local:8686"));
+    /* Another machine's page, or the page of the visitor's own localhost. */
+    BM_CHECK(!lan_origin("192.168.8.161:8686", "http://6.6.6.6:8686"));
+    BM_CHECK(!lan_origin("192.168.8.161:8686", "http://localhost:8686"));
+    BM_CHECK(!lan_origin("192.168.8.161:8686", "http://192.168.8.161"));
+    BM_CHECK(!lan_origin("192.168.8.161:8686", "http://192.168.8.161:80"));
+    BM_CHECK(!lan_origin("192.168.8.161:8686", "https://192.168.8.161:8686"));
+    BM_CHECK(!lan_origin("192.168.8.161:8686", "null"));
+    BM_CHECK(!lan_origin("evil.example:8686", "http://evil.example:8686"));
+}
+
 BM_TEST(paths)
 {
     static const char *const good[] = { "/a", "/index.html", "/js/app-1.2_x.js", "/a/b/c.d.e", "/a..b" };
@@ -198,4 +257,5 @@ BM_TEST(paths)
 
 BM_TEST_MAIN("http", BM_CASE(good_requests), BM_CASE(incomplete_requests),
              BM_CASE(malformed_requests), BM_CASE(size_limits), BM_CASE(host_rule),
-             BM_CASE(origin_rule), BM_CASE(paths))
+             BM_CASE(origin_rule), BM_CASE(lan_host_rule),
+             BM_CASE(lan_origin_rule), BM_CASE(paths))

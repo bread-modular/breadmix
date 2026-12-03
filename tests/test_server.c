@@ -125,8 +125,13 @@ BM_TEST(create_start_stop)
     memset(&sc, 0, sizeof sc);
     BM_CHECK(bm_server_create(&sc) == NULL);
     sc.app = f.app;
-    sc.bind_ip = "0.0.0.0";                       /* never */
+    sc.bind_ip = "far too long to be an address";
     BM_CHECK(bm_server_create(&sc) == NULL);
+    sc.bind_ip = "not an ip";
+    bm_server *bad = bm_server_create(&sc);
+    BM_REQUIRE(bad);
+    BM_CHECK_EQ_I(bm_server_start(bad), BM_ERR_INVALID);
+    bm_server_destroy(bad);
     sc.bind_ip = "127.0.0.1";
     sc.port = f.port;
     bm_server *second = bm_server_create(&sc);
@@ -194,6 +199,53 @@ BM_TEST(who_may_connect)
     }
     BM_CHECK(w[0] != NULL);
     for (int i = 0; i < 8; i++) tc_ws_free(w[i]);
+    teardown(&f);
+}
+
+/* Host and Origin of a page opened at an address of the network. */
+static int lan_upgrade(uint16_t port, const char *host, const char *origin)
+{
+    char req[400];
+    int n = snprintf(req, sizeof req,
+                     "GET /ws HTTP/1.1\r\nHost: %s:%u\r\nOrigin: http://%s:%u\r\n"
+                     "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                     "Sec-WebSocket-Version: 8\r\n\r\n",
+                     host, (unsigned)port, origin, (unsigned)port);
+    tc_response r = tc_http_raw(port, req, (size_t)n);
+    int status = r.status;
+    tc_response_free(&r);
+    return status;
+}
+
+BM_TEST(open_to_the_network)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f, 0, 0, 0));
+    /* Only this machine: an address of the network is refused. */
+    BM_CHECK_EQ_I(lan_upgrade(f.port, "192.0.2.7", "192.0.2.7"), 403);
+    bm_server_stop(f.server);
+
+    bm_server_config sc;
+    memset(&sc, 0, sizeof sc);
+    sc.app = f.app;
+    sc.bind_ip = "0.0.0.0";
+    bm_server *s = bm_server_create(&sc);
+    BM_REQUIRE(s && bm_server_start(s) == BM_OK);
+    uint16_t port = bm_server_port(s);
+    /* 426: past the checks of Host and Origin, refused for its version. */
+    BM_CHECK_EQ_I(lan_upgrade(port, "192.0.2.7", "192.0.2.7"), 426);
+    BM_CHECK_EQ_I(lan_upgrade(port, "localhost", "localhost"), 426);
+    BM_CHECK_EQ_I(lan_upgrade(port, "192.0.2.7", "192.0.2.8"), 403);
+    BM_CHECK_EQ_I(lan_upgrade(port, "evil.example", "evil.example"), 403);
+    char ip[1][16];
+    if (bm_net_addresses(ip, 1) == 1) {
+        bm_socket *c = NULL;
+        BM_CHECK_EQ_I(bm_tcp_connect(&c, ip[0], port, 2000), BM_OK);
+        bm_socket_close(c);
+    }
+    bm_server_stop(s);
+    bm_server_destroy(s);
+    BM_CHECK_EQ_I(bm_server_start(f.server), BM_OK);
     teardown(&f);
 }
 
@@ -587,7 +639,7 @@ BM_TEST(abrupt_disconnects)
     teardown(&f);
 }
 
-BM_TEST_MAIN("server", BM_CASE(create_start_stop), BM_CASE(who_may_connect),
+BM_TEST_MAIN("server", BM_CASE(create_start_stop), BM_CASE(who_may_connect), BM_CASE(open_to_the_network),
              BM_CASE(changes_reach_the_others), BM_CASE(pages_converge_under_load),
              BM_CASE(lost_events_are_made_good), BM_CASE(silent_clients_are_dropped),
              BM_CASE(a_stuck_client_holds_up_nobody),

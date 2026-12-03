@@ -1,7 +1,8 @@
 # BreadMix architecture
 
 BreadMix is a multi-track audio recorder and live mixer with MIDI automation:
-a C daemon (`breadmixd`) and a web page it serves on `127.0.0.1`.
+a C daemon (`breadmixd`) and a web page it serves on `127.0.0.1`
+(or, with `--bind`, to the network).
 
 This document was the contract between the phases that built it. Phase 1
 contained the shared interfaces, the lock-free primitives, a dummy backend,
@@ -893,8 +894,9 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
   bound: meter frames are dropped, not queued, when its send buffer is not
   empty; `param` messages waiting for the same parameter are replaced by the
   newest; beyond a limit the client is closed.
-- Limits and security (PROTOCOL.md): binds `127.0.0.1` only, checks `Host`
-  and `Origin`, caps on header size, message size and client count.
+- Limits and security (PROTOCOL.md): binds `127.0.0.1` unless told otherwise
+  (`--bind`; there is no password), checks `Host` and `Origin`, caps on
+  header size, message size and client count.
 
 ## 16. Testing and soak
 

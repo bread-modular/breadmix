@@ -19,8 +19,11 @@ Contents:
 
 ## 1. The page
 
-Open <http://127.0.0.1:8686/> while `breadmixd` runs. Only the computer that
-runs the daemon can open it. Several pages can be open at the same time (at
+Open <http://localhost:8686/> while `breadmixd` runs. Started with
+`make run` (or `--bind 0.0.0.0`), other computers on the network can open it
+too, at the addresses the terminal prints. There is no password: anyone on the
+network can control BreadMix. `make run BIND=127.0.0.1` keeps the page to the
+computer that runs the daemon. Several pages can be open at the same time (at
 most 8); a change in one shows in the others.
 
 **Closing the page does not stop anything.** The daemon goes on recording,

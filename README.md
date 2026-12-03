@@ -8,7 +8,7 @@ It has two parts:
 - `breadmixd`, a program that runs on your computer, talks to the sound
   cards and writes the recordings.
 - A web page that `breadmixd` serves to your own browser. This is where you
-  work. The page can only be opened on the same computer.
+  work. With `make run`, other computers on your network can open it too.
 
 BreadMix is written in C11 and uses no third-party libraries.
 
@@ -85,7 +85,12 @@ make run
 ```
 
 This builds `breadmixd` if needed, starts it on the sound card and opens
-<http://127.0.0.1:8686/> in your browser. Ctrl-C in the terminal ends it.
+<http://localhost:8686/> in your browser. Ctrl-C in the terminal ends it.
+
+Other computers on the network can open the page at the addresses the terminal
+prints (`from other machines: http://192.168.1.20:8686/`). **There is no
+password**: anyone on the network can control BreadMix. On a network you do not
+trust, use `make run BIND=127.0.0.1`.
 
 > **Turn your speakers down first, or use headphones.** BreadMix starts
 > with no tracks, so nothing is heard at first. A track you add is at 0 dB, and
@@ -104,6 +109,7 @@ Other ways to start it:
 
 ```sh
 make run PORT=9000                              # another port
+make run BIND=127.0.0.1                         # only this computer can open the page
 make run OPEN=                                  # do not open a browser
 make run RUN_ARGS="--sessions /mnt/takes"       # keep sessions somewhere else
 make run RUN_ARGS="--tracks 16"                 # start with 16 tracks (default: none)
@@ -113,7 +119,8 @@ build/breadmixd --help                          # every option
 ```
 
 Note that `build/breadmixd` without `--backend alsa` uses the test signals, not
-your sound card.
+your sound card, and without `--bind 0.0.0.0` only this computer can open its
+page.
 
 If another program holds the sound card, the page opens all the same. See
 [docs/SOUND_CARDS.md](docs/SOUND_CARDS.md).

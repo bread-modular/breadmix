@@ -162,7 +162,7 @@ All of `bm_platform.h`. What needs thought:
 | Time | `bm_time_ns` monotonic and safe on the audio thread; `bm_sleep_until_ns` with a resolution of about 1 ms |
 | Files | 64-bit offsets, `bm_file_pread` and `bm_file_pwrite` that do not move the position, `bm_file_truncate` that extends with zeros (a hole where possible), `bm_file_sync`, atomic `bm_fs_rename` over an existing file, `bm_fs_sync_dir`, `bm_fs_free_bytes`. Paths are UTF-8 with `/`; the layer converts |
 | Fault hooks | `bm_fs_set_fault_hook` and `bm_fs_set_read_hook`: the portable tests of the recorder and playback depend on them |
-| Sockets | non-blocking TCP on `127.0.0.1`, `bm_socket_poll`, `bm_socket_shutdown_write`, start and end of the socket library |
+| Sockets | non-blocking TCP over IPv4, `bm_net_hostname`, `bm_net_addresses`, `bm_socket_poll`, `bm_socket_shutdown_write`, start and end of the socket library |
 | Stop | `bm_platform_install_stop_handler` for Ctrl-C events |
 
 ### 2.3 Outside the platform layer

@@ -298,7 +298,7 @@ static void upgrade(bm_server *s, bm_conn *c, const bm_http_request *req)
 {
     bm_http_str key, version;
     char accept[29];
-    if (!bm_http_origin_ok(req, s->port)) {
+    if (!bm_http_origin_ok(req, s->port, s->lan)) {
         bm_log(BM_LOG_WARN, "a page from another site tried to connect: refused");
         respond_error(c, 403, NULL, true);
         return;
@@ -370,7 +370,7 @@ static bool starts_with(bm_http_str s, const char *text)
 static void handle_request(bm_server *s, bm_conn *c, const bm_http_request *req)
 {
     bm_http_str length;
-    if (!bm_http_host_ok(req, s->port)) {
+    if (!bm_http_host_ok(req, s->port, s->lan)) {
         respond_error(c, 403, NULL, true);
         return;
     }

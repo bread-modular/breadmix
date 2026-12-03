@@ -3,7 +3,7 @@
 How the web page (phase e) and the daemon's server (phase d) talk. Both are
 built from this document alone. Protocol number: **1**.
 
-- HTTP on `127.0.0.1`, default port **8686** (`BM_DEFAULT_PORT`).
+- HTTP on `127.0.0.1` (another address with `--bind`), default port **8686** (`BM_DEFAULT_PORT`).
 - One WebSocket, `/ws`: **text frames** carry JSON control messages, **binary
   frames** carry meters.
 - The server is a thin layer over `bm_app.h`; the function each message maps
@@ -41,13 +41,18 @@ on everything except the WebSocket upgrade.
 **Security.** The daemon controls sound cards and writes files, so a web page
 from elsewhere must not be able to drive it through the user's browser:
 
-- The listening socket is bound to `127.0.0.1` only.
+- The listening socket is bound to `127.0.0.1` unless `--bind` says otherwise.
 - Every request must have a `Host` header equal to `127.0.0.1:<port>` or
   `localhost:<port>` (the port may be omitted when it is 80); otherwise
   `403`. This defeats DNS rebinding.
 - A WebSocket upgrade with an `Origin` header must have the origin
   `http://127.0.0.1:<port>` or `http://localhost:<port>`; otherwise `403`.
   A request without `Origin` (a command-line client) is accepted.
+- With `--bind` and another address (`make run` uses `0.0.0.0`) the daemon is
+  open to the network, **without authentication**. `Host` may then also be any
+  IPv4 address, the machine's host name, or its first label with `.local`,
+  each with the port. An `Origin` must then name the same host and port as
+  `Host`.
 - No CORS headers are sent.
 
 ## 2. WebSocket
@@ -620,7 +625,7 @@ a6 fd 00 80  4c fb 4c fb                               track: in -602, (mono) -3
 
 Deleting or renaming takes, downloading audio files, insert (effect)
 control, MIDI output and controller feedback, more than one master output
-pair, authentication (the socket is local only). The message names
+pair, authentication (also with `--bind`). The message names
 `take.delete`, `insert.*` and `midi.out.*` are reserved for them.
 
 ## 8. Additions by the server (phase d)

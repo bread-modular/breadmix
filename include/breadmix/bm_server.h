@@ -36,7 +36,9 @@ typedef struct bm_server bm_server;
 
 typedef struct bm_server_config {
     struct bm_app *app;
-    const char    *bind_ip;     /* NULL = "127.0.0.1"; nothing else in v1 */
+    const char    *bind_ip;     /* NULL = "127.0.0.1": this machine only.  "0.0.0.0"
+                                 * or an address of this machine: open to the
+                                 * network, WITHOUT a password */
     uint16_t       port;        /* 0 = let the OS choose (tests) */
     const char    *web_root;    /* directory with index.html; NULL = "web" */
 
@@ -51,8 +53,9 @@ typedef struct bm_server_config {
 /* GLUE.  NULL when out of memory or the configuration is invalid. */
 bm_server *bm_server_create(const bm_server_config *cfg);
 
-/* GLUE.  Binds the port (BM_ERR_BUSY if taken) and starts the server
- * thread.  BM_ERR_STATE if it is running. */
+/* GLUE.  Binds the port (BM_ERR_BUSY if taken, BM_ERR_INVALID if bind_ip is
+ * not an address, BM_ERR_NOT_FOUND if not one of this machine) and starts
+ * the server thread.  BM_ERR_STATE if it is running. */
 int bm_server_start(bm_server *s);
 
 /* GLUE.  The port it listens on (after start). */
