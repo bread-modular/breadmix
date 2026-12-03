@@ -48,16 +48,17 @@ This file has what was measured, what was changed elsewhere and what is open.
 
 - **8 hours**, `test_automation_long`: 16 tracks recorded at 24 bits (66 GB)
   with 51 parameters moving 100 times a second each, 146 880 000 moves.
-  Recorded in 158 s, 182 × real time, 90 % of that waiting for the disk with
-  the audio. Log 3.53 GB, 24 bytes a move, 5.3 % of the audio. Every record
+  Recorded in 129 s, 223 × real time, 82 % of that waiting for the disk with
+  the audio (an earlier run: 158 s, 182 ×). Log 3.53 GB, 24 bytes a move, 5.3 % of the audio. Every record
   read back and compared: 0 wrong, 0 dropped. Peak memory 39 MiB after the
-  first 5 % and at the end. Seek 2.3 ms at worst. `.mid` 0.59 GB, made in
-  6.1 s without more memory. The mixer was not in this run.
+  first 5 % and at the end. Seek 3.2 ms at worst. `.mid` 0.59 GB, made in
+  7.7 s without more memory. The mixer was not in this run.
 - **In real time** the queue covers 25 s of a disk that does not answer at
   5100 moves a second (131072 places).
-- **kill -9**, 120 runs on ext4 (`BM_TEST_LONG=1`): 1 132 984 moves compared,
-  all an exact prefix. At worst the log ended 26.7 ms before the audio that
-  was kept. Audio lost: 490.7 ms at worst, which is the recorder's.
+- **kill -9**, 120 runs on ext4 (`BM_TEST_LONG=1`): 1 156 503 moves compared,
+  all an exact prefix. At worst the log ended 16.0 ms before the audio that
+  was kept (26.7 ms in an earlier 120). Audio lost: 506.7 ms at worst, which
+  is the recorder's.
 - **A controller move** while a take was being started on a disk that takes
   0.4 s for every sync: 906 moves, the slowest 10 µs. With the one lock
   there was before it would have been the whole start.
@@ -98,7 +99,7 @@ Each its own commit.
 - **The session is not saved without being asked** (PROTOCOL 5.6, marked (h)):
   mappings are in `session.json` after `session.save` only.
 - `.mid` export runs on the server thread, at the end of a take also under
-  `bm_app`'s `lock`: the page waits for it (6 s for the 8 hours above, not
+  `bm_app`'s `lock`: the page waits for it (6 to 8 s for the 8 hours above, not
   noticeable for a normal take); audio and controllers do not.
 - A caught controller becomes a mapping at the next `bm_app_poll` (the
   server's next tick); moves in between do nothing yet.
