@@ -89,6 +89,14 @@ int bm_platform_init(void)
 {
     /* A browser tab that goes away must not kill the daemon. */
     signal(SIGPIPE, SIG_IGN);
+    /* As many open files as the system lets this process have: a take is a
+     * file per track, read and written at once by several threads, and a
+     * session is many takes.  (The usual soft limit is 1024.) */
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
+        rl.rlim_cur = rl.rlim_max;
+        (void)setrlimit(RLIMIT_NOFILE, &rl);
+    }
     return BM_OK;
 }
 
