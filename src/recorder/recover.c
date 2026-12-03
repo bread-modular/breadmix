@@ -154,7 +154,7 @@ static int recover_autolog(const char *take_dir, uint64_t len, uint64_t *records
         bm_file_close(f);
         return BM_ERR_NOMEM;
     }
-    bool done = false;
+    bool done = false, holes = false;     /* holes: a record was none */
     while (n > 0 && !done) {
         const uint64_t lo = n > WINDOW ? n - WINDOW : 0;
         const uint64_t first = lo > 0 ? lo - 1 : 0;      /* first record loaded */
@@ -169,6 +169,7 @@ static int recover_autolog(const char *take_dir, uint64_t len, uint64_t *records
             const uint8_t *rec = buf + (size_t)(n - 1 - first) * BMAL_RECORD;
             const uint64_t frame = le64(rec);
             bool bad = !(rec[14] & 0x80) || frame >= len;
+            holes = holes || !(rec[14] & 0x80);
             if (!bad && n >= 2) bad = frame < le64(rec - BMAL_RECORD);
             if (!bad) {
                 done = true;
@@ -183,6 +184,8 @@ static int recover_autolog(const char *take_dir, uint64_t len, uint64_t *records
      * the disk, and what stands behind it must not be read as if nothing
      * were missing. */
     uint64_t before = 0;
+    uint64_t group0 = 0;                  /* records of the key frame at frame 0 */
+    uint64_t key_at = 0, key_n = 0;       /* the latest run of key frame records */
     for (uint64_t i = 0; i < n;) {
         const uint64_t batch = n - i < WINDOW ? n - i : WINDOW;
         const size_t bytes = (size_t)batch * BMAL_RECORD;
@@ -194,13 +197,46 @@ static int recover_autolog(const char *take_dir, uint64_t len, uint64_t *records
         }
         for (const uint8_t *rec = buf; rec < buf + bytes; rec += BMAL_RECORD, i++) {
             if (!(rec[14] & 0x80) || le64(rec) < before) {
+                holes = true;
                 n = i;
                 break;
+            }
+            if (rec[14] & 0x01) {
+                if (key_n == 0 || key_at + key_n != i || le64(rec) != before) {
+                    key_at = i;
+                    key_n = 0;
+                }
+                key_n++;
+                if (le64(rec) == 0 && key_at == 0) group0 = key_n;
             }
             before = le64(rec);
         }
     }
     free(buf);
+
+    /* Pages reach the disk one by one, and every third page boundary cuts a
+     * record in two: one whose first 16 bytes were written and whose rest
+     * was not looks valid and has the value 0.  It costs one move to be sure. */
+    if (n > 0 && holes) {
+        uint8_t rec[BMAL_RECORD];
+        const uint64_t at = BMAL_HEADER + (n - 1) * BMAL_RECORD;
+        const uint64_t page = (at / 4096 + 1) * 4096;
+        if (page < at + BMAL_RECORD) {
+            const size_t split = (size_t)(page - at);
+            if (bm_file_pread(f, rec, sizeof rec, at) != (int64_t)sizeof rec) {
+                bm_file_close(f);
+                return BM_ERR_IO;
+            }
+            bool zero = true;
+            for (size_t k = split; k < BMAL_RECORD; k++) zero = zero && rec[k] == 0;
+            if (zero) {
+                n--;
+                if (key_n && key_at + key_n > n) key_n--;
+            }
+        }
+    }
+    /* A key frame that is not complete would be taken for the whole state. */
+    if (key_n && key_at > 0 && key_at + key_n == n && key_n < group0) n = key_at;
 
     const uint64_t want = BMAL_HEADER + n * BMAL_RECORD;
     if (want != (uint64_t)size) rc = bm_file_truncate(f, want);
