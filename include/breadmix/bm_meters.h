@@ -1,9 +1,11 @@
 /*
  * bm_meters.h - one snapshot of every level meter.
  *
- * SHARED, FROZEN (phase 1).  The mixer fills the peaks, the engine stamps
- * the snapshot and pushes it through a ring about 30 times a second, the
- * server turns it into the binary meter frame of docs/PROTOCOL.md.
+ * SHARED, FROZEN (phase 1; phase b appended the RMS and clip fields).  The
+ * mixer fills the levels, the engine stamps the snapshot and pushes it
+ * through a ring about 30 times a second, the server turns it into the
+ * binary meter frame of docs/PROTOCOL.md (version 1 of that frame carries
+ * the peaks only).
  */
 #ifndef BREADMIX_BM_METERS_H
 #define BREADMIX_BM_METERS_H
@@ -35,6 +37,26 @@ typedef struct bm_meter_snapshot {
     float track_out[BM_MAX_TRACKS][2];
     float bus_out[BM_MAX_BUSES][2];     /* after the bus fader */
     float master_out[2];                /* after the master fader */
+
+    /*
+     * RMS at the same four places, same layout: the square root of the
+     * mean of the squared samples over the frames processed since the
+     * previous snapshot (linear, a full-scale sine reads 0.7071).
+     */
+    float track_in_rms[BM_MAX_TRACKS][2];
+    float track_out_rms[BM_MAX_TRACKS][2];
+    float bus_out_rms[BM_MAX_BUSES][2];
+    float master_out_rms[2];
+
+    /*
+     * Clip detection at the same four places: how many samples since the
+     * previous snapshot were beyond full scale (|x| > 1.0).  Not zero
+     * exactly when the peak is above 1.0.
+     */
+    uint32_t track_in_clip[BM_MAX_TRACKS][2];
+    uint32_t track_out_clip[BM_MAX_TRACKS][2];
+    uint32_t bus_out_clip[BM_MAX_BUSES][2];
+    uint32_t master_out_clip[2];
 } bm_meter_snapshot;
 
 #ifdef __cplusplus
