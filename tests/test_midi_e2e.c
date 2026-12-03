@@ -43,7 +43,7 @@ static bool setup(fixture *f)
     d.in_channels[0] = TRACKS;
     f->audio = bm_audio_dummy_create(&d);
     f->midi = bm_midi_dummy_create();
-    bm_app_config ac = { f->audio, f->midi, f->dir };
+    bm_app_config ac = { f->audio, f->midi, f->dir, NULL };
     f->app = bm_app_create(&ac);
     if (!f->app) return false;
     for (int i = 0; i < TRACKS; i++) {

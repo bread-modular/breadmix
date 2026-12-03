@@ -434,6 +434,14 @@ dialog::backdrop { background: #0009; }
 .sesslist .slotrow { border-color: var(--line); background: var(--surface-0); }
 .sesslist .slotrow.sel { border-color: var(--accent); }
 .sesslist .slotrow:hover { border-color: var(--text-muted); }
+.sesslist.busy { opacity: 0.5; pointer-events: none; }
+.folders { min-height: 120px; align-content: start; }
+.folders .slotrow { grid-template-columns: minmax(0, 1fr) auto; padding: 4px 8px; }
+.folders .slotrow .slotsum { grid-column: auto; }
+.folders .slotrow.session .slotsum { color: var(--accent); }
+.pathrow { display: flex; gap: 6px; align-items: center; justify-content: space-between; }
+.pathrow input { flex: 1; min-width: 0; }
+.dbtns .grow { flex: 1; }
 
 /* ---- less room: the bar sheds words before numbers */
 @media (max-width: 1400px) { #viewSeg button { font-size: 0; padding: 0 6px; } #viewSeg button::after { font-size: 11px; } #viewMixer::after { content: "MIX"; } #viewArrange::after { content: "ARR"; } #auto { font-size: 0; } #auto::after { content: "AUTO"; font-size: 11px; } #auto, #viewSeg button { display: inline-flex; align-items: center; justify-content: center; text-box: normal; } #modeSeg button { padding: 0 6px; } }

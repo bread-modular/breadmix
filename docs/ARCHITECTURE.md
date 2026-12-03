@@ -905,7 +905,8 @@ its clock. Everything that changes state goes through `bm_app`. Besides
 `bm_app` the server uses only: the read-only listings `bm_session_list` and
 `bm_session_list_takes` (its own module; no state involved), `bm_json`, the
 platform layer, plain file reads under the web root and under the open
-session's directory (`/api/takes/<n>/automation.mid`), and `bm_arrange`
+session's directory (`/api/takes/<n>/automation.mid`), the names of folders
+for the page's folder picker (`dir.list`, `src/server/dirs.c`), and `bm_arrange`
 (section 18). It never calls the
 engine, a backend, the mixer, the recorder, playback, MIDI or automation.
 

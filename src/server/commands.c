@@ -19,7 +19,7 @@
 enum {
     THEN_STATE = 1u << 0, THEN_TRANSPORT = 1u << 1, THEN_MIDI = 1u << 2, THEN_STATUS = 1u << 3,
     THEN_DEVICES = 1u << 4, THEN_TAKES = 1u << 5, THEN_SESSIONS = 1u << 6, THEN_PONG = 1u << 7,
-    THEN_TAKE_MIX = 1u << 8
+    THEN_TAKE_MIX = 1u << 8, THEN_DIRS = 1u << 9
 };
 
 typedef struct cmd {
@@ -36,6 +36,8 @@ typedef struct cmd {
     bm_strip_kind  kind;
     bm_param       param;
     uint32_t       strip_id, bus_id;
+    /* cmd_dir_list */
+    bm_dirs        dirs;
 } cmd;
 
 static int explain(cmd *k, int rc, const char *fmt, ...) BM_PRINTF(3, 4);
@@ -744,6 +746,43 @@ static int cmd_session_save(cmd *k)
     return rc == BM_ERR_STATE ? explain(k, rc, "no session is open") : rc;
 }
 
+/* The folders in "path" (default: the sessions root, or the home
+ * directory while that is not there yet), for the page's folder picker. */
+static int cmd_dir_list(cmd *k)
+{
+    char where[BM_PATH_LEN];
+    const char *path = NULL;
+    const bool given = bm_json_get(k->msg, "path") != NULL;
+    int rc = given ? get_str(k, k->msg, "path", &path) : BM_OK;
+    if (rc != BM_OK) return rc;
+    if (given && path[0] != '/') return explain(k, BM_ERR_INVALID, "\"path\" must be an absolute path");
+    if (!given) {
+        bm_app_get_sessions_root(k->s->app, where, sizeof where);
+        bm_fs_info info;
+        if ((bm_fs_stat(where, &info) != BM_OK || !info.is_dir) &&
+            bm_fs_home(where, sizeof where) != BM_OK)
+            bm_strlcpy(where, "/", sizeof where);
+        path = where;
+    }
+    rc = bm_dirs_read(path, &k->dirs);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no such folder");
+    if (rc == BM_ERR_INVALID) return explain(k, rc, "this is not a folder");
+    if (rc == BM_ERR_ACCESS) return explain(k, rc, "the daemon may not look into this folder");
+    if (rc == BM_OK) k->then = THEN_DIRS;
+    return rc;
+}
+
+static int cmd_session_root(cmd *k)
+{
+    const char *dir;
+    int rc = get_dir(k, &dir);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_set_sessions_root(k->s->app, dir);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no such folder");
+    if (rc == BM_ERR_INVALID) return explain(k, rc, "this cannot be the sessions folder");
+    return rc;
+}
+
 static int cmd_session_close(cmd *k)
 {
     return explain_state(k, bm_app_session_close(k->s->app), false, false);
@@ -804,6 +843,8 @@ static const struct {
     { "midi.learn.cancel", cmd_midi_learn_cancel },
     { "midi.unmap", cmd_midi_unmap },
     { "session.list", cmd_session_list },
+    { "session.root", cmd_session_root },
+    { "dir.list", cmd_dir_list },
     { "session.new", cmd_session_new },
     { "session.open", cmd_session_open },
     { "session.save", cmd_session_save },
@@ -941,7 +982,10 @@ void bm_server_command(bm_server *s, bm_conn *c, const char *text, size_t len)
             } else {
                 if (seq) send_ack(&k, seq);
                 if (k.clamped) after_clamped_param(&k);
-                if (k.then & THEN_PONG) {
+                if (k.then & THEN_DIRS) {
+                    bm_msg_dirs(s, &k.dirs);
+                    bm_conn_send_json(s, c, no_topic);
+                } else if (k.then & THEN_PONG) {
                     bm_json_out *o = s->json;
                     bm_json_out_clear(o);
                     bm_json_begin_object(o);
@@ -956,6 +1000,7 @@ void bm_server_command(bm_server *s, bm_conn *c, const char *text, size_t len)
                     send_then(s, c, k.then);
                 }
             }
+            bm_dirs_free(&k.dirs);
         }
     }
     bm_json_free(msg);

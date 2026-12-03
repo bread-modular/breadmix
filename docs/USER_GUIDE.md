@@ -255,12 +255,22 @@ More detail: [PROTOCOL.md, section 5.5](PROTOCOL.md#55-midi).
 A session is a directory. It holds the mixer settings, the MIDI bindings, the
 choice of sound cards, and the takes.
 
-- **New…** makes one. The name becomes a directory under `~/BreadMix`. (Start the
-  daemon with `--sessions DIR` for another place, or use "Another folder" in the
-  dialog.) The sample rate and bit depth are chosen here. The new session starts with
-  the mixer as it is.
+- **Sessions folder** (Change…) is where new sessions are made and where Open
+  looks, `~/BreadMix` at first. Change… shows the folders of the computer the
+  daemon runs on (not those of the browser's machine): click a folder to go
+  into it, **Up** and **Home** to move, or type a path and press Enter; **Use
+  this folder** takes the one shown. Folders that hold a session are marked.
+  The daemon remembers the choice in `~/.config/breadmix/sessions-root`
+  (`$XDG_CONFIG_HOME/breadmix/` when that is set) and
+  starts with it again, unless it is started with `--sessions DIR`, which wins.
+- **New…** makes one. The name becomes a directory in the sessions folder;
+  **Change…** in the dialog picks another folder for this one session. The
+  sample rate and bit depth are chosen here. The new session starts with the
+  mixer as it is.
 - **Open…** opens one and loads its mixer settings. They replace what is on the page,
-  and the engine restarts with the session's sound cards.
+  and the engine restarts with the session's sound cards. The list shows the
+  sessions in the sessions folder; **Another folder…** finds one elsewhere (a
+  click on a marked folder opens it).
 - **Save** writes the mixer settings now.
 - **Close** saves and closes. The session's tracks go from the page and the mixer is
   as on a fresh start: no tracks, two buses, the master at 0 dB, no MIDI bindings.

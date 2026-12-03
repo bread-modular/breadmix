@@ -64,7 +64,8 @@ typedef struct take_strip {
 
 struct bm_app {
     bm_app_config cfg;
-    char          sessions_root[BM_PATH_LEN];
+    char          sessions_root[BM_PATH_LEN];   /* written under lock and vlock */
+    char          root_file[BM_PATH_LEN];       /* "" = none */
     bm_mutex     *lock, *vlock, *evlock;
     bm_model      model;
 
@@ -1511,6 +1512,23 @@ static void destroy_locks(bm_app *a)
         if (m[i]) bm_mutex_destroy(m[i]);
 }
 
+/* The sessions root remembered in `file`: its first line, an absolute
+ * path.  false when there is none. */
+static bool read_root_file(const char *file, char *out, size_t outlen)
+{
+    char *text = NULL;
+    size_t len = 0;
+    if (!file || !*file || bm_fs_read_all(file, &text, &len, BM_PATH_LEN) != BM_OK) return false;
+    const size_t n = strcspn(text, "\r\n");
+    bool ok = n > 0 && text[0] == '/' && n < outlen;
+    if (ok) {
+        memcpy(out, text, n);
+        out[n] = '\0';
+    }
+    free(text);
+    return ok;
+}
+
 bm_app *bm_app_create(const bm_app_config *cfg)
 {
     if (!cfg || !cfg->audio) return NULL;
@@ -1530,8 +1548,12 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     a->automation_replay = true;
     a->group = malloc(GROUP_MAX * sizeof *a->group);    /* without it: one by one */
 
+    if (cfg->root_file) bm_strlcpy(a->root_file, cfg->root_file, sizeof a->root_file);
+    a->cfg.root_file = a->root_file;
     if (cfg->sessions_root && *cfg->sessions_root) {
         bm_strlcpy(a->sessions_root, cfg->sessions_root, sizeof a->sessions_root);
+    } else if (read_root_file(a->root_file, a->sessions_root, sizeof a->sessions_root)) {
+        /* chosen before, in the page */
     } else {
         char home[BM_PATH_LEN];
         if (bm_fs_home(home, sizeof home) != BM_OK ||
@@ -2463,9 +2485,47 @@ int bm_app_take_reset(bm_app *a)
  * Sessions
  * --------------------------------------------------------------------- */
 
-const char *bm_app_sessions_root(bm_app *a)
+void bm_app_get_sessions_root(bm_app *a, char *out, size_t outlen)
 {
-    return a->sessions_root;   /* constant after create */
+    if (!out || outlen == 0) return;
+    bm_mutex_lock(a->vlock);
+    bm_strlcpy(out, a->sessions_root, outlen);
+    bm_mutex_unlock(a->vlock);
+}
+
+int bm_app_set_sessions_root(bm_app *a, const char *dir)
+{
+    char root[BM_PATH_LEN];
+    if (!dir || dir[0] != '/' || !bm_strlcpy(root, dir, sizeof root)) return BM_ERR_INVALID;
+    for (size_t n = strlen(root); n > 1 && root[n - 1] == '/'; n--) root[n - 1] = '\0';
+    for (const char *p = root; *p; p++)
+        if ((unsigned char)*p < 0x20) return BM_ERR_INVALID;   /* one line in root_file */
+    bm_fs_info info;
+    int rc = bm_fs_stat(root, &info);
+    if (rc != BM_OK) return rc;
+    if (!info.is_dir) return BM_ERR_INVALID;
+
+    bm_mutex_lock(a->lock);
+    bm_mutex_lock(a->vlock);
+    bm_strlcpy(a->sessions_root, root, sizeof a->sessions_root);
+    a->model.revision++;   /* every `state` has a revision of its own */
+    bm_mutex_unlock(a->vlock);
+    if (a->root_file[0]) {
+        char parent[BM_PATH_LEN], line[BM_PATH_LEN + 1];
+        bm_strlcpy(parent, a->root_file, sizeof parent);
+        char *slash = strrchr(parent, '/');
+        if (slash && slash != parent) *slash = '\0';
+        const int n = snprintf(line, sizeof line, "%s\n", root);
+        int wrc = slash && slash != parent ? bm_fs_mkdir_p(parent) : BM_OK;
+        if (wrc == BM_OK) wrc = bm_fs_write_atomic(a->root_file, line, (size_t)n);
+        if (wrc != BM_OK)
+            notice_locked(a, BM_LOG_WARN, "The sessions folder could not be remembered in %s (%s); "
+                          "it is back to the old one when the daemon starts again",
+                          a->root_file, bm_strerror(wrc));
+    }
+    emit_type_locked(a, BM_APP_EVT_STATE);
+    bm_mutex_unlock(a->lock);
+    return BM_OK;
 }
 
 static void session_name_from_dir(const char *dir, char *name, size_t namelen)

@@ -133,7 +133,8 @@ reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
 
 ```json
 {"op":"state","rev":17,
- "session":{"open":true,"name":"Friday rehearsal","dir":"/home/user/BreadMix/Friday rehearsal"},
+ "session":{"open":true,"name":"Friday rehearsal","dir":"/home/user/BreadMix/Friday rehearsal",
+            "root":"/home/user/BreadMix"},
  "engine":{"running":true,"backend":"alsa",
            "sample_rate":48000,"bit_depth":24,"block_frames":256,
            "master":{"device":"alsa:Scarlett18i20:0","in_channels":0},
@@ -156,6 +157,8 @@ reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
 
 - `rev`: the model's revision. It changes with every `state`; meter frames
   carry it (section 6).
+- `session.root`: the sessions folder (`hello.sessions_root` is the one at
+  connect time); `session.root` changes it.
 - `tracks` and `buses` are in display order, left to right.
 - `engine.master`, `extra`, `out`, `sample_rate`, `bit_depth`,
   `block_frames` are the settings (`bm_settings`); `device` `""` means the
@@ -350,7 +353,23 @@ be read.
 `pos`: where the take starts on the session timeline (as `pos` in 9.1;
 added in phase g).
 
-`sessions` is newest first, `takes` in ascending number. `recovered`: the
+`sessions` is newest first, `takes` in ascending number.
+
+`dirs` answers `dir.list`, to the asking client only: the folders in `path`,
+for the page's folder picker.
+
+```json
+{"op":"dirs","path":"/home/user","parent":"/home","home":"/home/user","root":"/home/user/BreadMix",
+ "dirs":[{"name":"BreadMix","session":false},{"name":"Gig","session":true}],"more":false}
+```
+
+`path` is absolute, without `.`, `..` and doubled slashes (taken out by the
+text, as a page walks); `parent` is `null` at `/`. `dirs` are by name, upper
+and lower case alike; folders whose name begins with a dot, is not UTF-8 or
+holds control characters are left out, and files are never listed.
+`session`: the folder holds a `session.json`. At most 2000 folders; `more` is
+`true` when there were more. `home` and `root` are the daemon's home and
+sessions folder, for shortcuts. `recovered`: the
 take was cut short by a crash and repaired (its end is missing).
 `recording`: unfinished and not yet repaired, or being recorded now.
 
@@ -600,11 +619,18 @@ server accepts any parameter of section 4.3 except `source` and `arm`.
 | `session.open` | `dir` | `bm_app_session_open` | `state`, `midi`, `transport`, `takes`; a `notice` if takes were repaired |
 | `session.save` | — | `bm_app_session_save` | — |
 | `session.close` | — | `bm_app_session_close` | `state`, `midi`, `takes` |
+| `session.root` | `dir` (absolute path of an existing folder) | `bm_app_set_sessions_root` | `state` (to everyone) |
+| `dir.list` | `path`? (absolute; default the sessions folder, or home while that does not exist) | — (the server reads the folder) | `dirs` (to the asking client) |
 
 Errors: `state` (transport not stopped; `save` with no session open),
 `exists` (`new`: the directory already holds something), `not_found`,
 `access`, `invalid` (a `name` with a slash, a relative `dir`),
-`bad_request` (neither `name` nor `dir`).
+`bad_request` (neither `name` nor `dir`). `session.root` and `dir.list`:
+`not_found` (no such folder), `invalid` (not a folder, a relative path),
+`access` (`dir.list`: the daemon may not read it). `session.root` is
+allowed at any time, also while recording: it only changes where `new` by
+`name` and `session.list` look. The daemon remembers it across restarts
+(`~/.config/breadmix/sessions-root`) unless started with `--sessions`.
 
 The session is also saved without being asked: when a take starts, when it
 stops, when the session is closed, when another one is opened or made, and when
@@ -731,7 +757,7 @@ does where the text above leaves room, so that a client can rely on it.
 - What waits for a slow client: a newer `state`, `transport`, `midi`,
   `devices`, `status`, `takes` or `param` (of the same parameter) replaces an
   older one that has not been started, and takes the place at the end.
-  `ack`, `error`, `notice`, `sessions` and `pong` are never dropped. A client
+  `ack`, `error`, `notice`, `sessions`, `dirs` and `pong` are never dropped. A client
   with more than 2 MiB waiting, or that takes nothing for 30 s, is
   disconnected.
 - Meter frames that are not sent one for one (more than 30 a second) are

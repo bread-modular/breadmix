@@ -31,7 +31,7 @@ static bool setup(fixture *f)
     d.n_devices = 1;
     d.in_channels[0] = 2;
     f->audio = bm_audio_dummy_create(&d);
-    bm_app_config ac = { f->audio, NULL, f->root };
+    bm_app_config ac = { f->audio, NULL, f->root, NULL };
     f->app = bm_app_create(&ac);
     if (!f->app || bm_app_session_new(f->app, "s", 48000, 24) != BM_OK) return false;
     snprintf(f->session, sizeof f->session, "%s/s", f->root);

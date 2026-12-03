@@ -5,10 +5,12 @@
  * asserted here: a test must not expect BM_ERR_NOT_IMPLEMENTED.
  */
 #include "bm_test.h"
+#include "bm_test_util.h"
 
 #include "breadmix/bm_app.h"
 #include "breadmix/bm_audio_dummy.h"
 #include "breadmix/bm_platform.h"
+#include "breadmix/bm_util.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -27,7 +29,7 @@ static bool fixture_open(fixture *f, bm_dummy_pace pace)
     opt.pace = pace;
     opt.signal = BM_DUMMY_SIG_COUNTER;
     f->audio = bm_audio_dummy_create(&opt);
-    bm_app_config cfg = { f->audio, NULL, "/nonexistent/breadmix-sessions" };
+    bm_app_config cfg = { f->audio, NULL, "/nonexistent/breadmix-sessions", NULL };
     f->app = bm_app_create(&cfg);
     f->model = malloc(sizeof *f->model);
     return f->audio && f->app && f->model;
@@ -66,13 +68,15 @@ static int drain(fixture *f, bm_app_event_type type, bm_app_event *last)
 BM_TEST(app_create)
 {
     BM_CHECK(bm_app_create(NULL) == NULL);
-    bm_app_config none = { NULL, NULL, NULL };
+    bm_app_config none = { NULL, NULL, NULL, NULL };
     BM_CHECK(bm_app_create(&none) == NULL);
     bm_app_destroy(NULL);
 
     fixture f;
     BM_REQUIRE(fixture_open(&f, BM_DUMMY_PACE_MANUAL));
-    BM_CHECK_STR(bm_app_sessions_root(f.app), "/nonexistent/breadmix-sessions");
+    char root[BM_PATH_LEN];
+    bm_app_get_sessions_root(f.app, root, sizeof root);
+    BM_CHECK_STR(root, "/nonexistent/breadmix-sessions");
     BM_CHECK(!bm_app_engine_running(f.app));
 
     bm_app_get_model(f.app, f.model);
@@ -93,10 +97,11 @@ BM_TEST(app_create)
 
     /* Default sessions root: under the home directory. */
     bm_audio_backend *audio = bm_audio_dummy_create(NULL);
-    bm_app_config dflt = { audio, NULL, NULL };
+    bm_app_config dflt = { audio, NULL, NULL, NULL };
     bm_app *app = bm_app_create(&dflt);
     BM_REQUIRE(app != NULL);
-    BM_CHECK(strstr(bm_app_sessions_root(app), "BreadMix") != NULL);
+    bm_app_get_sessions_root(app, root, sizeof root);
+    BM_CHECK(strstr(root, "BreadMix") != NULL);
     bm_app_destroy(app);
     audio->vt->destroy(audio);
 }
@@ -440,7 +445,7 @@ BM_TEST(app_with_midi_backend)
     bm_audio_backend *audio = bm_audio_dummy_create(NULL);
     bm_midi_backend *midi = bm_midi_backend_create("dummy");
     BM_REQUIRE(audio && midi);
-    bm_app_config cfg = { audio, midi, "/nonexistent/breadmix-sessions" };
+    bm_app_config cfg = { audio, midi, "/nonexistent/breadmix-sessions", NULL };
     bm_app *app = bm_app_create(&cfg);
     BM_REQUIRE(app != NULL);
 
@@ -552,8 +557,86 @@ BM_TEST(app_many_threads)
     fixture_close(&f);
 }
 
+/* The sessions folder chosen at run time: checked, announced, remembered
+ * in root_file and found there by the next start, unless one is given. */
+BM_TEST(app_sessions_root)
+{
+    char dir[512], a[BM_PATH_LEN], b[BM_PATH_LEN], file[BM_PATH_LEN], root[BM_PATH_LEN];
+    BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "approot"));
+    BM_REQUIRE(bm_path_join(a, sizeof a, dir, "a") && bm_path_join(b, sizeof b, dir, "b"));
+    BM_REQUIRE(bm_path_join(file, sizeof file, dir, "config/breadmix/sessions-root"));
+    BM_REQUIRE(bm_fs_mkdir_p(a) == BM_OK && bm_fs_mkdir_p(b) == BM_OK);
+
+    bm_audio_backend *audio = bm_audio_dummy_create(NULL);
+    bm_app_config cfg = { audio, NULL, a, file };
+    bm_app *app = bm_app_create(&cfg);
+    BM_REQUIRE(app != NULL);
+    bm_app_event ev[8];
+    while (bm_app_poll(app, ev, 8) > 0) {}
+
+    BM_CHECK_EQ_I(bm_app_set_sessions_root(app, "relative"), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_app_set_sessions_root(app, NULL), BM_ERR_INVALID);
+    char missing[BM_PATH_LEN];
+    BM_REQUIRE(bm_path_join(missing, sizeof missing, dir, "missing"));
+    BM_CHECK_EQ_I(bm_app_set_sessions_root(app, missing), BM_ERR_NOT_FOUND);
+    bm_app_get_sessions_root(app, root, sizeof root);
+    BM_CHECK_STR(root, a);
+    BM_CHECK_EQ_I(bm_app_poll(app, ev, 8), 0);
+
+    char slashed[BM_PATH_LEN + 2];
+    snprintf(slashed, sizeof slashed, "%s//", b);
+    BM_CHECK_EQ_I(bm_app_set_sessions_root(app, slashed), BM_OK);
+    bm_app_get_sessions_root(app, root, sizeof root);
+    BM_CHECK_STR(root, b);
+    BM_CHECK_EQ_I(bm_app_poll(app, ev, 8), 1);
+    BM_CHECK_EQ_I(ev[0].type, BM_APP_EVT_STATE);
+
+    /* A bare name goes there now. */
+    BM_CHECK_EQ_I(bm_app_session_new(app, "s", 0, 0), BM_OK);
+    char made[BM_PATH_LEN];
+    bm_fs_info info;
+    BM_REQUIRE(bm_path_join(made, sizeof made, b, "s/session.json"));
+    BM_CHECK_EQ_I(bm_fs_stat(made, &info), BM_OK);
+    bm_app_destroy(app);
+
+    /* Without --sessions the next start takes the remembered one ... */
+    cfg.sessions_root = NULL;
+    app = bm_app_create(&cfg);
+    BM_REQUIRE(app != NULL);
+    bm_app_get_sessions_root(app, root, sizeof root);
+    BM_CHECK_STR(root, b);
+    bm_app_destroy(app);
+    /* ... and with it, the one given. */
+    cfg.sessions_root = a;
+    app = bm_app_create(&cfg);
+    BM_REQUIRE(app != NULL);
+    bm_app_get_sessions_root(app, root, sizeof root);
+    BM_CHECK_STR(root, a);
+
+    /* A root_file that cannot be written: a notice, and the root changes. */
+    bm_app_destroy(app);
+    char blocked[BM_PATH_LEN];
+    BM_REQUIRE(bm_path_join(blocked, sizeof blocked, made, "x"));   /* under a file */
+    cfg.root_file = blocked;
+    app = bm_app_create(&cfg);
+    BM_REQUIRE(app != NULL);
+    while (bm_app_poll(app, ev, 8) > 0) {}
+    bm_log_set_level(BM_LOG_ERROR);
+    BM_CHECK_EQ_I(bm_app_set_sessions_root(app, b), BM_OK);
+    bm_log_set_level(BM_LOG_INFO);
+    int n = bm_app_poll(app, ev, 8), notices = 0;
+    for (int i = 0; i < n; i++) notices += ev[i].type == BM_APP_EVT_NOTICE;
+    BM_CHECK_EQ_I(notices, 1);
+    bm_app_get_sessions_root(app, root, sizeof root);
+    BM_CHECK_STR(root, b);
+    bm_app_destroy(app);
+    audio->vt->destroy(audio);
+    bm_test_rmtree(dir);
+}
+
 BM_TEST_MAIN("app",
              BM_CASE(app_create),
+             BM_CASE(app_sessions_root),
              BM_CASE(app_params_and_events),
              BM_CASE(app_strips),
              BM_CASE(app_engine_lifecycle),

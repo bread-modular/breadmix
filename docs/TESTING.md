@@ -103,7 +103,7 @@ compiler. Node 22 and Firefox are used when they are there.
      | `transport.js`, `modes.js` | `browser.mjs`, `transport.mjs` |
      | `drag.js` (seek line, ruler, overview, lane grips) | `browser.mjs`, `transport.mjs`, `arrange.mjs` |
      | `arrange.js`, `raster.js`, `tiles.js`, `timeline.js`, `selection.js` | `browser.mjs`, `arrange.mjs` |
-     | `strips.js`, `panel.js` (the mixer view) | `browser.mjs`, `acceptance.mjs` |
+     | `strips.js`, `panel.js`, `folders.js` (the mixer view, the side panel) | `browser.mjs`, `acceptance.mjs` |
      | `controls.js`, `meters.js` (both views) | `browser.mjs`, `arrange.mjs`, `acceptance.mjs` |
      | anything else: `index.html`, `style.css`, `main.js`, `client.js`, `protocol.js`, `store.js`, `ui.js`, `levels.js`, new files | all four |
 

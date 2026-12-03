@@ -8,6 +8,7 @@
  *   commands.c   client -> server messages -> bm_app calls
  *   messages.c   server -> client messages
  *   arrange_routes.c   the arrangement view (PROTOCOL.md 9)
+ *   dirs.c       the folders of the disk, for the page's folder picker
  *
  * Everything here runs on the server thread.
  */
@@ -218,6 +219,30 @@ void bm_msg_version(bm_server *s);
 /* bm_app_get_status, keeping the highest load between two `status`
  * messages however often it is asked in between. */
 void bm_server_get_status(bm_server *s, bm_status *st);
+
+/* ---- dirs.c ------------------------------------------------------------------ */
+
+typedef struct bm_dir_entry {
+    char name[256];
+    bool session;      /* it holds a session.json */
+} bm_dir_entry;
+
+typedef struct bm_dirs {
+    char          path[BM_PATH_LEN];   /* absolute, without "." and ".." */
+    bm_dir_entry *e;                   /* by name */
+    size_t        n;
+    bool          more;                /* there were more than were listed */
+} bm_dirs;
+
+/* `path` absolute, written without "//", "." and ".." (by the text alone,
+ * as a page walks up and down).  BM_ERR_INVALID when it is not. */
+int bm_dirs_normalise(const char *path, char *out, size_t outlen);
+/* The visible folders in `path`.  BM_ERR_NOT_FOUND, BM_ERR_INVALID (not a
+ * folder, a relative path), BM_ERR_ACCESS; bm_dirs_free afterwards. */
+int bm_dirs_read(const char *path, bm_dirs *d);
+void bm_dirs_free(bm_dirs *d);
+/* messages.c: the `dirs` message of a listing. */
+void bm_msg_dirs(bm_server *s, const bm_dirs *d);
 
 /* ---- commands.c -------------------------------------------------------------- */
 

@@ -1448,7 +1448,7 @@ static bool take_start(take_rig *r)
     bm_log_set_level((bm_log_level)-1);
     if (!bm_test_tmpdir(r->root, sizeof r->root, "alsatake")) return false;
     r->audio = bm_audio_alsa_create();
-    bm_app_config cfg = { r->audio, NULL, r->root };
+    bm_app_config cfg = { r->audio, NULL, r->root, NULL };
     r->app = bm_app_create(&cfg);
     if (!r->audio || !r->app) return false;
     if (bm_app_session_new(r->app, "s", 48000, 24) != BM_OK) return false;

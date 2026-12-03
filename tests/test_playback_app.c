@@ -82,7 +82,7 @@ static bool afix_open(afix *f, bm_dummy_pace pace)
     opt.signal = BM_DUMMY_SIG_SILENCE;
     opt.capture_frames = pace == BM_DUMMY_PACE_MANUAL ? CAPTURE : 0;
     f->audio = bm_audio_dummy_create(&opt);
-    bm_app_config cfg = { f->audio, NULL, f->root };
+    bm_app_config cfg = { f->audio, NULL, f->root, NULL };
     f->app = bm_app_create(&cfg);
     f->model = malloc(sizeof *f->model);
     if (!f->audio || !f->app || !f->model) return false;

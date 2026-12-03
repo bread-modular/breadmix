@@ -388,6 +388,55 @@ try {
     await f.until(`document.querySelectorAll("#tracks .strip").length === 0 && document.querySelectorAll("#buses .strip").length === 2`, "the default mixer");
     is(await f.eval(`[breadmix.store.state.tracks.length, breadmix.store.state.buses.map((b) => b.name), breadmix.store.state.master.gain]`), [0, ["Bus 1", "Bus 2"], 0], "no tracks, the default buses");
   });
+  await step("sessions folder: chosen on the daemon's disk, used by New and Open", async () => {
+    const pick = "dialog:last-of-type", row = (path) => `${pick} .folders .slotrow[title="${path}"]`;
+    const showing = (path) => f.until(`document.querySelector("${pick} .pathrow input")?.value === ${JSON.stringify(path)} && !document.querySelector("${pick} .folders.busy")`, `the picker at ${path}`);
+    await shows(`document.getElementById("sRootDir").textContent`, "/home/user/BreadMix", "the folder in the panel");
+    await f.click("#sRoot");
+    await showing("/home/user/BreadMix");
+    ok(await f.eval(`document.querySelector('${row("/home/user/BreadMix/Album sketches")}').classList.contains("session")`), "sessions are marked");
+    await f.click(`${pick} .pathrow .btn`);                                         // Up
+    await showing("/home/user");
+    is(await f.eval(`[...document.querySelectorAll("${pick} .folders .slotname")].map((n) => n.textContent)`), ["BreadMix", "Documents", "Music"], "hidden folders left out, by name");
+    await f.click(row("/home/user/Music"));
+    await showing("/home/user/Music");
+    await f.click(row("/home/user/Music/Stems"));
+    await showing("/home/user/Music/Stems");
+    await f.shot(join(shots, "session-folder.png"));
+    await f.click(`${pick} .btn.primary`);
+    await f.until(`breadmix.store.state.session.root === "/home/user/Music/Stems" && document.getElementById("sRootDir").textContent === "/home/user/Music/Stems" && !document.querySelector("dialog")`);
+
+    // New, in a folder typed into the picker
+    await f.click("#sNew");
+    await f.click("dialog .pathrow .mini");
+    await showing("/home/user/Music/Stems");
+    await f.eval(`document.querySelector("${pick} .pathrow input").select()`);
+    await f.type("/nowhere"); await f.key("Enter");
+    await f.until(`document.querySelector("${pick} .derr").textContent === "there is no such folder"`, "a folder that is not there");
+    await f.eval(`document.querySelector("${pick} .pathrow input").select()`);
+    await f.type("/mnt/takes"); await f.key("Enter");
+    await showing("/mnt/takes");
+    await f.click(`${pick} .btn.primary`);
+    await f.until(`document.querySelectorAll("dialog").length === 1 && document.querySelector("dialog .path").textContent === "/mnt/takes"`);
+    await f.eval(`document.querySelector("dialog input").select()`);
+    await f.type("Gig"); await f.key("Enter");
+    await f.until(`breadmix.store.state.session.dir === "/mnt/takes/Gig" && !document.querySelector("dialog")`);
+
+    // Open, from another folder: a click on a session opens it
+    await f.click("#sOpen");
+    await f.until(`document.querySelector("dialog .pempty")?.textContent === "No sessions here yet."`, "none in the new folder");
+    await f.click("dialog .dbtns .btn");
+    await showing("/home/user/Music/Stems");
+    await f.eval(`document.querySelector("${pick} .pathrow input").select()`);
+    await f.type("/home/user/BreadMix"); await f.key("Enter");
+    await showing("/home/user/BreadMix");
+    await f.click(row("/home/user/BreadMix/Album sketches"));
+    await f.until(`breadmix.store.state.session.name === "Album sketches" && !document.querySelector("dialog")`);
+    await f.eval(`breadmix.run("session.root", { dir: "/home/user/BreadMix" }, "x")`);
+    await f.until(`document.getElementById("sRootDir").textContent === "/home/user/BreadMix"`);
+    await f.click("#sClose");
+    await f.until("!breadmix.store.state.session.open");
+  });
   await step("status panel", async () => {
     await f.eval("breadmix.mock.xruns = 3, breadmix.mock.dropped = 512, breadmix.mock.freeBytes = 4e8, 1");
     await f.click("#sCpu");

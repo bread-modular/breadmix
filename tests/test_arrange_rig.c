@@ -43,7 +43,7 @@ static bool daemon_open(daemon *d, const char *sessions, const char *web, unsign
     o.n_devices = 1;
     o.in_channels[0] = (uint16_t)(n_tracks + 1);
     d->audio = bm_audio_dummy_create(&o);
-    bm_app_config ac = { d->audio, NULL, sessions };
+    bm_app_config ac = { d->audio, NULL, sessions, NULL };
     d->app = bm_app_create(&ac);
     if (!d->app) return false;
     for (unsigned i = 0; i < n_tracks; i++) {

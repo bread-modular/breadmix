@@ -48,7 +48,11 @@ typedef struct bm_app_config {
     bm_audio_backend *audio;         /* required; not owned */
     bm_midi_backend  *midi;          /* may be NULL; not owned */
     const char       *sessions_root; /* where sessions live by default; */
-                                     /* NULL = "<home>/BreadMix" */
+                                     /* NULL = the one in root_file, or */
+                                     /* else "<home>/BreadMix" */
+    const char       *root_file;     /* remembers the sessions root chosen */
+                                     /* with bm_app_set_sessions_root     */
+                                     /* across restarts; NULL = nowhere   */
 } bm_app_config;
 
 /* Creates the controller with an empty default model (bm_model_init) and
@@ -315,8 +319,16 @@ int bm_app_take_reset(bm_app *app);
  * Transport must be stopped.  Each success queues a BM_APP_EVT_STATE.
  */
 
-/* The default directory for sessions (config or "<home>/BreadMix"). */
-const char *bm_app_sessions_root(bm_app *app);
+/* The default directory for sessions (config, root_file or
+ * "<home>/BreadMix"), copied into `out` (BM_PATH_LEN is enough). */
+void bm_app_get_sessions_root(bm_app *app, char *out, size_t outlen);
+
+/* Makes `dir`, an absolute path of an existing directory, the sessions
+ * root, and writes it to the config's root_file (a failure there is a
+ * notice, not an error).  Allowed at any time: it only changes where
+ * sessions are made by name and listed.  Queues BM_APP_EVT_STATE.
+ * BM_ERR_INVALID (relative, too long, not a directory), BM_ERR_NOT_FOUND. */
+int bm_app_set_sessions_root(bm_app *app, const char *dir);
 
 /* Creates a session directory from the current model with the given format
  * and makes it the open session.  `dir` absolute, or a bare name that is

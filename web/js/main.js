@@ -233,6 +233,7 @@ function onMessage(r, m) {
     }
     case "takes": transport.takes(); modes.update(); panel.takes(); arrange.transport(); break;
     case "sessions": panel.onSessions?.(m); break;
+    case "dirs": app.onDirs?.(m); break;
     case "notice": toast(m.msg, m.level); break;
   }
 }

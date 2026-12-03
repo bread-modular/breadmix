@@ -34,7 +34,7 @@ static bool setup(fixture *f)
     memset(&d, 0, sizeof d);
     d.signal = BM_DUMMY_SIG_SILENCE;
     f->audio = bm_audio_dummy_create(&d);
-    bm_app_config ac = { f->audio, NULL, f->root };
+    bm_app_config ac = { f->audio, NULL, f->root, NULL };
     f->app = bm_app_create(&ac);
     if (!f->audio || !f->app) return false;
     if (bm_app_session_new(f->app, "s", RATE, 24) != BM_OK) return false;
