@@ -35,13 +35,12 @@ typedef struct options {
     bool        list_devices;
     double      duration;      /* seconds of audio; 0 = until stopped */
     unsigned    tracks;
-    unsigned    inputs;        /* dummy backend; 0 = as many as tracks */
+    unsigned    inputs;        /* dummy backend; 0 = as many as tracks, 8 without */
     unsigned    cards;         /* dummy backend: how many cards it pretends to have */
     unsigned    rate;
     unsigned    block;
     unsigned    port;
     const char *midi_file;     /* dummy backend: bytes appended to it are MIDI input */
-    bool        tracks_given;
     bool        server;
     bool        exercise;
     bool        verbose;
@@ -61,8 +60,8 @@ static void usage(FILE *f)
         "  --device ID        clock master, drives the outputs   (default: the backend's)\n"
         "  --extra ID         a further input card, on its own clock; may be repeated\n"
         "  --duration SECS    stop after this much audio; 0 = run until Ctrl-C  (default: 0)\n"
-        "  --tracks N         tracks to create, 0..%d            (default: one per input, at most 8)\n"
-        "  --inputs N         dummy backend: input channels      (default: one per track)\n"
+        "  --tracks N         tracks to start with, 0..%d        (default: 0)\n"
+        "  --inputs N         dummy backend: input channels      (default: one per track, 8 without tracks)\n"
         "  --cards N          dummy backend: cards dummy:0 .. dummy:N-1, each with those inputs\n"
         "  --signal NAME      dummy backend: sine | counter | noise | impulse | silence\n"
         "  --rate HZ          sample rate                        (default: %u)\n"
@@ -129,7 +128,7 @@ static int parse_args(int argc, char **argv, options *o)
             took = true;
         }
         else if (!strcmp(a, "--duration")) { ok = parse_seconds(val, &o->duration); took = true; }
-        else if (!strcmp(a, "--tracks")) { ok = parse_unsigned(val, BM_MAX_TRACKS, &o->tracks); o->tracks_given = true; took = true; }
+        else if (!strcmp(a, "--tracks")) { ok = parse_unsigned(val, BM_MAX_TRACKS, &o->tracks); took = true; }
         else if (!strcmp(a, "--midi-file")) { o->midi_file = val; took = true; }
         else if (!strcmp(a, "--inputs")) { ok = parse_unsigned(val, BM_MAX_INPUTS, &o->inputs); took = true; }
         else if (!strcmp(a, "--cards")) { ok = parse_unsigned(val, BM_MAX_DEVICES, &o->cards) && o->cards > 0; took = true; }
@@ -196,7 +195,6 @@ int main(int argc, char **argv)
     o.mode = "realtime";
     o.signal = "sine";
     o.web_root = "web";
-    o.tracks = 8;
     o.rate = BM_DEFAULT_SAMPLE_RATE;
     o.block = BM_DEFAULT_BLOCK_FRAMES;
     o.port = BM_DEFAULT_PORT;
@@ -243,7 +241,7 @@ int main(int argc, char **argv)
         d.signal = signal;
         d.n_devices = o.cards ? o.cards : 1;
         for (unsigned i = 0; i < d.n_devices; i++)
-            d.in_channels[i] = (uint16_t)(o.inputs ? o.inputs : (o.tracks ? o.tracks : 2));
+            d.in_channels[i] = (uint16_t)(o.inputs ? o.inputs : (o.tracks ? o.tracks : 8));
         d.total_frames = total_frames;
         d.throttle = pace_throttle;
         d.throttle_user = &pacer;
@@ -314,10 +312,10 @@ int main(int argc, char **argv)
             if (!strcmp(dev[i].id, o.extra[k]) && n_used < BM_MAX_DEVICES) used[n_used++] = &dev[i];
     }
     for (unsigned k = 0; k < n_used; k++) total_in += used[k]->in_channels;
-    if (!o.tracks_given && !dummy && o.tracks > total_in) o.tracks = total_in;
     int rc = bm_app_set_settings(app, &settings);
 
-    /* One mono track per input, master's first, wrapping around. */
+    /* None unless --tracks asks for them; then mono, one per input, master's
+     * first, wrapping around. */
     for (unsigned i = 0; rc == BM_OK && i < o.tracks; i++) {
         bm_input_ref in;
         memset(&in, 0, sizeof in);
