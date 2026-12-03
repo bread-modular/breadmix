@@ -3,7 +3,9 @@
 #
 #   check.sh smoke   build what the smoke suite needs, lint, run it
 #   check.sh check   the smoke suite and the tests of what changed
-#   check.sh plan    print what `check` would build and run, run nothing
+#   check.sh plan    print what `check` would build and run, run nothing, and
+#                    the decision: the scope of testing this change needs, why,
+#                    the exact command to run next and when to stop
 #
 # Called by `make smoke`, `make check`, `make check-plan`.  Settings come from
 # the environment (the Makefile passes them):
@@ -13,8 +15,11 @@
 #                     (commits, staged, unstaged, untracked); default: the
 #                     working tree against HEAD (staged, unstaged, untracked)
 #   UI=auto|0|1       browser tests for changed page files: auto runs them when
-#                     node and firefox are there, 0 never, 1 always (fails
-#                     without them)
+#                     node and firefox are there (and ends INCOMPLETE, not
+#                     PASSED, when they are not), 0 never (ends CHECK
+#                     PARTIAL, not PASSED, when the change needs them), 1
+#                     always (fails without them; the plan's next command
+#                     says UI=1)
 #   JOBS=n            programs run at the same time (default: CPUs, at most 8)
 #   SMOKE_LIST=file   the smoke suite (default tools/test/smoke.list)
 #   CHECK_DIR=dir     where the logs of runs go (default $BUILD/check-logs).
@@ -30,7 +35,12 @@
 # outside [A-Za-z0-9._/@+-] are not routed by name: they fall back to every
 # test.
 #
-# Exit status: 0 everything passed; 1 a build, lint or test failed; 2 bad use.
+# Exit status: 0 everything passed (or CHECK PARTIAL: UI=0 left out browser
+# tests the change needs, as asked); 1 a build, lint or test failed; 2 bad
+# use; 3 incomplete: what ran passed, but tests the change needs could not run
+# here (no node or firefox for the page's tests).  Through make, any non-zero
+# status shows as "make: *** [...] Error N" and make itself exits 2: read the
+# last line (CHECK PASSED / PARTIAL / INCOMPLETE / FAILED), not make's status.
 # No dependencies beyond bash, git, make, xargs and the C toolchain; Node and
 # Firefox are optional.  Written for bash 3.2 too (no associative arrays).
 
@@ -93,7 +103,8 @@ secs() { awk -v ms="$1" 'BEGIN { printf "%.1f s", ms / 1000 }'; }
 T0=$(now)
 
 have_node() { command -v node >/dev/null 2>&1; }
-have_firefox() { [ -n "${FIREFOX:-}" ] && [ -x "${FIREFOX}" ] || command -v firefox >/dev/null 2>&1; }
+# FIREFOX=... picks the browser, as in the browser tests and make test-ui
+have_firefox() { command -v "${FIREFOX:-firefox}" >/dev/null 2>&1; }
 
 # ---- the test programs, as the Makefile finds them --------------------------
 
@@ -318,6 +329,15 @@ if [ "$MODE" != smoke ]; then
     while IFS= read -r p; do route_path "$p"; done < "$W/changed"
     while IFS= read -r p; do full "$p" "unusual characters in the name (not used in any command)"; done < "$W/unsafe.u"
     [ -f "$W/unknown" ] && full "(unknown)" "the change cannot be known"
+    # The working tree alone, on a branch with commits of its own: those
+    # commits are not part of this change, and the decision says so.
+    AHEAD=0; MAINREF=
+    if [ -z "$FILES" ] && [ -z "$BASE" ] && [ ! -f "$W/unknown" ]; then
+        for r in main origin/main; do
+            if git rev-parse -q --verify "$r^{commit}" >/dev/null 2>&1; then MAINREF=$r; break; fi
+        done
+        [ -n "$MAINREF" ] && AHEAD=$(git rev-list --count "$MAINREF..HEAD" 2>/dev/null || echo 0)
+    fi
 fi
 
 # ---- the smoke suite --------------------------------------------------------------
@@ -375,6 +395,7 @@ set +f
 # arguments, run without a shell).
 
 FULL=0; [ -s "$W/full" ] && FULL=1
+sed '/^$/d' "$W/node" | sort -u > "$W/node.need"   # chosen by the change, before the fallback adds all
 if [ $FULL -eq 1 ]; then echo "$ALL_BINS" > "$W/bins"; ls tests/web/*.test.js 2>/dev/null | sed 's|.*/||' >> "$W/node"; fi
 sort -u "$W/bins" | sed '/^$/d' > "$W/bins.u"
 sort -u "$W/ui" | sed '/^$/d' > "$W/ui.u"
@@ -434,6 +455,112 @@ if [ -s "$W/ui.run" ]; then
     esac
 fi
 
+# ---- the decision -------------------------------------------------------------------
+#
+# What testing this change needs, read off the routing above (no second
+# classification): the scope, why, the exact command that runs it and when
+# to stop.  `make check` with that command runs the smoke suite and the
+# selection; when the routing falls back to every test program it runs all
+# of them, so `make test` after it would only repeat it.
+
+decide() {
+    local nb nn np w odd="" fw="" n
+    nb=$(wc -l < "$W/bins.u" | tr -d ' ')
+    nn=$(wc -l < "$W/node.need" | tr -d ' ')
+    np=$(cat "$W/changed" "$W/unsafe.u" | wc -l | tr -d ' ')
+    UI_NEED=$(echo $(cat "$W/ui.u"))
+    NODE_NEED=$nn
+    # the command: what was asked for, with UI=1 when browser tests are
+    # needed.  Only words that are exact on a shell and a make command line
+    # (safe_path) go into it, never a lossy ? form that could glob or name
+    # other files: a BASE such as main~1 is given as its commit; a FILES or
+    # SMOKE_LIST name that cannot be carried exactly gets no command at all.
+    NEXT="make check"; NO_NEXT=""
+    if [ -n "$FILES" ]; then
+        set -f
+        for w in $FILES; do
+            if safe_path "${w#./}"; then fw="$fw ${w#./}"; else odd="$odd $(shown "$w")"; fi
+        done
+        set +f; fw=${fw# }
+        case $fw in *" "*) NEXT="$NEXT FILES=\"$fw\"" ;; *) NEXT="$NEXT FILES=$fw" ;; esac
+        [ -n "$odd" ] && NO_NEXT="FILES has name(s) no printed command can carry exactly (characters outside [A-Za-z0-9._/@+-], shown here with ?:$odd); do not copy them into a command. Let git name the change instead: make check-plan (uncommitted) or make check-plan BASE=main (committed), where such names fall back to every test; or rename the files"
+    elif [ -n "$BASE" ]; then
+        if safe_path "$BASE"; then NEXT="$NEXT BASE=$BASE"; else NEXT="$NEXT BASE=$(git rev-parse "$MB")"; fi
+    fi
+    [ "$BUILD" != build ] && NEXT="$NEXT BUILD=$BUILD"
+    if [ "$SMOKE_LIST" != tools/test/smoke.list ]; then
+        if safe_path "$SMOKE_LIST"; then NEXT="$NEXT SMOKE_LIST=$SMOKE_LIST"
+        else NO_NEXT="${NO_NEXT:+$NO_NEXT; and }SMOKE_LIST has characters outside [A-Za-z0-9._/@+-]: copy the list to a plain path and give that"; fi
+    fi
+    [ -n "$UI_NEED" ] && NEXT="$NEXT UI=1"
+    [ -n "$NO_NEXT" ] && NEXT=""
+
+    local parts=""
+    [ "$nb" -gt 0 ] && parts="$parts, $nb test program(s) of the change"
+    [ -s "$W/selftest" ] && parts="$parts, the self-test of tools/test"
+    [ "$nn" -gt 0 ] && parts="$parts, the page's Node unit tests"
+    if [ -n "$UI_NEED" ]; then parts="$parts, browser tests: $UI_NEED"
+    else parts="$parts; no browser tests (no file the browser tests load changed)"; fi
+
+    if [ "$FULL" -eq 1 ]; then
+        n=$(wc -l < "$W/full" | tr -d ' ')
+        SCOPE="full-native"; [ -n "$UI_NEED" ] && SCOPE="full-native+browser"
+        DESC="every test program ($(echo "$ALL_BINS" | wc -l | tr -d ' ')), the smoke suite"
+        if [ -n "$UI_NEED" ]; then DESC="$DESC, the page's Node unit tests, browser tests: $UI_NEED"
+        else DESC="$DESC; no browser tests (no file the browser tests load changed)"; fi
+        WHY="falls back to every test: $(head -3 "$W/full" | sed 's/$/;/' | tr '\n' ' ' | sed 's/; $//')"
+        [ "$n" -gt 3 ] && WHY="$WHY; and $((n - 3)) more"
+        [ -n "$UI_NEED" ] && WHY="$WHY; and page files changed: $(grep 'browser test' "$W/route" | sed 's/[[:space:]]*->.*//' | head -3 | tr '\n' ' ' | sed 's/ $//')"
+    elif [ -n "$UI_NEED" ]; then
+        SCOPE="targeted+browser"; DESC="the smoke suite$parts"
+        WHY="page files changed: $(grep 'browser test' "$W/route" | sed 's/[[:space:]]*->.*//' | head -3 | tr '\n' ' ' | sed 's/ $//')"
+        WHY="$WHY; nothing shared or unknown changed"
+    elif [ "$nb" -gt 0 ] || [ -s "$W/selftest" ] || [ "$nn" -gt 0 ]; then
+        SCOPE="targeted"; DESC="the smoke suite$parts"
+        n=$(grep -cE 'smoke only|nothing to run|not built here' "$W/route")
+        WHY="$((np - n)) path(s) routed to their own tests$( [ "$n" -gt 0 ] && echo ", $n with none (smoke only)") (the routing above); nothing shared or unknown changed"
+    else
+        SCOPE="smoke"; DESC="the smoke suite only$parts"
+        if [ "$np" -eq 0 ]; then WHY="nothing changed"
+        else WHY="no changed path has tests of its own (documents, scripts run by hand, ...): the smoke suite checks the common workflows"; fi
+    fi
+    STOP="when it ends with CHECK PASSED this change is tested, for merging and pushing too: do not add make test, make test-ui or make test-full"
+    [ "$FULL" -eq 1 ] && STOP="$STOP (here make check runs every test program; make test would only run them again, one at a time)"
+    [ -n "$UI_NEED" ] && STOP="$STOP; with UI=1 it fails rather than pass without Node and Firefox"
+    MORE="only for the cases of AGENTS.md, When to do more: a release, a request, threads, locks, ring buffers or memory ownership (make san, make tsan), a finished module phase, long takes, kill -9 or full disks (make test-long), real hardware${NEXT:+; a failure only under parallel load: JOBS=1 $NEXT}"
+    [ -n "$NO_NEXT" ] && STOP="nothing to stop on yet: plan again as next: says, and follow that plan"
+    BRANCH_NOTE=""
+    if [ "${AHEAD:-0}" -gt 0 ]; then
+        if [ "$np" -eq 0 ]; then
+            SCOPE="none-yet"; DESC="the working tree has no change; the branch is not tested by this plan"
+            WHY="this branch has $AHEAD commit(s) not in $MAINREF, and without BASE or FILES committed work is not looked at"
+            NEXT="make check-plan BASE=$MAINREF"; NO_NEXT=""
+            STOP="decide from that plan; make check here tests the working tree alone (the smoke suite), NOT the branch, and is not enough to merge or push it"
+            MORE=""
+        else
+            BRANCH_NOTE="this branch also has $AHEAD commit(s) not in $MAINREF, NOT part of this plan; for the whole branch (before merging or pushing it): make check-plan BASE=$MAINREF"
+            STOP="when it ends with CHECK PASSED the working tree is tested, NOT the branch's $AHEAD commit(s): before merging or pushing the branch, make check-plan BASE=$MAINREF and its next command"
+        fi
+    fi
+}
+print_decision() {
+    echo "== decision"
+    echo "   scope: $SCOPE: $DESC"
+    echo "   why:   $WHY"
+    if [ -n "$NEXT" ]; then echo "   next:  $NEXT"; else echo "   next:  none: $NO_NEXT"; fi
+    echo "   stop:  $STOP"
+    [ -n "$MORE" ] && echo "   more:  $MORE"
+    [ -n "$BRANCH_NOTE" ] && echo "   note:  $BRANCH_NOTE"
+    if [ -n "$UI_NEED" ]; then
+        [ "$UI" = 0 ] && echo "   note:  UI=0 was given: the plan above leaves out the browser tests this change needs; make check with UI=0 ends CHECK PARTIAL, not PASSED; the next command runs them"
+        { have_node && have_firefox; } || echo "   note:  no node and ${FIREFOX:-firefox} here: the next command fails on this machine; run it where they are"
+    elif [ "$NODE_NEED" -gt 0 ] && ! have_node; then
+        echo "   note:  no node here: the page's unit tests cannot run, and make check ends INCOMPLETE"
+    fi
+    return 0
+}
+[ "$MODE" != smoke ] && decide
+
 # ---- what to build ------------------------------------------------------------------
 
 TARGETS="$BUILD/libbreadmix.a $BUILD/breadmixd"
@@ -456,7 +583,19 @@ if [ "$MODE" = plan ]; then
     while read -r n; do echo "   run: $(cat "$W/jobs/$n.label")"; done < "$W/jobs/list"
     while read -r u; do echo "   run: ui     $u"; done < "$W/ui.run"
     [ -s "$W/notes" ] && sed 's/^/   note: /' "$W/notes"
+    print_decision
     exit 0
+fi
+if [ "$MODE" = check ]; then
+    echo "== scope: $SCOPE: $DESC"
+    [ -n "$UI_NEED" ] && [ "$UI" = 0 ] && echo "   UI=0: the browser tests this change needs are left out ($UI_NEED): a partial check"
+    [ -n "$BRANCH_NOTE" ] && echo "   working tree only: $BRANCH_NOTE"
+    # browser tests the change needs, asked for with UI=1, and nothing to run them
+    if [ "$UI" = 1 ] && [ -s "$W/ui.run" ] && { ! have_node || ! have_firefox; }; then
+        echo "check: UI=1, and these browser tests need node and ${FIREFOX:-firefox}, which are not here: $UI_NEED"
+        echo "CHECK FAILED: the browser tests could not run (run this command where Node and Firefox are)"
+        exit 1
+    fi
 fi
 
 # ---- build, lint -----------------------------------------------------------------------
@@ -546,10 +685,35 @@ done < "$W/workflows"
 [ -s "$W/notes" ] && sed 's/^/   note: /' "$W/notes"
 TOTAL=$(( $(now) - T0 ))
 if [ $fail -ne 0 ]; then
-    echo "CHECK FAILED in $(secs $TOTAL) (logs: $W)"; exit 1
+    echo "CHECK FAILED in $(secs $TOTAL) (logs: $W)"
+    [ "$MODE" = check ] && echo "   next: fix it, then run the same command again; a test that fails only under parallel load: ${NEXT:+JOBS=1 $NEXT}${NEXT:-the same with JOBS=1}"
+    exit 1
 fi
-echo "CHECK PASSED in $(secs $TOTAL) (tests $(secs $RUN_MS)$( [ $UI_MS -gt 0 ] && echo ", browser $(secs $UI_MS)"))"
-if [ $FULL -eq 0 ] && [ "$MODE" = check ]; then
-    echo "   before merging: make test (all programs, serial); the page: make test-ui"
+# Tests the change needs that did not run (no node or firefox, UI=auto) are
+# not a pass.  UI=0 leaves them out on purpose, and says so.
+missing=""
+if [ "$MODE" = check ]; then
+    if [ -n "$UI_NEED" ] && [ "$UI" != 0 ] && [ ! -s "$W/ui.run" ]; then missing="browser tests ($UI_NEED)"; fi
+    if [ "$NODE_NEED" -gt 0 ] && ! have_node; then missing="${missing:+$missing, }the page's Node unit tests"; fi
 fi
+if [ -n "$missing" ]; then
+    echo "CHECK INCOMPLETE in $(secs $TOTAL): what ran passed, but this change needs $missing, which could not run here (no node or ${FIREFOX:-firefox})"
+    echo "   not a pass: run ${NEXT:-it} where Node and Firefox are"
+    exit 3
+fi
+TIMES="(tests $(secs $RUN_MS)$( [ $UI_MS -gt 0 ] && echo ", browser $(secs $UI_MS)"))"
+# UI=0 with browser tests the change needs: a waiver asked for, exit 0, but
+# not a pass of the change
+if [ "$MODE" = check ] && [ -n "$UI_NEED" ] && [ "$UI" = 0 ]; then
+    echo "CHECK PARTIAL in $(secs $TOTAL) $TIMES: what ran passed; left out on purpose (UI=0): the browser tests this change needs: $UI_NEED"
+    echo "   not a pass of scope $SCOPE, and not ready to merge or push: run ${NEXT:-it with UI=1} where Node and Firefox are"
+    exit 0
+fi
+if [ "$MODE" = check ] && [ "${AHEAD:-0}" -gt 0 ]; then
+    echo "CHECK PASSED in $(secs $TOTAL) $TIMES for the WORKING TREE ONLY: the branch's $AHEAD commit(s) not in $MAINREF are NOT tested"
+    echo "   before merging or pushing the branch: make check-plan BASE=$MAINREF, and run its next command"
+    exit 0
+fi
+echo "CHECK PASSED in $(secs $TOTAL) $TIMES"
+[ "$MODE" = check ] && echo "   scope $SCOPE passed: this change is tested, for merging and pushing too; no make test, make test-ui or make test-full (more only for the cases of AGENTS.md, When to do more)"
 exit 0

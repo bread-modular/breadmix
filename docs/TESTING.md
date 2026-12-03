@@ -9,13 +9,64 @@ hardware runs in [ARCHITECTURE.md, section 16](ARCHITECTURE.md#16-testing-and-so
 
 | When | Command | Time (24-thread dev machine, warm build) |
 |---|---|---|
-| After every fix | `make check` | 3.2 s with nothing routed; about 5 to 45 s with module tests; 40 s when it falls back to every test; a page file adds its browser tests, 15 to 35 s each (`drag.js`: three, 83 s) |
+| What this change needs | `make check-plan` (a branch: `make check-plan BASE=main`) | under a second, runs nothing; ends with the [decision](#the-decision) |
+| After every fix, and before merging or pushing | the `next:` command of the plan: `make check` with the same `BASE` or `FILES`, `UI=1` when browser tests are needed | 3.2 s with nothing routed; about 5 to 45 s with module tests; 40 s when it falls back to every test; a page file adds its browser tests, 15 to 35 s each (`drag.js`: three, 83 s) |
 | Only the smoke suite | `make smoke` | 3.2 s warm; 7.6 s from an empty build directory |
-| What `make check` would do | `make check-plan` | under a second, runs nothing |
-| Before merging or pushing | `make test` | 3 min 10 s to 3 min 20 s, every test program, one at a time |
-| The page changed, before merging | `make test-ui` | about 1 min 45 s (Node, headless Firefox) |
+| Every test program, one at a time | `make test` | 3 min 10 s to 3 min 20 s; part of the release gate, or when asked |
+| The whole page | `make test-ui` | about 1 min 45 s (Node, headless Firefox); part of the release gate, or when asked |
 | Before a release | `make test-full` (`test` + `test-ui`), `make san`, `make tsan`, with GCC and Clang | several minutes each |
 | Long takes, kill -9, full disks | `make test-long` | about 15 min, about 80 GB of disk |
+
+A routine merge or push needs no more than the plan's `next:` command
+passing. `make test`, `make test-ui` and `make test-full` are for a release,
+for the end of a phase of the module map (ARCHITECTURE.md, section 14) and
+for when someone asks for them; [AGENTS.md](../AGENTS.md) has the short
+procedure and when to do more.
+
+## The decision
+
+`make check-plan` ends with a block that says what testing the change needs,
+read off the same routing `make check` uses (below):
+
+```
+$ make check-plan FILES=src/mixer/mixer.c
+...
+== decision
+   scope: targeted: the smoke suite, 6 test program(s) of the change; no browser tests (no file the browser tests load changed)
+   why:   1 path(s) routed to their own tests (the routing above); nothing shared or unknown changed
+   next:  make check FILES=src/mixer/mixer.c
+   stop:  when it ends with CHECK PASSED this change is tested, for merging and pushing too: do not add make test, make test-ui or make test-full
+   more:  only for the cases of AGENTS.md, When to do more: a release, a request, threads, locks, ring buffers or memory ownership (make san, make tsan), ...
+```
+
+| Scope | When | `next:` runs |
+|---|---|---|
+| `smoke` | documents, `tools/hw/`, code of another OS: nothing has tests of its own | the smoke suite |
+| `targeted` | each path routes to its own module's tests, a test program, `tools/test/` (its self-test) or a page unit test | the smoke suite and those tests |
+| `targeted+browser` | a file the browser tests load changed (`web/`, `tests/web/*.mjs`, the arrangement's server code) | the above, the page unit tests it selects and those browser tests, with `UI=1` |
+| `full-native` | shared code, the build or the harness, an unknown path, an odd file name, no git | every test program and the smoke suite: what `make test` runs, in parallel; `make test` after it repeats it |
+| `full-native+browser` | both of the last two | every test program, and the browser tests of the changed page files, with `UI=1` |
+| `none-yet` | a clean working tree on a branch with commits not in `main` | `make check-plan BASE=main`: decide from that |
+
+`next:` keeps the `FILES`, `BASE`, `BUILD` and `SMOKE_LIST` given, exactly:
+a `BASE` such as `main~1` is given as its commit, and a `FILES` or
+`SMOKE_LIST` name outside `[A-Za-z0-9._/@+-]` gets `next: none` and what to
+do instead, never a copy with `?` in it. Browser tests are added only when the
+routing selects them, never because the change is large. When the plan looks
+at the working tree only and the branch has commits not in `main`, `stop:`
+and a `note:` say the branch is not covered and give
+`make check-plan BASE=main`; `make check` then ends
+`CHECK PASSED ... for the WORKING TREE ONLY`.
+
+**Stop** when the `next:` command ends with `CHECK PASSED`; the line after it
+says the scope passed. `CHECK FAILED`: fix and run it again (a test that fails
+only under parallel load: `JOBS=1`). `CHECK INCOMPLETE` (exit status 3):
+browser tests or page unit tests that the change needs could not run (no Node
+or Firefox; `UI=auto`); that is not a pass. With `UI=1` the same situation
+fails before building. `UI=0` leaves the browser tests out on purpose: the run
+ends `CHECK PARTIAL` (exit status 0, as asked), not a pass of the change nor
+ready to merge. Through `make`, a non-zero status shows as `Error N` and make
+exits 2: read the last line.
 
 Nothing here needs a package from outside: bash, git, make, xargs and the C
 compiler. Node 22 and Firefox are used when they are there.
@@ -99,12 +150,14 @@ characters, or a smoke list word with shell syntax stop the run with exit
 status 2.
 
 Options: `UI=0` never runs browser tests, `UI=1` runs them and fails without
-Node and Firefox, the default runs them when both are there and says so when
-they are not. `JOBS=1` runs one program at a time. `BUILD=build-clang
+Node and Firefox, the default runs them when both are there and ends
+`CHECK INCOMPLETE` (exit status 3), not `CHECK PASSED`, when they are not;
+with `UI=0` a change that needs them ends `CHECK PARTIAL`.
+`FIREFOX=...` picks the browser, as in `make test-ui`. `JOBS=1` runs one program at a time. `BUILD=build-clang
 CC=clang` works as with `make test`.
 
-`make check-plan` prints the routing of every path and the list of programs,
-without building or running anything:
+`make check-plan` prints the routing of every path, the list of programs and
+[the decision](#the-decision), without building or running anything:
 
 ```
 $ make check-plan FILES=src/transport/transport.c
@@ -195,8 +248,9 @@ sends, never by clicking in a browser.
 - **Routing is by module, not by line.** A change in `src/server/ws.c` runs
   every server test. Callers that reach a module only through `bm_app.h` or
   `bm_engine.h` (most whole-program tests) are not routed; the smoke suite
-  covers them on its common paths, `make test` completely. Run `make test`
-  before merging.
+  covers them on its common paths, `make test` completely. Changes to the
+  code under every module (`src/core/`, `src/engine/`, ...) fall back to
+  every test program; for the rest, `make test` is part of the release gate.
 - **Parallel runs.** `make check` runs programs at the same time; `make test`
   runs them one after another, which is what the timing-sensitive tests were
   written for. All programs passed three runs out of three with 12 at a time

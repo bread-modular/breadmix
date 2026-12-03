@@ -8,6 +8,7 @@
 - `test/`: `make check`, `make smoke` and `make check-plan` (bash, git, make
   only; see `docs/TESTING.md`). `check.sh` finds what changed, routes it to
   tests, builds and runs them; `smoke.list` is the smoke suite;
-  `selftest.sh` tests the routing and that failures reach the exit status.
+  `selftest.sh` tests the routing, the decision of `make check-plan` (scope,
+  next command, when to stop) and that failures reach the exit status.
 
 `make soak` runs the phase 1 soak directly through `breadmixd`.

@@ -3,11 +3,13 @@
 # harness's filters (tests/bm_test.h).  `make check` runs it when a file under
 # tools/test/ changed; by hand: bash tools/test/selftest.sh
 #
-#  1. routing: which tests a changed path brings in (plan mode, nothing run)
+#  1. routing: which tests a changed path brings in (plan mode, nothing run),
+#     and the decision the plan prints from it: scope, next command, stop
 #  2. what git calls the change: staged, unstaged, untracked, BASE, in a
 #     throw-away repository
 #  3. failures reach the exit status: a failing command, a case name that
-#     matches no test, a test program that does not build, through make too
+#     matches no test, a test program that does not build, through make too;
+#     browser tests a change needs that cannot run are never a pass
 #  4. safety: run directories are new ones made by mktemp, nothing else in
 #     CHECK_DIR is written or removed; names with shell syntax in them (changed
 #     paths, the smoke list, BASE) are never run as shell text
@@ -20,7 +22,7 @@ TOP=$(pwd)
 BUILD=${BUILD:-build}
 T=$(mktemp -d "${TMPDIR:-/tmp}/breadmix-selftest.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
-unset FILES BASE UI SMOKE_LIST
+unset FILES BASE UI SMOKE_LIST FIREFOX
 export CHECK_DIR="$T/check" BUILD
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); }
@@ -106,6 +108,59 @@ case $(echo "$out" | grep "would build") in *"test_arrange_rig"*) bad "UI=0 buil
 out=$(UI=0 FILES=web/js/strips.js tools/test/check.sh plan 2>&1)
 case $out in *"run: ui"*) bad "UI=0 runs a browser test" ;; *"browser tests not run (UI=0)"*) ok ;; *) bad "UI=0 says nothing" ;; esac
 
+echo "== the decision"
+# decide <FILES> <scope> <next command> [text that must not be in the decision]
+decide() {
+    local out d
+    out=$(plan "$1"); d=$(echo "$out" | sed -n '/^== decision/,$p')
+    case $d in *"scope: $2:"*) ok ;; *) bad "$1: scope should be $2: ${d:-no decision}"; return ;; esac
+    case $d in *"next:  $3
+"*) ok ;; *) bad "$1: next should be '$3': $d" ;; esac
+    case $d in *"stop:  when it ends with CHECK PASSED"*"do not add make test, make test-ui or make test-full"*) ok ;;
+               *) bad "$1: no stopping rule: $d" ;; esac
+    case $(echo "$d" | grep -E '^   (next|scope):') in *"make test"*) bad "$1: recommends make test: $d" ;; *) ok ;; esac
+    if [ $# -gt 3 ]; then case $d in *"$4"*) bad "$1: decision should not say '$4': $d" ;; *) ok ;; esac; fi
+}
+# documents: the smoke suite, nothing more
+decide docs/USER_GUIDE.md smoke "make check FILES=docs/USER_GUIDE.md" "UI=1"
+decide "README.md docs/TESTING.md" smoke 'make check FILES="README.md docs/TESTING.md"'
+# the mixer: its own tests, not the full run, no browser
+decide src/mixer/mixer.c targeted "make check FILES=src/mixer/mixer.c" "UI=1"
+out=$(plan src/mixer/mixer.c | sed -n '/^== decision/,$p')
+case $out in *"full-native"*|*"every test program"*) bad "the mixer goes to the full run: $out" ;; *) ok ;; esac
+case $out in *"no browser tests"*) ok ;; *) bad "the mixer does not say it needs no browser tests: $out" ;; esac
+decide tools/test/check.sh targeted "make check FILES=tools/test/check.sh" "UI=1"
+# the page: its browser tests, required (UI=1), not every one of them
+decide web/js/strips.js targeted+browser "make check FILES=web/js/strips.js UI=1" "full-native"
+out=$(plan web/js/strips.js | sed -n '/^== decision/,$p')
+case $out in *"browser tests: acceptance.mjs browser.mjs"*) ok ;; *) bad "strips.js: not its two browser tests: $out" ;; esac
+case $out in *"transport.mjs"*|*"arrange.mjs"*) bad "strips.js asks for browser tests that do not load it: $out" ;; *) ok ;; esac
+out=$(UI=0 FILES=web/js/strips.js tools/test/check.sh plan 2>&1 | sed -n '/^== decision/,$p')
+case $out in *"next:  make check FILES=web/js/strips.js UI=1"*"UI=0 was given"*"CHECK PARTIAL"*) ok ;; *) bad "UI=0 hides the browser tests the change needs: $out" ;; esac
+# names no command line carries exactly: no lossy (? globbing) next command
+for f in 'docs/a*.md' 'docs/x$(id).md src/mixer/mixer.c' 'docs/a?.md'; do
+    out=$(FILES="$f" tools/test/check.sh plan 2>&1 | sed -n '/^== decision/,$p')
+    case $out in *"next:  none: FILES has name(s)"*"make check-plan BASE=main"*) ok ;; *) bad "FILES='$f': no refusal: $out" ;; esac
+    case $(echo "$out" | grep -E '^   (next|more):') in *"make check FILES"*|*"JOBS=1 make"*) bad "FILES='$f': a lossy command: $out" ;; *) ok ;; esac
+    case $out in *"stop:  when it ends with CHECK PASSED"*) bad "FILES='$f': a stop rule without a command" ;; *) ok ;; esac
+done
+cp tools/test/smoke.list "$T/smoke list"
+out=$(FILES=docs/x.md SMOKE_LIST="$T/smoke list" tools/test/check.sh plan 2>&1)
+case $out in *"next:  none:"*"SMOKE_LIST has characters"*) ok ;; *) bad "an odd SMOKE_LIST is copied into next: $(echo "$out" | grep -E 'next:|check:')" ;; esac
+# more: the specialized gates of AGENTS.md, not only a release or a request
+out=$(plan src/mixer/mixer.c | grep '^   more:')
+case $out in *"AGENTS.md"*"make san, make tsan"*"make test-long"*) ok ;; *) bad "more: does not name the gates of AGENTS.md: $out" ;; esac
+decide tests/web/logic.test.js targeted "make check FILES=tests/web/logic.test.js" "UI=1"
+# shared code, unknown paths: every test program, still no browser unless the page changed
+decide src/core/ring.c full-native "make check FILES=src/core/ring.c" "UI=1"
+out=$(plan src/core/ring.c | sed -n '/^== decision/,$p')
+case $out in *"make test would only run them again"*) ok ;; *) bad "the full run does not say make test would repeat it: $out" ;; esac
+decide Makefile full-native "make check FILES=Makefile" "UI=1"
+decide some/unknown/file full-native "make check FILES=some/unknown/file"
+decide "src/engine/app.c web/js/drag.js" full-native+browser 'make check FILES="src/engine/app.c web/js/drag.js" UI=1'
+out=$(FILES=docs/x.md BUILD=build-clang tools/test/check.sh plan 2>&1)
+case $out in *"next:  make check FILES=docs/x.md BUILD=build-clang"*) ok ;; *) bad "BUILD is not in the next command: $out" ;; esac
+
 echo "== what git calls the change"
 R=$T/repo
 mkdir -p "$R/tools" "$R/tests" "$R/src/mixer" "$R/src/json" "$R/docs"
@@ -138,7 +193,7 @@ mkdir -p "$R/web"
 touch "$R/web/a;touch pwned1;.js" "$R/docs/b \$(touch pwned2).md" "$R/docs/c
 d.md" "$R/web/\`touch pwned3\`.js"
 out=$(gplan)
-n=$(echo "$out" | grep -c "unusual characters in the name")
+n=$(echo "$out" | grep -c "ALL TESTS: unusual characters in the name")
 [ "$n" -eq 4 ] && ok || bad "4 odd untracked names should fall back to every test, $n do: $out"
 case $out in *"fallback: every test program"*) ok ;; *) bad "odd names do not fall back to every test" ;; esac
 ls "$R" "$R/tools/test" | grep -q '^pwned' && bad "a file name was run as shell" || ok
@@ -147,9 +202,38 @@ rm -f "$R"/web/* "$R/docs/b "* "$R/docs/c"*
  echo c >> tests/test_ring.c && git -c user.name=t -c user.email=t@t commit -qam topic)
 out=$(gplan)
 case $out in *"test_ring.c"*) bad "committed work counted without BASE" ;; *) ok ;; esac
+# a clean tree on a branch with commits: the plan says to name them
+case $out in *"scope: none-yet:"*"not tested"*"next:  make check-plan BASE=main"*"NOT the branch"*) ok ;; *) bad "a clean branch is not sent to BASE=main: $out" ;; esac
+# make check there: a pass of the working tree, never of the branch (a stub
+# make: nothing to build in this repository)
+printf '%s\n' '#!/bin/sh' 'exit 0' > "$T/stubmake"; chmod +x "$T/stubmake"
+printf '%s\n' "## passes" "@run true" > "$T/list2"
+gcheck() { (cd "$R" && CHECK_DIR="$T/check2" BUILD="$T/b" MAKE="$T/stubmake" SMOKE_LIST="$T/list2" JOBS=1 tools/test/check.sh check 2>&1); }
+out=$(gcheck); rc=$?
+case $out in *"CHECK PASSED"*"for the WORKING TREE ONLY: the branch's 1 commit(s) not in main are NOT tested"*"make check-plan BASE=main"*) ok ;;
+           *) bad "a clean branch: make check reads as a pass of the branch: exit $rc, $(echo "$out" | tail -3)" ;; esac
+case $out in *"for merging and pushing too"*) bad "a clean branch: make check says merge-ready" ;; *) ok ;; esac
+echo b >> "$R/docs/x.md"
+out=$(gplan)
+case $out in *"scope: smoke:"*"next:  make check BUILD=$T/b
+"*"stop:  "*"NOT the branch's 1 commit(s)"*"note:  this branch also has 1 commit(s) not in main"*"make check-plan BASE=main"*) ok ;;
+           *) bad "the working tree on a branch: no note of its commits: $out" ;; esac
+out=$(gcheck); rc=$?
+case $out in *"working tree only: this branch also has 1 commit"*"CHECK PASSED"*"for the WORKING TREE ONLY"*"make check-plan BASE=main"*) ok ;;
+           *) bad "a dirty branch: make check reads as a pass of the branch: exit $rc, $(echo "$out" | tail -3)" ;; esac
+case $out in *"for merging and pushing too"*) bad "a dirty branch: make check says merge-ready" ;; *) ok ;; esac
+(cd "$R" && git checkout -q docs/x.md)
 out=$(cd "$R" && BASE=main CHECK_DIR="$T/check2" BUILD="$T/b" tools/test/check.sh plan 2>&1)
 case $out in *"tests/test_ring.c"*"test program: test_ring"*) ok ;; *) bad "BASE=main misses the commit: $out" ;; esac
+case $out in *"scope: targeted:"*"next:  make check BASE=main BUILD=$T/b
+"*) ok ;; *) bad "BASE=main: the next command should keep BASE=main: $out" ;; esac
+case $out in *"this branch also has"*) bad "BASE=main still warns of the branch's commits" ;; *) ok ;; esac
 case $out in *"docs/new.md"*) bad "BASE=main shows a file committed before the branch" ;; *) ok ;; esac
+# a BASE no command line carries as it is (~): its exact commit, never main?1
+mb=$(cd "$R" && git rev-parse main)
+out=$(cd "$R" && BASE='main~0' CHECK_DIR="$T/check2" BUILD="$T/b" tools/test/check.sh plan 2>&1)
+case $out in *"next:  make check BASE=$mb BUILD=$T/b
+"*) ok ;; *) bad "BASE=main~0: next should name commit $mb: $(echo "$out" | grep next:)" ;; esac
 (cd "$R" && BASE=no-such-ref CHECK_DIR="$T/check2" BUILD="$T/b" tools/test/check.sh plan >/dev/null 2>&1); rc=$?
 [ $rc -eq 2 ] && ok || bad "BASE=no-such-ref should exit 2, exits $rc"
 (cd "$R" && BASE='main;touch '"$T"'/pwned4' CHECK_DIR="$T/check2" BUILD="$T/b" tools/test/check.sh plan >/dev/null 2>&1); rc=$?
@@ -177,6 +261,23 @@ smoke_with "## no such program" "test_no_such_program"; rc=$?
 printf '%s\n' "## fails" "@run false" > "$T/list"
 SMOKE_LIST="$T/list" make --no-print-directory -s smoke > "$T/out" 2>&1; rc=$?
 [ $rc -ne 0 ] && ok || bad "make smoke hides a failure (exit $rc)"
+# browser tests the change needs, and no browser: never CHECK PASSED
+printf '%s\n' "## passes" "test_ring wrap" > "$T/list"
+SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+[ $rc -eq 3 ] && grep -q "CHECK INCOMPLETE" "$T/out" && ! grep -q "CHECK PASSED" "$T/out" && ok \
+    || bad "browser tests skipped without a browser: exit $rc, $(tail -3 "$T/out")"
+SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=1 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+[ $rc -eq 1 ] && grep -q "CHECK FAILED: the browser tests could not run" "$T/out" && ok \
+    || bad "UI=1 without a browser: exit $rc, $(tail -3 "$T/out")"
+SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=0 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+[ $rc -eq 0 ] && grep -q "CHECK PARTIAL.*left out on purpose (UI=0): the browser tests this change needs: browser.mjs" "$T/out" \
+    && grep -q "not ready to merge or push: run make check FILES=web/js/mock.js SMOKE_LIST=$T/list UI=1" "$T/out" \
+    && ! grep -q "CHECK PASSED" "$T/out" && ! grep -q "for merging and pushing too" "$T/out" && ok \
+    || bad "UI=0 reads as a pass: exit $rc, $(tail -3 "$T/out")"
+# a native change that passes: told to stop, not to run make test
+SMOKE_LIST="$T/list" FILES=tests/test_ring.c JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+[ $rc -eq 0 ] && grep -q "scope targeted passed: this change is tested" "$T/out" && ! grep -q "before merging: make test" "$T/out" && ok \
+    || bad "a passing targeted check: exit $rc, $(tail -3 "$T/out")"
 
 echo "== safety: log directories, names"
 printf '%s\n' "## passes" "test_ring wrap" > "$T/list"
@@ -217,7 +318,7 @@ done
 FILES=docs/x.md BUILD='build;true' tools/test/check.sh plan >/dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && ok || bad "BUILD with shell syntax: exit $rc"
 out=$(FILES='web/$(touch${IFS}'"$T"'/pwned9).js tests/web/a;true;.test.js' tools/test/check.sh plan 2>&1)
-[ "$(echo "$out" | grep -c "unusual characters")" -eq 2 ] && ok || bad "FILES with shell syntax: $out"
+[ "$(echo "$out" | grep -c "ALL TESTS: unusual characters")" -eq 2 ] && ok || bad "FILES with shell syntax: $out"
 # the arguments reach the program as they are, one each
 printf '%s\n' "## argv" "@run sh $T/argv_probe.sh $T/argv a,b x=1" > "$T/list"
 printf '%s\n' 'out=$1; shift; printf "%s|" "$@" > "$out"' > "$T/argv_probe.sh"
