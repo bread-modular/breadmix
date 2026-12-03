@@ -178,6 +178,30 @@ static int explain_state(cmd *k, int rc, bool needs_engine, bool needs_session)
     return rc;
 }
 
+/* Why the sound cards of the settings could not be opened, in words: the
+ * bare code ("busy") is all a page would show otherwise.  Which card and
+ * which side of it is in the daemon's log (the backend writes it). */
+static int explain_device(cmd *k, int rc)
+{
+    if (k->text[0]) return rc;
+    switch (rc) {
+    case BM_ERR_BUSY:
+        return explain(k, rc, "another program is using the sound card. If it is the desktop's "
+                              "sound server (PipeWire), stop what plays there or set the card's "
+                              "profile to Off in its mixer");
+    case BM_ERR_ACCESS:
+        return explain(k, rc, "no permission to open the sound card (on Linux the user has to be "
+                              "in the group audio, or logged in at the machine itself)");
+    case BM_ERR_NOT_FOUND:
+        return explain(k, rc, "a sound card of the settings is not there");
+    case BM_ERR_UNSUPPORTED:
+        return explain(k, rc, "the sound card cannot do this sample rate, block size or number "
+                              "of channels");
+    default:
+        return rc;
+    }
+}
+
 /* ------------------------------------------------------------------------
  * 5.1 Parameters
  * --------------------------------------------------------------------- */
@@ -374,16 +398,14 @@ static int cmd_engine_set(cmd *k)
         set.out_right = (uint16_t)r;
     }
     if (rc != BM_OK) return rc;
-    return explain_state(k, bm_app_set_settings(k->s->app, &set), false, false);
+    return explain_device(k, explain_state(k, bm_app_set_settings(k->s->app, &set), false, false));
 }
 
 static int cmd_engine_start(cmd *k)
 {
     int rc = bm_app_engine_start(k->s->app);
     if (rc == BM_ERR_STATE) return explain(k, rc, "the audio engine is running already");
-    if (rc == BM_ERR_BUSY) return explain(k, rc, "another program is using the sound card");
-    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "a sound card of the settings is not there");
-    return rc;
+    return explain_device(k, rc);
 }
 
 static int cmd_engine_stop(cmd *k)
