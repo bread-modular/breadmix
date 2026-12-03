@@ -76,6 +76,8 @@ development machine).
 | **disk reader** (`bm-play`) | high | playback (g) | RF64 files → ring, automation log → timed queue | |
 | **MIDI** (`bm-midi`) | high | MIDI backend (f) | raw bytes → parser → mapping → control queue, through `bm_app` (section 8) | call into the audio thread; wait for an operation in progress |
 | **server** (`bm-http`) | normal | server (d) | HTTP, WebSocket, `bm_app_poll`, meters | block on a slow client |
+| **peaks** (`bm-peaks`) | normal | arrangement (i), via the server | reads the growing track files and the automation log of the take being recorded, builds missing peak caches | anything while a take is recorded except follow that take at a limited pace |
+| **view** (`bm-view`) | normal | arrangement (i), via the server | answers the arrangement view's queries from disk | |
 | **main** | normal | — | start-up, signals, shutdown | |
 
 "realtime" and "high" are requests (`bm_thread_create`); when the OS refuses
@@ -776,6 +778,7 @@ wildcard, so nobody needs to edit it.
 | **e** web UI | `web/` | `web/index.html` (placeholder) |
 | **f** MIDI, learn, automation, `.mid` (done) | `include/breadmix/bm_midi.h`, `bm_automation.h`, `src/midi/`, `src/automation/`, `src/os/linux/midi/`, `tests/test_midi*.c`, `tests/test_automation*`, `tests/os/linux/test_rawmidi*.c`, `tests/os/posix/test_automation*.c` | — (replaced) |
 | **g** playback, transport | `include/breadmix/bm_playback.h`, `bm_transport.h`, `bm_source_fade.h`, `src/playback/`, `src/transport/`, `tests/test_playback*.c`, `test_transport.c`, `test_source_fade.c`, `tests/web/transport.mjs` | — (`src/playback/playback.c` replaced the stub) |
+| **i** arrangement view | `include/breadmix/bm_arrange.h`, `src/arrange/`, `src/server/arrange_routes.c`, `web/js/{arrange,raster,tiles,timeline,mock_arrange}.js`, `tests/test_arrange*`, `tests/web/{arrange.mjs,timeline.test.js}` | — |
 | **h** integration, soak | `src/engine/`, `src/daemon/`, `include/breadmix/bm_engine.h`, `bm_app.h`, `tests/test_engine.c`, `tests/test_app.c`, `tests/test_integration*.c`, `tests/test_soak*.c`, `tools/`, and from then on the Makefile and the shared headers | — |
 
 Every phase may also write `docs/notes/<phase>-*.md` (its own notes; see
@@ -824,6 +827,7 @@ src/json/ src/session/ src/server/                                        [d]
 src/midi/ src/automation/                                                 [f]
 src/playback/    disk streaming, automation log reader                    [g]
 src/transport/   transport states, source fades                           [g]
+src/arrange/     peak cache, automation queries, their threads            [i]
 src/engine/      realtime engine (engine.c), controller (app.c)           [1 → h]
 src/daemon/      breadmixd main()                                         [1 → h]
 web/             the UI page                                              [e]
@@ -840,8 +844,9 @@ One thread, non-blocking sockets, `bm_socket_poll` with a short timeout as
 its clock. Everything that changes state goes through `bm_app`. Besides
 `bm_app` the server uses only: the read-only listings `bm_session_list` and
 `bm_session_list_takes` (its own module; no state involved), `bm_json`, the
-platform layer, and plain file reads under the web root and under the open
-session's directory (`/api/takes/<n>/automation.mid`). It never calls the
+platform layer, plain file reads under the web root and under the open
+session's directory (`/api/takes/<n>/automation.mid`), and `bm_arrange`
+(section 18). It never calls the
 engine, a backend, the mixer, the recorder, playback, MIDI or automation.
 
 What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
@@ -965,3 +970,46 @@ Taken in phase f (MIDI and automation):
 22. **The event log keeps every change**, also several in one block. 24 bytes
     for each: a session with constant movement on 51 parameters writes 5 % of
     the size of its audio.
+
+## 18. The arrangement view (phase i)
+
+`bm_arrange.h`; formats in SESSION_FORMAT.md 11, routes in PROTOCOL.md 9.
+
+```
+ recorder ─> track files ──┐                          ┌─> cache/peaks/
+ automation ─> .bmal log ──┤<── reads ── bm-peaks ────┤
+                           │                          └─> index of the log (memory)
+ page ── HTTP ─> server ── query ─> bm-view ── reads ─┘  ─ answer ─> server ─> page
+```
+
+- **No connection to the recording path.** The realtime thread, the recorder
+  and the automation writer do not know this module. It finds out what
+  happens from the server's copy of `bm_app`'s events (which session, which
+  take is being recorded, whether one plays) and reads the files like any
+  other program. The frames it may use of a file being recorded are those
+  the file's size shows. What it writes is in `cache/`, with its own file
+  handles; every failure there costs a waveform.
+- **Disk.** While recording it reads audio that was written a moment ago, so
+  from the OS's memory, and writes 0.56 % of the audio's bytes, unsynced. If
+  it falls behind (which takes a machine busy with something else) it
+  catches up at no more than 1 MiB per track and 200 ms. Missing caches are
+  built only while nothing is recorded, and with pauses while a take plays.
+- **Waveforms** are a pyramid with a factor of 16: bins of 256, 4096 and
+  65536 frames. A query for columns of `2^k` frames reads between 1 and 16
+  bins per column from the level below (more only above `k` = 20); below 256
+  frames a column it reads the audio, at most 128 frames per column.
+- **Automation** is read from the log of SESSION_FORMAT.md 6 alone. An index
+  in memory has, per block of 512 records and parameter in it, min, max, last
+  value and number of changes: a query uses the summary of every block that
+  lies within one column and reads only the blocks a column boundary cuts
+  through. Indexes are made when a page first looks, and take 4 % of the log
+  with sixteen faders moving all the time (6 % for short logs).
+- **The browser** holds tiles of 1024 columns (at most 48 MB) at the one
+  resolution that is being looked at, plus an overview of each take, and
+  paints them into a pixel buffer itself.
+- **Later editing** (moving clips, drawing automation, overdubs) is not
+  built. Its places: `pos` of a take comes from one spot
+  (`answer_layout` in `arrange.c`), the page gets positions only from there,
+  and automation lanes are addressed by strip and parameter ids. A layout
+  that is stored in `session.json` would replace the first; nothing else
+  assumes that takes lie end to end, except that the ruler shows no gaps.

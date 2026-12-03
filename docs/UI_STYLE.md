@@ -449,3 +449,66 @@ Where the page in `web/` departs from or adds to the text above:
   matter during a take are also at the right end of the bar.
 - **Meters** are elements moved by transforms, not canvases: cheaper in a
   browser without a GPU.
+
+## 8. The arrangement view (phase i)
+
+The second view: takes on a timeline. It uses the tokens and controls above;
+only what is new is described here. Not a copy of another program's look:
+dark surfaces, grey sound, amber for what was set.
+
+**Switching.** A `.seg` MIXER / ARRANGE at the end of the transport bar's
+controls (MIX / ARR below 1080 px), and the key **V**. Not Tab: in a web page
+Tab is the way from control to control, and a page that takes it away cannot
+be used from the keyboard. Transport bar, side panel, recording frame, learn
+mode and the right-click menu of a control are the same in both views.
+
+**Page.** Top to bottom: a 30 px tool row (`--surface-1`, `.mini` buttons:
+FIT, zoom − +, FOLLOW, AUTO LANES, lane height − +; right: the time in view,
+11 px muted tabular); a 26 px ruler (`--surface-1`, lines of `--text-muted`
+at labels, `--line` between, 10 px labels `h:mm:ss` with the decimals the
+zoom needs); the lanes; an 18 px map of the whole session (`--track`, takes
+as grey blocks, the live one `--critical`, the window in view as an amber
+frame), which is also the horizontal scroll bar.
+
+**Headers.** A fixed column of 204 px, `--surface-1`, one block per strip in
+the mixer's order: tracks, buses, master (buses and master on a slightly
+lighter ground). Name as `.sname` at 11 px; under it **M S R** and the IN /
+TAKE `.seg`, the mixer's own controls at 20 px height; at the right edge the
+meters of the strip (3 px input, 4 px output), full height. A `▸` / `▾` folds
+the automation lanes. The header's lower edge is a grip for the lane height
+(28–260 px; default 66, buses and master 32); below 50 px the header is one
+row without the source switch.
+
+**Clips.** `--surface-2` with a 13 px title bar (`--surface-3`: "Take 3 ·
+20:14", 10 px) and 1 px edges in `--text-muted`. Waveform in `--level`: sound
+is grey like the meters. A muted strip, or one silenced by somebody's solo,
+is drawn paler, not hidden. Stereo: left above right. The clip being recorded
+has a `--critical` title bar and edges. Where the waveform is not known yet a
+sparse dot pattern and a line of text ("Building the waveform… 37 %", "No
+waveform: …") stand in its place.
+
+**Automation lanes.** 42 px under the strip, ground darker than
+`--surface-0`. The envelope is amber (1.5 px) over a 13 % amber fill: it was
+set by somebody. Where it moves faster than the pixels can show, the range it
+sweeps is a paler amber band between bright edges. Height = the control's
+own travel: the fader taper for levels and sends, −1..1 for pan, off / on for
+mute and solo; a faint line marks 0 dB or the centre. Left of it the name of
+the parameter (10 px upper-case, with the mapping tag of 4.6 when a MIDI
+controller is bound to it) and its present value. An unfolded strip shows its
+level and everything that was moved in any take; the rest can be shown or
+hidden in the menu of a right click on the header.
+
+**Playhead.** A 1 px line in `--text-primary` with a small triangle, across
+all lanes; `--critical` while recording. An element moved by a transform: it
+costs no redrawing. The position that a press on the ruler is about to choose
+is an amber line.
+
+**Gestures.** Wheel: up and down. Shift + wheel or sideways: along the
+timeline. Ctrl / ⌘ + wheel, pinch, or the wheel on the ruler: zoom, at the
+pointer. Alt + wheel: lane height. Drag the lanes: move the picture. Two
+fingers: zoom. Press on the ruler: move the transport. Keys: `+` `−` `0`
+(everything) `F` (follow) `A` (automation) arrows, Home, End. Scrolling away
+while the transport runs switches FOLLOW off.
+
+**Cost.** One canvas, painted pixel by pixel from tiles of min/max values and
+only for lanes in sight; redrawn when something changed, not all the time.

@@ -28,6 +28,11 @@ directory that contains the file.
       RECOVERED                   marker: present if the take was repaired after a crash
     0002/
       ...
+  cache/                          made by BreadMix from the files above; may be
+                                  deleted at any time (section 11)
+    peaks/0001/track-0003.p0      min/max pairs of a track file, three resolutions
+                          .p1
+                          .p2
 ```
 
 - A directory is a session if it contains `session.json`.
@@ -442,3 +447,57 @@ matters.
 that meets a larger number refuses that file with `BM_ERR_FORMAT` and a clear
 message rather than guessing. Additions that old readers can ignore (new
 JSON members, bytes in reserved fields) do not change the number.
+
+## 11. Peak cache: `cache/peaks/<take>/track-<id>.p0 .p1 .p2`
+
+Min/max pairs of every track file for the arrangement view (PROTOCOL.md 9).
+A cache and nothing else: every byte can be computed from the track file,
+nobody but the arrangement module (`src/arrange/`) reads or writes it, and it
+can be deleted at any time, also while a session is open. It is kept outside
+`takes/` so that nothing about it touches a take directory. Directories are
+`cache/peaks/<take number, 4 digits>`, files `track-<track id, 4 digits>`.
+
+The three levels hold one **bin** per 256 (`.p0`), 4096 (`.p1`) and 65536
+(`.p2`) frames. A bin is, per channel, i16 min and i16 max (little-endian);
+24-bit samples are divided by 256, the min rounded down, the max rounded up.
+Bin *b* of a level covers frames `b·2^s .. (b+1)·2^s − 1` of the take,
+`s` = 8, 12, 16. It starts at byte `64 + b × 4 × channels`. The last bin of a
+finished take may cover fewer frames. All levels together are about 0.56 % of
+the audio at 24 bits.
+
+Header, 64 bytes, the same in every file:
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 4 | `"BMPK"` |
+| 4 | 4 | u32 format = 1 |
+| 8 | 4 | u32 header size = 64 |
+| 12 | 4 | u32 `s` of this file |
+| 16 | 4 | u32 channels |
+| 20 | 4 | u32 flags: bit 0 = complete |
+| 24 | 8 | u64 frames of the take (0 while not complete) |
+| 32 | 4 | u32 track id |
+| 36 | 4 | u32 sample rate |
+| 40 | 16 | take uuid |
+| 56 | 8 | 0 |
+
+Rules:
+
+- **While a take is recorded** a thread of its own reads the track files as
+  they grow, up to what the recorder has handed to the OS, and appends
+  finished bins. It is not synced. The recorder takes no part in it.
+- **When the take ends** the rest is read, the partial bins are written, the
+  three files synced, then their headers written with `complete` and the
+  length, and synced.
+- **A cache is believed** only if all three files have the header above with
+  `complete` set, the track file's id, uuid, rate, channels and length, and
+  exactly the size that length gives. Anything else (missing, left
+  incomplete by a crash, belonging to another length after a repair, damaged
+  in length) is replaced by building it again from the track file. That
+  happens in the background when the session is open, newest take first, not
+  while a take is recorded.
+- **When it cannot be written** (or less than 256 MiB are free on its volume:
+  the cache gives way long before the recorder's reserve is reached) the
+  track has no waveform; the recording goes on. It is tried again when the
+  take has ended, at the next change of the list of takes and when the
+  session is opened the next time.

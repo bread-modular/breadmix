@@ -666,3 +666,156 @@ does where the text above leaves room, so that a client can rely on it.
   default name in `track.add` and `bus.add`.
 - A `status` caused by a counter that moved comes within 0.1 s, and the next
   regular one a second after it.
+
+## 9. The arrangement view (phase i)
+
+Added to protocol 1; a client that does not know it loses nothing. The page
+asks for pictures of the recorded takes over HTTP and is told over the
+WebSocket when there is something new. The daemon never sends audio: a
+waveform is min/max pairs, at most 4096 columns of them per request.
+
+All three routes are `GET`, obey section 1 (`Host`, no CORS) and answer with
+`Cache-Control: no-cache`. They are worked out on a thread of their own, so a
+slow disk delays the answer and nothing else. A client that closes the
+connection gives the request up. `400`: a parameter is missing, given twice or
+out of range; `404`: no such take, or another path below `/api/arrange`;
+`503`: more than 256 requests are waiting.
+
+### 9.1 `/api/arrange`: the layout
+
+```json
+{"rev":12,"sample_rate":48000,
+ "takes":[
+  {"take":1,"pos":0,"length":13824000,"sample_rate":48000,"start_ms":1796259301000,
+   "recording":false,"live":false,"recovered":false,
+   "tracks":[{"id":3,"name":"Kick","channels":1,"peaks":"ready","frames":13824000}],
+   "auto":"ready",
+   "lanes":[{"t":"track","id":3,"p":"gain","n":4711},
+            {"t":"track","id":3,"p":"send","bus":2,"n":0},
+            {"t":"master","p":"gain","n":12}]}]}
+```
+
+**The session timeline.** Its unit is a frame at the session's sample rate
+(`sample_rate` of the answer). Takes lie end to end in ascending number: take
+1 starts at 0 and every other take where the one before it ends. `pos` is
+where a take starts; frame `f` of the take is at
+`pos + f × (sample_rate of the answer ÷ sample_rate of the take)`. The pauses
+between takes are not part of the timeline (the wall clock never places
+audio, ARCHITECTURE.md 6; a session that is opened again the next day would
+else be mostly empty); `start_ms` says when a take was recorded. Only this
+answer defines positions: a client adds nothing up itself.
+
+| Member | Meaning |
+|---|---|
+| `rev` | changes whenever this answer changes in a way a page should know, see 9.4 |
+| `length` | frames of the take, in its own sample rate. For a live take: what is cached so far (the clip's true end is `transport_frame` of the meter frames) |
+| `recording` | the take has its `RECORDING` marker: being recorded, or cut short and not repaired |
+| `live` | it is being recorded now |
+| `tracks[]` | the recorded tracks (from `take.json`), by track id |
+| `tracks[].peaks` | `"ready"`; `"building"`: usable up to `frames`; `"failed"`: the cache could not be written, there is no waveform (the recording is not affected); `"none"`: unfinished take or unreadable file |
+| `auto` | the take's automation: `"ready"`, `"building"` (also while live), `"none"` (no log), `"failed"` |
+| `lanes[]` | every parameter in the log, addressed as in 4.3; `n` = changes logged (key frames do not count), 0 = it never moved |
+
+Automation is read when a page asks for the layout for the first time, so
+`auto` may first be `"building"` with an empty `lanes`; `rev` then changes.
+
+### 9.2 `/api/arrange/peaks?take=1&k=14&first=0&n=1024&tracks=3,4`
+
+Waveforms of up to 64 tracks. A **column** is `2^k` take frames (`k` 0..30),
+column `c` covers frames `c·2^k .. (c+1)·2^k − 1`; the answer has columns
+`first .. first+n−1` (`n` 1..4096, tracks × `n` at most 131072). Columns are
+exact min/max of their frames, not estimates. `k` 8 and more come from the
+peak cache, finer ones from the track file (at most `n` × 128 frames are
+read). At `k` = 0 a column is one frame, so min = max (24-bit samples: one
+apart by the rounding below): that is what a screen of a few milliseconds
+needs, and the finest there is.
+
+Binary, little-endian:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | `"BMPR"` |
+| 4 | 2 | u16 version = 1 |
+| 6 | 2 | u16 number of tracks, in the order asked for |
+| 8 | 4 | u32 take |
+| 12 | 1 | u8 `k`; 3 bytes 0 |
+| 16 | 8 | u64 `first` |
+
+then for every track 24 bytes and its columns:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | u32 track id |
+| 4 | 1 | u8 channels (0: the take has no such track) |
+| 5 | 1 | u8 state: 0 none, 1 building, 2 ready, 3 failed (9.1) |
+| 6 | 2 | 0 |
+| 8 | 4 | u32 number of columns that follow: `n`, or 0 when there is nothing to show |
+| 12 | 4 | 0 |
+| 16 | 8 | u64 frames known, from frame 0 of the take |
+| 24 | 4 × channels × columns | per column and channel: i16 min, i16 max |
+
+Samples are scaled to 16 bits, the min rounded down and the max up (a peak is
+never smaller than it is). **min > max** (32767, −32768) marks a column with
+no known audio; silence is 0, 0. A column that is partly known is the min/max
+of the known part, so in state 1 the last columns may still change. A column
+that lies entirely before `known` is final.
+
+### 9.3 `/api/arrange/auto?take=1&k=14&first=0&n=1024&lanes=track:3:gain,track:3:send:2,master:0:mute`
+
+Automation of up to 64 parameters (lanes × `n` at most 65536) over the same
+kind of columns. A lane is `track:<id>:<p>`, `bus:<id>:<p>` or
+`master:0:<p>` with `p` = `gain`, `pan`, `mute`, `solo`, or
+`track:<id>:send:<bus id>`. Never more than a bounded amount comes back: a
+lane with few changes in the range comes as events, any other as min/max per
+column.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | `"BMAR"` |
+| 4 | 2 | u16 version = 1 |
+| 6 | 2 | u16 number of lanes, in the order asked for |
+| 8 | 4 | u32 take |
+| 12 | 1 | u8 `k` |
+| 13 | 1 | u8 state of the take's automation: 0 none, 1 building or live, 2 ready, 3 failed; 2 bytes 0 |
+| 16 | 8 | u64 `first` |
+| 24 | 4 | u32 `n`; 4 bytes 0 |
+
+then per lane 16 bytes: u8 mode (0: not in the log; 1: events; 2: columns),
+3 bytes 0, u32 count, f32 start (the value just before the range, NaN = none
+yet), 4 bytes 0; followed by
+
+- mode 1: `count` × (u64 take frame, f32 value, 4 bytes 0). At most 1024
+  (fewer when many lanes are asked for together: 4096 ÷ lanes). The value is
+  held between events.
+- mode 2: `count` = `n` × (f32 min, f32 max, f32 last): the lowest and
+  highest value while the column lasts, held values included, and the value
+  at its end.
+
+Values are as in 4.3: dB, −1..1, 0 / 1.
+
+### 9.4 `arrange` (server → client)
+
+```json
+{"op":"arrange","rev":13}
+```
+
+The answer of `/api/arrange` has a new `rev`: a take began, ended, was
+repaired or removed, a waveform or the automation became available, or a
+build made progress (about once a second). At most four a second; a page
+that shows the arrangement asks for the layout again. Not sent on connect.
+
+### 9.5 A recording in progress
+
+The page asks again for the tiles that the take grows into (the reference
+page: every 250 ms). Audio appears as soon as the recorder has handed it to
+the OS, which it does four times per flush interval (every 0.5 s by default);
+automation as soon as the log's records are in the file.
+
+### 9.6 Moving the transport
+
+No new command. A click on the ruler is a position on the session timeline.
+The page finds the take it lies in and converts it to a take frame (9.1).
+If that take is not the selected one: `transport.stop` when playing, then
+`take.select` (both 5.4); then `transport.seek` with the frame. The playhead
+is drawn at the `pos` of `transport.take` (`recording_take` while recording)
+plus the running take frame.

@@ -68,7 +68,8 @@ src/engine/         realtime engine and controller
 src/daemon/         breadmixd
 src/{resample,mixer,recorder,json,session,server,midi,automation,playback}/
                     modules of the later phases (stubs today)
-web/                the UI page (placeholder today)
+src/arrange/        what the arrangement view is fed from: peak cache, automation queries
+web/                the UI page: mixer view and arrangement view
 tests/              our own test harness (bm_test.h) and the unit tests
 ```
 
