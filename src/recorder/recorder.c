@@ -923,6 +923,10 @@ void bm_recorder_get_stats(bm_recorder *r, bm_recorder_stats *out)
 
     const size_t cap = bm_ring_capacity(r->ring);
     out->active = atomic_load(&r->active);
+    /* The error first: the disk thread stores the final length and then
+     * the error, so an error that is seen comes with the length that
+     * belongs to it. */
+    out->error = atomic_load(&r->st_error);
     out->frames_written = atomic_load(&r->st_frames);
     out->bytes_written = out->frames_written * atomic_load(&r->st_bytes_per_frame);
     out->dropped_blocks = atomic_load(&r->st_dropped_blocks);
@@ -930,7 +934,6 @@ void bm_recorder_get_stats(bm_recorder *r, bm_recorder_stats *out)
     out->silence_frames = atomic_load(&r->st_silence_frames);
     out->ring_fill = (float)bm_ring_read_avail(r->ring) / (float)cap;
     out->ring_fill_peak = (float)atomic_load(&r->st_fill_peak) / (float)cap;
-    out->error = atomic_load(&r->st_error);
 
     if (out->active && atomic_load(&r->st_free_known)) {
         const uint64_t free_bytes = atomic_load(&r->st_free);
