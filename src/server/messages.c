@@ -224,6 +224,9 @@ void bm_msg_transport(bm_server *s, const bm_transport_info *t)
     bm_json_end_array(o);
     key_uint(o, "take_start", t->take_start);
     key_uint(o, "timeline_end", t->timeline_end);
+    key_bool(o, "loop", t->loop);
+    key_uint(o, "loop_start", t->loop_start);
+    key_uint(o, "loop_end", t->loop_end);
     bm_json_end_object(o);
 }
 

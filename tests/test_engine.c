@@ -1261,12 +1261,97 @@ BM_TEST(engine_prepare_validates)
     bm_engine_destroy(NULL);
 }
 
+/* A play that loops counts its own frames on (the playback and the timed
+ * queue are asked for those) and reports the take frame they stand for. */
+BM_TEST(engine_reports_take_frames_of_a_loop)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    push_track_config(&f, 4, 1, 2, BM_NO_INPUT);
+    push_param(&f, 4, BM_PARAM_SOURCE, 1.0f, BM_ORIGIN_INTERNAL);
+    spy.play_mask = 1ull << 4;
+    spy.play_length = BM_FRAME_NOW;                     /* a loop never ends */
+    step(&f, 1);
+
+    /* Loop 1000 .. 1000 + 10 blocks + 7, the play from 900. */
+    const bm_frames_t ls = 1000, le = 1000 + 10 * BLOCK + 7;
+    bm_ctl_msg two[2] = { bm_ctl_loop(ls, le), { 0 } };
+    two[1].frame = BM_FRAME_NOW;
+    two[1].type = BM_CTL_TRANSPORT_PLAY;
+    two[1].aux = 3;
+    two[1].data.u64 = 900;
+    BM_REQUIRE(bm_ctlq_push_n(bm_engine_ctl_queue(f.engine), two, 2));
+    /* The replayed change of the play's frame le + 70 is the second round's
+     * take frame ls + 70, and is reported so. */
+    push_timed(&f, le + 70, 3, -12.0f);
+    spy.play_next_frame = 900;
+    step(&f, 1);
+    bm_ctl_msg ev;
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_PLAYING);
+    BM_CHECK_EQ_U(ev.data.u64, 900);
+
+    uint64_t wrong = 0;
+    bool reported = false;
+    for (uint32_t b = 1; b < 60; b++) {
+        step(&f, 1);
+        const bm_frames_t p = 900 + (bm_frames_t)(b + 1) * BLOCK;   /* the next block's frame */
+        bm_engine_stats st;
+        bm_engine_get_stats(f.engine, &st);
+        if (st.transport_frame != bm_loop_take_frame(p, ls, le)) wrong++;
+        if (st.transport_frame < ls && p >= le) wrong++;
+        while (pop_event(&f, &ev)) {
+            BM_CHECK_EQ_U(ev.type, BM_EVT_PARAM);
+            BM_CHECK_EQ_U(ev.frame, bm_loop_take_frame(900 + (bm_frames_t)b * BLOCK, ls, le));
+            BM_CHECK(ev.frame >= ls && ev.frame <= ls + 70);
+            reported = true;
+        }
+    }
+    BM_CHECK_EQ_U(wrong, 0);
+    BM_CHECK(reported);
+    BM_CHECK_EQ_U(spy.play_bad, 0);                     /* the play's own count, continuous */
+    bm_meter_snapshot sn, last;
+    bool any = false;
+    while (bm_engine_read_meters(f.engine, &sn)) { last = sn; any = true; }
+    BM_REQUIRE(any);
+    BM_CHECK(last.transport_frame >= ls && last.transport_frame < le);
+
+    /* The stop reports where in the loop the play was. */
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    step(&f, 12);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
+    BM_CHECK(ev.data.u64 >= ls && ev.data.u64 < le);
+
+    /* A play that begins at or after the loop's end does not loop. */
+    spy.play_next_frame = le;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, le, 4);
+    step(&f, 30);
+    bm_engine_stats st;
+    bm_engine_get_stats(f.engine, &st);
+    BM_CHECK_EQ_U(st.transport_frame, le + 30 * BLOCK);
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    step(&f, 12);
+    /* Nor one after the loop was taken away. */
+    bm_ctl_msg none = bm_ctl_loop(0, 0);
+    push(&f, &none);
+    spy.play_next_frame = 0;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 5);
+    step(&f, 30);
+    bm_engine_get_stats(f.engine, &st);
+    BM_CHECK_EQ_U(st.transport_frame, 30 * BLOCK);
+    BM_CHECK_EQ_U(spy.play_bad, 0);
+    fixture_close(&f);
+}
+
 BM_TEST_MAIN("engine",
              BM_CASE(engine_prepare_validates),
              BM_CASE(engine_runs_without_modules),
              BM_CASE(engine_routes_sources_and_outputs),
              BM_CASE(engine_records_armed_tracks_with_automation),
              BM_CASE(engine_plays_take_and_replays_automation),
+             BM_CASE(engine_reports_take_frames_of_a_loop),
              BM_CASE(engine_fades_between_sources), BM_CASE(engine_stop_waits_for_the_fade),
              BM_CASE(engine_take_holds_its_parameters_until_the_stop),
              BM_CASE(engine_keeps_the_take_over_a_seek),

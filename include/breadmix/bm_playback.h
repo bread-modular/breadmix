@@ -78,7 +78,8 @@ typedef struct bm_take_info {
 
 /* What bm_playback_rt_read fills in. */
 typedef struct bm_playback_block {
-    bm_frames_t take_frame;      /* in: first frame wanted */
+    bm_frames_t take_frame;      /* in: first frame wanted (of the play's own */
+                                 /* count when it loops: bm_playback_set_loop) */
     uint32_t    nframes;         /* in */
     /* in: for every track slot two buffers of nframes samples to fill
      * (bufs[slot][0] left / only channel, bufs[slot][1] right). */
@@ -156,6 +157,26 @@ void bm_playback_set_model(bm_playback *pb, const bm_model *model);
  * the cuts as they were.
  */
 int bm_playback_set_edits(bm_playback *pb, const bm_edits *edits);
+
+/*
+ * Control thread, any time.  The loop of the plays located from now on:
+ * once a play that began before `end` reaches it, the frames from `start`
+ * to `end` - 1 repeat until the play is stopped (it never ends by itself).
+ * `end` beyond the take is its end; end <= start (after that) is no loop.
+ * What it comes to for the open take is returned in *eff_start, *eff_end
+ * (either may be NULL; 0, 0 for none): the engine has to be given exactly
+ * that (BM_CTL_TRANSPORT_LOOP) before it is told to play.
+ *
+ * A play that loops is counted in its own frames (bm_ctl.h,
+ * bm_loop_take_frame): the frame bm_playback_rt_read is asked for, the
+ * stamps of the replayed automation and read_pos / auto_pos in the stats
+ * go on past the loop's end; the take frame of each is
+ * bm_loop_take_frame(frame, *eff_start, *eff_end).  At the loop's end the
+ * audio fades out and in again over BM_PLAYBACK_CUT_FADE_MS, and every
+ * parameter the loop changes is set back to its value at `start`.
+ */
+void bm_playback_set_loop(bm_playback *pb, bm_frames_t start, bm_frames_t end,
+                          bm_frames_t *eff_start, bm_frames_t *eff_end);
 
 /*
  * GLUE, control thread, transport stopped.  Prepares to play from
@@ -260,6 +281,11 @@ int bm_replay_log_seek(bm_replay_log *log, bm_frames_t take_frame,
 int bm_replay_log_peek(bm_replay_log *log, bm_auto_event *out);
 /* Consumes the event bm_replay_log_peek showed. */
 void bm_replay_log_advance(bm_replay_log *log);
+
+/* Where the next bm_replay_log_peek reads, and going back there: a loop
+ * plays the same stretch of the log again without searching for it. */
+uint64_t bm_replay_log_tell(const bm_replay_log *log);
+void bm_replay_log_rewind(bm_replay_log *log, uint64_t place);
 
 #ifdef __cplusplus
 }

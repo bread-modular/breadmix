@@ -2,7 +2,7 @@
 //   node --test tests/web/timeline.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
-import { TILE, Window, autoColumns, fmtRuler, levelFor, clipAt, clipsOf, sampleLine, snapTo, ticks, waveColumns } from "../../web/js/timeline.js";
+import { TILE, Window, autoColumns, fmtRuler, levelFor, clipAt, clipsOf, loopDragged, loopHit, sampleLine, snapTo, ticks, waveColumns } from "../../web/js/timeline.js";
 import { TileStore, laneKey, parseAuto, parsePeaks } from "../../web/js/tiles.js";
 
 test("the window: zoom keeps the frame under the pointer, limits hold", () => {
@@ -272,4 +272,39 @@ test("names, clips and edges", () => {
   assert.equal(snapTo(43, [0, 40, 100], 5), 40);
   assert.equal(snapTo(46, [0, 40, 100], 5), 46);
   assert.equal(snapTo(50, [47, 52], 5), 52);
+});
+
+test("the loop brace: what a press takes hold of, and where a drag leaves it", () => {
+  const w = new Window();
+  w.w = 1000; w.fpp = 100; w.t0 = 0;                     // 100 frames a pixel
+  const loop = [20000, 60000];                           // pixels 200 .. 600
+  assert.equal(loopHit(w, null, 300), null);
+  assert.equal(loopHit(w, [5, 5], 0), null);
+  assert.equal(loopHit(w, loop, 196), "start");
+  assert.equal(loopHit(w, loop, 204), "start");
+  assert.equal(loopHit(w, loop, 206), "move");
+  assert.equal(loopHit(w, loop, 400), "move");
+  assert.equal(loopHit(w, loop, 597), "end");
+  assert.equal(loopHit(w, loop, 605), "end");
+  assert.equal(loopHit(w, loop, 606), null);
+  assert.equal(loopHit(w, loop, 100), null);
+  // a brace of 9 pixels: its edges take 3 each, its middle moves it
+  assert.equal(loopHit(w, [20000, 20900], 204), "move");
+  assert.equal(loopHit(w, [20000, 20900], 202), "start");
+  assert.equal(loopHit(w, [20000, 20900], 207), "end");
+
+  const total = 100000, min = 480;
+  assert.deepEqual(loopDragged("new", null, 30000, 10000, total, min), [10000, 30000]);
+  assert.deepEqual(loopDragged("new", null, 30000, 30100, total, min), [30000, 30480]);
+  assert.deepEqual(loopDragged("new", null, 30000, 29900, total, min), [29520, 30000]);
+  assert.deepEqual(loopDragged("new", null, 99900, 99950, total, min), [99520, 100000]);
+  assert.deepEqual(loopDragged("new", null, -50, 200000, total, min), [0, 100000]);
+  assert.deepEqual(loopDragged("start", loop, 20000, 5000, total, min), [5000, 60000]);
+  assert.deepEqual(loopDragged("start", loop, 20000, 70000, total, min), [59520, 60000]);
+  assert.deepEqual(loopDragged("end", loop, 60000, 90000, total, min), [20000, 90000]);
+  assert.deepEqual(loopDragged("end", loop, 60000, 0, total, min), [20000, 20480]);
+  assert.deepEqual(loopDragged("end", loop, 60000, 150000, total, min), [20000, 100000]);
+  assert.deepEqual(loopDragged("move", loop, 30000, 35000, total, min), [25000, 65000]);
+  assert.deepEqual(loopDragged("move", loop, 30000, 0, total, min), [0, 40000]);
+  assert.deepEqual(loopDragged("move", loop, 30000, 99000, total, min), [60000, 100000]);
 });

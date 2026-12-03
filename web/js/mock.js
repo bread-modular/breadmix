@@ -75,8 +75,9 @@ export class MockServer {
       { take: 2, start_ms: Date.now() - 25 * 3600e3, length: 48000 * (11 * 3600 + 1834), sample_rate: 48000, tracks: 8, recording: false, recovered: true },
       { take: 3, start_ms: Date.now() - 3 * 3600e3, length: 44100 * 61, sample_rate: 44100, tracks: 2, recording: false, recovered: false },
     ] : [];
-    this.tr = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, automation: true };
+    this.tr = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, automation: true, loop: false, loop_start: 0, loop_end: 0 };
     this.muted = new Map();                 // key -> target: automation lanes that are not heard
+    this.looping = false;                   // the play that runs goes round the loop
     this.edits = new Map();                 // take -> Map(key -> value): changes to its mix
     this.sessions = [
       { name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, mtime_ms: Date.now() - 3 * 3600e3 },
@@ -158,6 +159,9 @@ export class MockServer {
 
   // ---- messages
 
+  // A play loops when it is (now) before the loop's end.
+  #loopFrom() { this.looping = this.tr.loop && this.tr.frame < Math.min(this.tr.loop_end, this.tr.length); }
+
   #transport() {
     for (const t of this.state.tracks) t.source = this.tr.take && this.tr.state !== "recording" ? "take" : "live";
     return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate, muted_lanes: [...this.muted.values()] };
@@ -224,6 +228,8 @@ export class MockServer {
     this.engineFrame += dt * e.sample_rate;
     this.load = 0.07 + 0.01 * Math.sin(t / 3);
     if (this.tr.state !== "stopped") this.tr.frame += dt * e.sample_rate;
+    const end = Math.min(this.tr.loop_end, this.tr.length);
+    if (this.tr.state === "playing" && this.looping && end > this.tr.loop_start && this.tr.frame >= end) this.tr.frame = this.tr.loop_start + ((this.tr.frame - end) % (end - this.tr.loop_start));
     if (this.tr.state === "playing") {
       if (this.tr.frame >= this.tr.length) { this.#stop(); return; }
       if (this.tr.automation) this.#replay();
@@ -442,6 +448,7 @@ export class MockServer {
       if (t.sample_rate !== this.state.engine.sample_rate) throw new Fail("unsupported", `take ${t.take} was recorded at ${t.sample_rate} Hz`);
       if (m.from !== undefined) this.tr.frame = m.from;
       this.tr.state = "playing";
+      this.#loopFrom();
       this.#broadcast(this.#transport());
     },
     "transport.stop": () => { this.#stop(); },
@@ -449,12 +456,17 @@ export class MockServer {
       if (this.tr.state === "recording") throw new Fail("state", "not while recording");
       if (!this.tr.take) throw new Fail("not_found", "no take is selected");
       this.tr.frame = clamp(m.frame, 0, this.tr.length);
+      this.#loopFrom();
       this.#broadcast(this.#transport());
       this.#broadcast(this.#takeMix());
     },
     "transport.set": (m) => {
-      if (typeof m.automation !== "boolean") throw new Fail("bad_request", "\"automation\" must be true or false");
-      this.tr.automation = m.automation;
+      const loop = m.loop ?? this.tr.loop, a = m.loop_start ?? this.tr.loop_start, b = m.loop_end ?? this.tr.loop_end;
+      if (m.automation === undefined && m.loop === undefined && m.loop_start === undefined && m.loop_end === undefined) throw new Fail("bad_request", "give \"automation\" or the loop");
+      if ((loop || m.loop_start !== undefined || m.loop_end !== undefined) && !(b - a >= this.state.engine.sample_rate / 100)) throw new Fail("invalid", "a loop ends after it starts and lasts at least 10 ms");
+      if (m.automation !== undefined) this.tr.automation = !!m.automation;
+      Object.assign(this.tr, { loop, loop_start: a, loop_end: b });
+      this.#loopFrom();
       this.#broadcast(this.#transport());
     },
     "lane.mute": (m) => {
@@ -557,7 +569,7 @@ export class MockServer {
       if (m.sample_rate) this.state.engine.sample_rate = m.sample_rate;
       if (m.bit_depth) this.state.engine.bit_depth = m.bit_depth;
       this.takes = [];
-      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });
       this.edits.clear();
       this.muted.clear();
       this.#changed();
@@ -571,7 +583,7 @@ export class MockServer {
       if (!s) throw new Fail("not_found", `${m.dir} is not a session`);
       this.state.session = { open: true, name: s.name, dir: s.dir, root: this.root };
       this.takes = [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
-      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });
       this.edits.clear();
       this.muted.clear();
       this.#changed();
@@ -592,7 +604,7 @@ export class MockServer {
       this.mappings = [];
       this.learn = null;
       this.takes = [];
-      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });
       this.edits.clear();
       this.muted.clear();
       this.#changed();

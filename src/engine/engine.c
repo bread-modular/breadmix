@@ -79,6 +79,11 @@ struct bm_engine {
     uint32_t     state;                    /* bm_transport_state */
     bm_frames_t  pos;                      /* take frame of the next block */
     uint32_t     epoch;                    /* of the current / last play */
+    /* The loop (BM_CTL_TRANSPORT_LOOP): the one for the next play, and the
+     * one of the play that runs (end 0 = none).  While a play loops, `pos`
+     * counts the play's frames on; rt_take_frame is the take frame. */
+    bm_frames_t  loop_next_start, loop_next_end;
+    bm_frames_t  loop_start, loop_end;
     bool         stopping;                 /* playing out the fade before a stop */
     uint32_t     stop_left;                /* frames of it left */
     bool         stop_keep;                /* ... and a play follows it */
@@ -221,6 +226,8 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
     e->out_right = 1;
     e->state = BM_TRANSPORT_STOPPED;
     e->pos = 0;
+    e->loop_next_start = e->loop_next_end = 0;
+    e->loop_start = e->loop_end = 0;
     e->rec_n = 0;
     e->meter_count = 0;
     e->load_avg = 0.0f;
@@ -288,6 +295,13 @@ void bm_engine_reset_load_peak(bm_engine *e)
 /* ------------------------------------------------------------------------
  * Realtime thread
  * --------------------------------------------------------------------- */
+
+/* Where in the take the transport is: what is reported, as opposed to
+ * `pos`, which a looping play counts on with. */
+static bm_frames_t rt_take_frame(const bm_engine *e)
+{
+    return bm_loop_take_frame(e->pos, e->loop_start, e->loop_end);
+}
 
 /* An event the control side can do without (a replayed parameter change):
  * dropped and counted when the event queue is full. */
@@ -485,7 +499,7 @@ static void rt_stop(bm_engine *e, bm_frames_t engine_frame, bool by_itself)
     e->stopping = false;
     e->stop_left = 0;
     e->stop_keep = false;
-    rt_transport_event(e, engine_frame, e->pos, by_itself);
+    rt_transport_event(e, engine_frame, rt_take_frame(e), by_itself);
 }
 
 /* The track in a slot is no more: its routing and its fades go. */
@@ -514,12 +528,13 @@ static void rt_report_replayed(bm_engine *e, const bm_ctl_msg *m)
 {
     bm_ctl_msg ev = *m;
     ev.type = BM_EVT_PARAM;
-    ev.frame = e->pos;
+    ev.frame = rt_take_frame(e);
     rt_event(e, &ev);
 }
 
 /* Applies one message before a block is processed.  `engine_frame` is the
- * frame of that block's first sample, e->pos its take frame. */
+ * frame of that block's first sample, e->pos its take frame (in a play
+ * that loops: the play's own count, which the timed queue is stamped with). */
 static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame)
 {
     switch (m->type) {
@@ -666,6 +681,7 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         }
         e->state = BM_TRANSPORT_RECORDING;
         e->pos = 0;
+        e->loop_start = e->loop_end = 0;
         rt_transport_event(e, engine_frame, 0, false);
         break;
 
@@ -676,6 +692,12 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         e->stop_keep = false;
         e->pos = m->data.u64;
         e->epoch = m->aux;
+        /* The loop counts when the play begins before its end. */
+        e->loop_start = e->loop_end = 0;
+        if (e->loop_next_end > e->loop_next_start && e->pos < e->loop_next_end) {
+            e->loop_start = e->loop_next_start;
+            e->loop_end = e->loop_next_end;
+        }
         /* What the play before this one held is the user's again, unless
          * this one has it too: the take's values of the new place come from
          * the timed queue in this same block, before a sample is mixed. */
@@ -710,6 +732,12 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
 
     case BM_CTL_TAKE_PARAM:
         rt_take_param(e, m);
+        break;
+
+    case BM_CTL_TRANSPORT_LOOP:
+        /* For the next play; the one that runs keeps its own. */
+        e->loop_next_start = m->data.u64;
+        e->loop_next_end = ((bm_frames_t)m->value.u << 32) | m->aux;
         break;
 
     case BM_CTL_TAKE_CLEAR:
@@ -906,7 +934,7 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
         }
         sn->frame = blk->frame + n;
         sn->transport_state = e->state;
-        sn->transport_frame = e->state == BM_TRANSPORT_STOPPED ? 0 : e->pos;
+        sn->transport_frame = e->state == BM_TRANSPORT_STOPPED ? 0 : rt_take_frame(e);
         sn->reserved = 0;
         /* Full ring = nobody is watching: drop the snapshot. */
         (void)bm_ring_write(e->meter_ring, sn, sizeof *sn);
@@ -916,7 +944,7 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
     atomic_store_explicit(&e->st_frames, blk->frame + n, memory_order_relaxed);
     atomic_fetch_add_explicit(&e->st_blocks, 1, memory_order_relaxed);
     atomic_store_explicit(&e->st_transport_state, e->state, memory_order_relaxed);
-    atomic_store_explicit(&e->st_transport_frame, e->pos, memory_order_relaxed);
+    atomic_store_explicit(&e->st_transport_frame, rt_take_frame(e), memory_order_relaxed);
 
     const float load = e->period_ns ? (float)(bm_time_ns() - t0) / (float)e->period_ns : 0.0f;
     e->load_avg += 0.05f * (load - e->load_avg);

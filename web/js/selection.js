@@ -88,6 +88,7 @@ export class Selection {
       if (k === "z") this.step(e.shiftKey ? "take.redo" : "take.undo");
       else if (k === "y") this.step("take.redo");
       else if (k === "a") this.all();
+      else if (k === "l") this.view.loopSelection();
       else return false;
       return true;
     }
@@ -105,6 +106,7 @@ export class Selection {
       ["Undo", () => this.step("take.undo"), { disabled: $("arrUndo").disabled }],
       ["Redo", () => this.step("take.redo"), { disabled: $("arrRedo").disabled }],
       ["Select everything", () => this.all()],
+      ["Loop this (Ctrl + L)", () => this.view.loopSelection(), { disabled: !this.view.loopFree || !ids.length }],
     ]);
   }
 

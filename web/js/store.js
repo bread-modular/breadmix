@@ -25,7 +25,7 @@ export class Store {
     this.mode = "live";                // or "take", whose values the controls show: set by modes.js
     this.takeValues = new Map();       // key -> number, of the selected take
     this.edited = new Set();           // those that were changed after the recording
-    this.transport = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, sample_rate: 48000, automation: true, muted_lanes: [] };
+    this.transport = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, sample_rate: 48000, automation: true, loop: false, loop_start: 0, loop_end: 0 };
     this.muted = new Set();            // keys of the automation lanes that are muted
     this.midi = { learn: null, mappings: [] };
     this.mapByKey = new Map();

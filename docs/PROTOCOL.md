@@ -229,7 +229,8 @@ every meter frame.
  "take":4,"length":13824000,"recording_take":0,
  "sample_rate":48000,"automation":true,
  "muted_lanes":[{"t":"track","id":3,"p":"gain"}],
- "take_start":41472000,"timeline_end":55296000}
+ "take_start":41472000,"timeline_end":55296000,
+ "loop":true,"loop_start":96000,"loop_end":480000}
 ```
 
 - `state`: `"stopped"`, `"recording"`, `"playing"`. It is what the transport
@@ -255,6 +256,10 @@ every meter frame.
   take ends. The timeline is the one of 9.1: takes end to end in ascending
   number, in frames of the session's sample rate. (Added in phase g; a
   client that does not know them loses nothing.)
+- `loop`, `loop_start`, `loop_end`: the loop (`transport.set`, 5.4): whether
+  it is on, and its frames in the selected take (`loop_end` not included).
+  `0`, `0` while there has been none in this session. A `loop_end` beyond the
+  take stands for its end. (Added with loop playback.)
 
 ### 4.5 `midi`
 
@@ -499,7 +504,7 @@ settings fails, the old settings are restored and the engine runs on.
 | `transport.play` | `from`? (frame; default: where it stopped) | `bm_app_play` | `transport` (playing) |
 | `transport.stop` | — | `bm_app_stop` | `transport` (stopped), after a recording also `takes` |
 | `transport.seek` | `frame` (of the selected take), or `timeline` (a frame of the session timeline; selects the take that lies there) | `bm_app_seek`, `bm_app_seek_timeline` | `transport`, `take_mix` |
-| `transport.set` | `automation` (boolean) | `bm_app_set_automation_replay` | `transport` |
+| `transport.set` | any of: `automation` (boolean); `loop` (boolean), `loop_start`, `loop_end` (frames of the selected take) | `bm_app_set_automation_replay`, `bm_app_set_loop` | `transport` |
 | `lane.mute` | `t`, `id`, `p`, `bus`? (as `param`; `p` one of `gain`, `pan`, `mute`, `solo`, `send`), `v` (boolean, or 0 / 1) | `bm_app_lane_mute` | `transport` |
 | `lanes.unmute` | — | `bm_app_lanes_unmute` | `transport` |
 | `take.select` | `take` | `bm_app_take_select` | `transport`, `take_mix` |
@@ -513,10 +518,12 @@ settings fails, the old settings are restored and the engine runs on.
 
 Errors: `state` (engine not running; recording while playing or playing
 while recording: there is no overdubbing; no session open for `record`),
-`invalid` (`record` with no armed track), `not_found` (no such take, or no
+`invalid` (`record` with no armed track; a loop shorter than 10 ms, or
+`loop` true with no loop set), `not_found` (no such take, or no
 take selected), `no_space`, `unsupported` (take of another sample rate than
 the engine runs at: it is refused, not converted), `bad_request` (`seek`
-with both or neither of `frame` and `timeline`).
+with both or neither of `frame` and `timeline`; `set` with none of its
+members, or one that is not a boolean).
 
 `take.param` edits the mix of the selected take (4.11), at any time but
 while recording (`state`). It never touches the live mixer, and no MIDI
@@ -591,6 +598,20 @@ that follows a command shows the wanted state at once.
   silence for the gap (`status.play`), never a blocked audio thread.
 - What was deleted (`take.cut`) plays as silence; what is left fades out over
   5 ms before it and in over 5 ms behind it.
+- **The loop** (`transport.set` with `loop`, `loop_start`, `loop_end`; a
+  member left out stays as it is). With `loop` true, a play that starts
+  before `loop_end` goes back to `loop_start` every time it reaches
+  `loop_end` and never stops by itself; one that starts at or after
+  `loop_end` plays to the end of the take. The position in the meter frames
+  is the take frame, so it goes back too. At the seam the take fades out
+  over 5 ms and in over 5 ms, and every parameter the loop's automation
+  moves goes back to its value at `loop_start` (a `param` with `src`
+  `"auto"`, as any replayed move). A change while the take plays is a seek to
+  where it is when the play loops, or would loop from there; else it counts
+  from the next play. A stop leaves the position where the play was. The loop
+  is one for the session (the same frames whichever take is selected), is not
+  saved, and is forgotten when another session is opened, made or closed. A
+  recording never loops.
 
 ### 5.5 MIDI
 

@@ -117,6 +117,12 @@ struct bm_app {
     /* AUTOMATION off while LIVE: controllers leave the mixer alone.  Kept
      * by midi_gate_locked for the MIDI thread, which holds vlock only. */
     atomic_bool  midi_off;
+    /* The loop (bm_app_set_loop), in frames of the selected take, and what
+     * bm_playback made of it for the play that was located last: the
+     * engine is given exactly that with the order to play. */
+    bool         loop_on;
+    bm_frames_t  loop_start, loop_end;
+    bm_frames_t  play_loop_start, play_loop_end;
 
     /* The mix of the selected take ("The mix of the take" below). */
     char         mix_dir[BM_PATH_LEN];   /* the take it was read from; "" = none */
@@ -459,6 +465,9 @@ static void tp_reset_locked(bm_app *a)
     const uint32_t epoch = a->tp.epoch;
     bm_tp_init(&a->tp);
     a->tp.epoch = epoch;
+    /* Another session: its takes have nothing to do with the loop. */
+    a->loop_on = false;
+    a->loop_start = a->loop_end = 0;
 }
 
 /* Lists the session's takes again and lays them out.  When the selected
@@ -1056,7 +1065,17 @@ static void transport_do_locked(bm_app *a)
                 m.aux = a->tp.want == BM_TRANSPORT_PLAYING;    /* a seek */
             }
             bool ok;
-            if (st.what == BM_TP_RECORD) {
+            if (st.what == BM_TP_PLAY) {
+                /* The loop of this play, as bm_playback reads it, and the
+                 * order to play: in one block, the one with the other. */
+                const bm_ctl_msg two[2] = { bm_ctl_loop(a->play_loop_start, a->play_loop_end), m };
+                bm_mutex_lock(a->vlock);
+                bm_ctlq *q = bm_engine_ctl_queue(a->engine);
+                for (int i = 0; i < 500 && bm_ctlq_capacity(q) - bm_ctlq_count(q) < 2; i++)
+                    bm_sleep_ns(1000 * 1000);
+                ok = bm_ctlq_push_n(q, two, 2);
+                bm_mutex_unlock(a->vlock);
+            } else if (st.what == BM_TP_RECORD) {
                 /* The take's files took their time, and a controller may
                  * have moved since the model was copied for the log.  With
                  * vlock held nothing can come between the values the log
@@ -1090,6 +1109,9 @@ static void transport_do_locked(bm_app *a)
                 a->play_underruns = ps.underruns;
                 a->play_read_errors = ps.read_errors;
                 a->mix_played = a->automation_replay;
+                bm_playback_set_loop(a->playback, a->loop_on ? a->loop_start : 0,
+                                     a->loop_on ? a->loop_end : 0, &a->play_loop_start,
+                                     &a->play_loop_end);
                 rc = bm_playback_locate_begin(a->playback, st.frame, st.epoch, a->automation_replay);
             }
             bm_tp_located(&a->tp, &st, rc);
@@ -2063,6 +2085,9 @@ void bm_app_get_transport(bm_app *a, bm_transport_info *out)
     out->automation_replay = a->automation_replay;
     out->lanes_muted = lanes_count_locked(a, NULL, 0);
     out->lanes_rev = a->lane_rev;
+    out->loop = a->loop_on;
+    out->loop_start = a->loop_start;
+    out->loop_end = a->loop_end;
     bm_mutex_unlock(a->lock);
 }
 
@@ -2152,6 +2177,19 @@ static int seek_locked(bm_app *a, uint32_t take, bm_frames_t frame)
     transport_step_locked(a);
     if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     return rc;
+}
+
+/* Where the play that runs is in its take: the engine's position, or where
+ * it is about to start. */
+static bm_frames_t play_position_locked(bm_app *a)
+{
+    bm_frames_t frame = a->tp.frame;
+    if (bm_tp_engine_has_position(&a->tp)) {
+        bm_engine_stats st;
+        bm_engine_get_stats(a->engine, &st);
+        if (st.transport_state == BM_TRANSPORT_PLAYING) frame = st.transport_frame;
+    }
+    return frame;
 }
 
 int bm_app_seek(bm_app *a, bm_frames_t frame)
@@ -2352,15 +2390,8 @@ static int take_edit(bm_app *a, uint32_t number, edit_what what, bm_span span, c
         if (a->open_take == number) {
             bm_playback_set_edits(a->playback, &e);
             /* Two seconds are read ahead as they were: read them again. */
-            if (bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING && a->tp.take == number) {
-                bm_frames_t frame = a->tp.frame;
-                if (bm_tp_engine_has_position(&a->tp)) {
-                    bm_engine_stats st;
-                    bm_engine_get_stats(a->engine, &st);
-                    if (st.transport_state == BM_TRANSPORT_PLAYING) frame = st.transport_frame;
-                }
-                seek_locked(a, number, frame);
-            }
+            if (bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING && a->tp.take == number)
+                seek_locked(a, number, play_position_locked(a));
         }
         emit_type_locked(a, BM_APP_EVT_TAKES);
     }
@@ -2452,6 +2483,43 @@ int bm_app_lane_mute(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param 
             lane_now_locked(a, &l, false);
             emit_type_locked(a, BM_APP_EVT_TRANSPORT);
         }
+    }
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
+int bm_app_set_loop(bm_app *a, bool on, bm_frames_t start, bm_frames_t end)
+{
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    const bm_frames_t ls = start == BM_FRAME_NOW ? a->loop_start : start;
+    const bm_frames_t le = end == BM_FRAME_NOW ? a->loop_end : end;
+    uint32_t rate = engine_rate_locked(a);
+    if (rate == 0) rate = 48000;
+    int rc = BM_OK;
+    /* Off, a loop may be anything that was there; on, it has to be one. */
+    if ((start != BM_FRAME_NOW || end != BM_FRAME_NOW || on) &&
+        (le <= ls || le - ls < rate / 1000u * BM_LOOP_MIN_MS))
+        rc = BM_ERR_INVALID;
+    if (rc == BM_OK && (on != a->loop_on || ls != a->loop_start || le != a->loop_end)) {
+        a->loop_on = on;
+        a->loop_start = ls;
+        a->loop_end = le;
+        /* A play that loops, or would loop from where it is now, goes on
+         * from there with the new loop: the reader has read ahead with the
+         * old one.  (A seek: 10 ms out, 10 ms in.) */
+        if (a->running && a->playback && a->tp.take &&
+            bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING) {
+            const bm_frames_t frame = play_position_locked(a);
+            bm_frames_t ns = 0, ne = 0;
+            if (a->open_take == a->tp.take)
+                bm_playback_set_loop(a->playback, on ? ls : 0, on ? le : 0, &ns, &ne);
+            const bool was = a->play_loop_end > a->play_loop_start && a->tp.frame < a->play_loop_end;
+            const bool will = ne > ns && frame < ne;
+            if ((was || will) && !(was && will && ns == a->play_loop_start && ne == a->play_loop_end))
+                seek_locked(a, a->tp.take, frame);
+        }
+        emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     }
     bm_mutex_unlock(a->lock);
     return rc;

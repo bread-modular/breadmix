@@ -497,12 +497,32 @@ static int cmd_transport_seek(cmd *k)
     return explain_state(k, rc, true, false);
 }
 
+/* `automation`, and the loop: `loop`, `loop_start`, `loop_end`; any of them. */
 static int cmd_transport_set(cmd *k)
 {
-    const bm_json *v = bm_json_get(k->msg, "automation");
-    if (bm_json_typeof(v) != BM_JSON_BOOL)
+    const bm_json *v = bm_json_get(k->msg, "automation"), *l = bm_json_get(k->msg, "loop");
+    const bool has_start = bm_json_get(k->msg, "loop_start") != NULL;
+    const bool has_end = bm_json_get(k->msg, "loop_end") != NULL;
+    if (!v && !l && !has_start && !has_end)
+        return explain(k, CMD_BAD_REQUEST, "give \"automation\" or the loop");
+    if (v && bm_json_typeof(v) != BM_JSON_BOOL)
         return explain(k, CMD_BAD_REQUEST, "\"automation\" must be true or false");
-    return bm_app_set_automation_replay(k->s->app, bm_json_bool(v, true));
+    if (l && bm_json_typeof(l) != BM_JSON_BOOL)
+        return explain(k, CMD_BAD_REQUEST, "\"loop\" must be true or false");
+    bm_frames_t start = BM_FRAME_NOW, end = BM_FRAME_NOW;
+    int rc = has_start ? get_frame(k, "loop_start", &start) : BM_OK;
+    if (rc == BM_OK && has_end) rc = get_frame(k, "loop_end", &end);
+    if (rc != BM_OK) return rc;
+    if (l || has_start || has_end) {
+        bm_transport_info t;
+        bm_app_get_transport(k->s->app, &t);
+        rc = bm_app_set_loop(k->s->app, l ? bm_json_bool(l, false) : t.loop, start, end);
+        if (rc == BM_ERR_INVALID)
+            return explain(k, rc, "a loop ends after it starts and lasts at least %u ms",
+                           (unsigned)BM_LOOP_MIN_MS);
+        if (rc != BM_OK) return rc;
+    }
+    return v ? bm_app_set_automation_replay(k->s->app, bm_json_bool(v, true)) : BM_OK;
 }
 
 /* One automation lane ("t", "id", "p", "bus"), muted or heard ("v"). */

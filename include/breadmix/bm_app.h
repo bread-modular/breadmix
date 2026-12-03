@@ -173,6 +173,9 @@ typedef struct bm_transport_info {
                                 /* transport is on: the one being recorded    */
                                 /* while recording, else the selected one     */
     bm_frames_t timeline_end;   /* end of the last take on the timeline       */
+    /* The loop (bm_app_set_loop), in frames of the selected take. */
+    bool        loop;
+    bm_frames_t loop_start, loop_end;
 } bm_transport_info;
 
 void bm_app_get_transport(bm_app *app, bm_transport_info *out);
@@ -295,6 +298,27 @@ int bm_app_lane_mute(bm_app *app, bm_strip_kind kind, uint32_t strip_id, bm_para
 int bm_app_lanes_unmute(bm_app *app);
 /* The muted lanes of strips that exist, at most `max`; returns how many. */
 int bm_app_get_muted_lanes(bm_app *app, bm_lane *out, int max);
+
+/*
+ * Loop playback, as in a DAW's arrangement: with the loop on, a play that
+ * begins before `end` goes back to `start` whenever it reaches `end`, until
+ * it is stopped; it never stops by itself.  One that begins at or after
+ * `end` plays on to the end of the take.  Frames of the selected take; an
+ * `end` beyond the take is its end.  BM_FRAME_NOW for `start` or `end`
+ * keeps the one there is (to switch the loop on or off alone).  The loop
+ * is kept when another take is selected and forgotten with the session.
+ *
+ * A play that runs goes on from where it is with the change, as after a
+ * seek, when it loops or would loop from there; otherwise the change counts
+ * from the next play.  At the loop's end the take fades out over
+ * BM_PLAYBACK_CUT_FADE_MS and in again at its start, and every parameter
+ * the loop's automation changes goes back to its value at the start.
+ *
+ * BM_ERR_INVALID when a new loop, or one that is switched on, is shorter
+ * than BM_LOOP_MIN_MS (end <= start included).
+ */
+#define BM_LOOP_MIN_MS 10u
+int bm_app_set_loop(bm_app *app, bool on, bm_frames_t start, bm_frames_t end);
 
 /* ---- the mix of the selected take -----------------------------------------
  *

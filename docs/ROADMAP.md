@@ -291,6 +291,9 @@ From the phase notes. Each note has the reason.
   ids for two identical controllers. (f-midi-automation.md, integration.md section 1)
 - Conversion of takes with another sample rate. Playing on into the next take.
   (g-playback.md)
+- The loop (USER_GUIDE.md 4, "Looping") is not saved with the session, and a change while it
+  plays is a seek (a 10 ms dip) rather than a seamless change of the read-ahead. A loop across
+  two takes of the timeline. Crossfading at the seam instead of fading out and in.
 - RMS and clip counts in the meter frame (version 2 of it). (b-mixer.md)
 - One decoder for `automation.bmal` instead of three. (integration.md section 1)
 - Renaming takes, and downloading audio files. (PROTOCOL.md, section 7)

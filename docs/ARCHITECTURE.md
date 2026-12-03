@@ -692,6 +692,25 @@ only from a full stop, play and seek are refused while recording.
 - Several takes: `bm_app` keeps the session timeline (takes end to end in
   ascending number, PROTOCOL.md 9.1) and plays one take at a time; a
   position on the timeline is a take and a frame in it.
+- **Loop** (`bm_playback_set_loop`, `bm_app_set_loop`). A play that loops is
+  counted in its **own frames**, which go on past the loop's end; the take
+  frame is `bm_loop_take_frame` of it (`bm_ctl.h`), the one rule the reader
+  and the engine share. The reader reads at the take frames, in pieces where
+  the play comes round, and stamps the ring's records and the replayed
+  automation with the play's frames; so the realtime thread, the timed
+  queue, the epoch and the late-record logic see a play that simply does not
+  end, and the seam is sample-accurate whatever the block size. The audio
+  fades out over 5 ms before the loop's end and in behind its start (in the
+  reader, like a cut). Each round of automation begins with the values the
+  loop changes (the state at the start where it differs from the state at
+  the last frame, read once per locate) and then the loop's events again,
+  from a place in the log kept at the locate (`bm_replay_log_tell` /
+  `_rewind`): no search per round. The engine gets the same loop in
+  `BM_CTL_TRANSPORT_LOOP` with the order to play (one `bm_ctlq_push_n`)
+  and reports take frames (events, stats, meter snapshots), so `bm_app`, the
+  transport state machine, the server and the page never see a play's own
+  frames. A loop that changes while it plays is a seek: the reader has read
+  two seconds ahead with the old one.
 
 **Sample accuracy and fades** (`bm_source_fade.h`, `src/engine/engine.c`).
 A play starts every take track on the same frame of the same block. A

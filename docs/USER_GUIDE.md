@@ -60,6 +60,7 @@ Keys:
 |---|---|
 | Tab (or V) | mixer view / arrangement view, in a take and while recording. In LIVE it does nothing. Shift + Tab moves from control to control. |
 | Delete, Ctrl + Z, Ctrl + Shift + Z, Ctrl + A, Esc | in the arrangement view: delete the selection, undo, redo, select everything, select nothing |
+| L, Ctrl + L | in the arrangement view: loop on / off, loop the selection |
 | T | live mix / mix of the take |
 | Space | play and stop a take. It never stops a recording. It works only when no button or field has the focus: after you clicked a button, Space presses that button again. Click an empty place first. |
 | Esc | cancel MIDI learn |
@@ -178,8 +179,35 @@ Each lane's header has the same M, S and R as the mixer, and meters.
 | choose which automation lanes are shown | right-click the header |
 | change the lane height | drag the lower edge of a header, or Alt + wheel |
 | go to the start or end | Home, End |
+| loop a part of the take | see [Looping](#looping) |
 
 A take appears while it is being recorded.
+
+### Looping
+
+As in Ableton Live's arrangement: a **loop brace** in the strip at the top of the ruler,
+and a switch, **LOOP** in the toolbar or the key **L**. With the loop on, a play that
+starts before the brace's end goes back to its start every time it gets there, until you
+stop it. A play that starts after the brace's end plays on to the end of the take.
+
+| To | Do |
+|---|---|
+| draw a loop | drag in the strip at the top of the ruler. The loop is switched on. |
+| loop the selection | Ctrl + L, or "Loop this" in the menu of the right mouse button |
+| move it | drag the brace |
+| make it longer or shorter | drag one of its ends |
+| switch it on or off | click the brace, LOOP, or L. LOOP without a brace makes one of the selection, of what is in sight, or of the whole take. |
+
+- The brace snaps to the ends of the take, the playhead and the selection. It is bright
+  when the loop is on and grey when it is off; with the loop on the lanes are lighter under it.
+- The jump is seamless in time: the end of the loop fades out over 5 ms and its start fades
+  in over 5 ms, so that it does not click.
+- The automation comes round with the audio: at every round each fader, pan, send, mute and
+  solo the loop moves goes back to where it was at the loop's start.
+- A change to the loop while it plays is heard at once, as after a seek (10 ms out, 10 ms
+  in). Stop leaves the position where the play was in the loop.
+- The loop is the same for every take of the session; it is forgotten when another session is
+  opened, and it is not saved. Not while recording; a recording never loops.
 
 ### Deleting in a take
 
@@ -364,7 +392,8 @@ What AUTOMATION does elsewhere:
   by accident changes nothing. Learning a controller still works. On, they move it.
 - **While recording** it does nothing, and is hidden: every move is recorded.
 - Nothing you do during playback is recorded.
-- Play stops at the end of the take. It does not go on with the next take.
+- Play stops at the end of the take, unless the loop is on ([section 4](#looping)). It does
+  not go on with the next take.
 - A take with another sample rate than the engine's is refused.
 - A track file that is missing or damaged plays as silence, and a message says so.
 

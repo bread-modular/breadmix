@@ -129,7 +129,7 @@ static void wait_for_reader(afix *f)
         if (st.play.queued_frames >= BLOCK) return;
         bm_transport_info ti;
         bm_app_get_transport(f->app, &ti);
-        if (st.play.read_pos >= ti.take_length) return;
+        if (!ti.loop && st.play.read_pos >= ti.take_length) return;   /* a loop has no end */
         bm_sleep_ns(50 * 1000);
     }
 }
@@ -339,6 +339,122 @@ BM_TEST(play_stop_seek)
     BM_CHECK_EQ_U(st.play.underruns, 0);
     BM_CHECK(st.play.open);
     BM_CHECK_EQ_I(f.n_warn + f.n_error, 0);
+    afix_close(&f);
+}
+
+/* What take frame `t` of track `id` sounds like at the play's frame `p` of a
+ * play with the loop ls .. le (test_playback_loop.c has the same). */
+static float loop_sample(uint32_t take, uint32_t id, bm_frames_t p, bm_frames_t ls, bm_frames_t le)
+{
+    const uint32_t F = BM_PLAYBACK_CUT_FADE_MS * RATE / 1000u;
+    const bm_frames_t t = bm_loop_take_frame(p, ls, le);
+    float v = pbt_sample(take, id, 0, t);
+    if (t >= le - F) v *= (float)(le - t) / (float)(F + 1u);
+    if (p >= le && t < ls + F) v *= (float)(t - ls + 1u) / (float)(F + 1u);
+    return v;
+}
+
+BM_TEST(a_loop_plays_until_it_is_stopped)
+{
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    const bm_frames_t len = 60000, ls = 10000, le = 20123;
+    BM_REQUIRE(make_take(&f, 1, len, RATE, 1000));
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    advance(&f, 10);
+    bm_transport_info ti;
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK(!ti.loop && ti.loop_start == 0 && ti.loop_end == 0);
+
+    /* No loop to switch on yet, and none that is too short. */
+    BM_CHECK_EQ_I(bm_app_set_loop(f.app, true, BM_FRAME_NOW, BM_FRAME_NOW), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_app_set_loop(f.app, true, 500, 500), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_app_set_loop(f.app, false, 500, 500 + RATE / 1000 * BM_LOOP_MIN_MS - 1),
+                  BM_ERR_INVALID);
+    f.n_transport = 0;
+    BM_REQUIRE(bm_app_set_loop(f.app, true, ls, le) == BM_OK);
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_transport, 1);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK(ti.loop && ti.loop_start == ls && ti.loop_end == le);
+
+    /* From before the loop: on to its end, then round and round, exact. */
+    BM_REQUIRE(bm_app_play(f.app, 5000) == BM_OK);
+    int64_t off = 0;
+    BM_REQUIRE(until_playing_from(&f, 5000, &off));
+    uint64_t outside = 0;
+    for (int i = 0; i < 200; i++) {
+        advance(&f, 1);
+        const bm_engine_stats es = engine_stats(&f);
+        bm_app_get_transport(f.app, &ti);
+        if (es.transport_state != BM_TRANSPORT_PLAYING || ti.state != BM_TRANSPORT_PLAYING) outside++;
+        if (es.frames - (bm_frames_t)off > le && (es.transport_frame < ls || es.transport_frame >= le))
+            outside++;
+        if (ti.frame != es.transport_frame) outside++;
+    }
+    BM_CHECK_EQ_U(outside, 0);
+    const bm_frames_t played = engine_stats(&f).frames - (bm_frames_t)off;   /* the play's own frames */
+    BM_REQUIRE(played > le + 3 * (le - ls));
+    uint32_t n = 0;
+    const bm_sample_t *out = bm_audio_dummy_captured(f.audio, 0, &n);
+    BM_REQUIRE(out != NULL);
+    uint64_t bad = 0;
+    for (bm_frames_t p = 5000 + FADE; p < played; p++) {
+        float want = 0.0f;
+        for (int t = 0; t < 4; t++) want += loop_sample(1, f.id[t], p, ls, le);
+        if (out[off + (int64_t)p] != want) bad++;
+    }
+    BM_CHECK_EQ_U(bad, 0);
+
+    /* The loop switched off while it plays: the play goes on from where it
+     * is (a seek there: a moment stopped), past the loop's end, and ends
+     * with the take. */
+    BM_REQUIRE(bm_app_set_loop(f.app, false, BM_FRAME_NOW, BM_FRAME_NOW) == BM_OK);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK(!ti.loop && ti.loop_start == ls && ti.loop_end == le);
+    BM_CHECK_EQ_U(ti.state, BM_TRANSPORT_PLAYING);
+    BM_CHECK(ti.frame >= ls && ti.frame < le);
+    bool passed = false;
+    for (int i = 0; i < 800; i++) {
+        advance(&f, 1);
+        const bm_engine_stats now = engine_stats(&f);
+        if (now.transport_state == BM_TRANSPORT_PLAYING && now.transport_frame > le + BLOCK) passed = true;
+        if (passed && now.transport_state == BM_TRANSPORT_STOPPED) break;
+    }
+    BM_CHECK(passed);
+    advance(&f, 2);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_U(ti.state, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ti.frame, 0);
+
+    /* On again, from after the loop's end: no loop for that play. */
+    BM_REQUIRE(bm_app_set_loop(f.app, true, BM_FRAME_NOW, BM_FRAME_NOW) == BM_OK);
+    BM_REQUIRE(bm_app_play(f.app, len - 40 * BLOCK) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, len - 40 * BLOCK, &off));
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+
+    /* A loop set while it plays, around where it is: it loops there now.
+     * The stop leaves the position inside the loop. */
+    BM_REQUIRE(bm_app_play(f.app, 30000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 30000, &off));
+    BM_REQUIRE(bm_app_set_loop(f.app, true, 29000, 34000) == BM_OK);
+    for (int i = 0; i < 300; i++) advance(&f, 1);
+    BM_CHECK_EQ_U(engine_stats(&f).transport_state, BM_TRANSPORT_PLAYING);
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 2);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK(ti.frame >= 29000 && ti.frame < 34000);
+
+    bm_status st;
+    bm_app_get_status(f.app, &st);
+    BM_CHECK_EQ_U(st.play.underruns, 0);
+    BM_CHECK_EQ_I(f.n_warn + f.n_error, 0);
+
+    /* Another session forgets it. */
+    BM_REQUIRE(bm_app_session_new(f.app, "other", RATE, 24) == BM_OK);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK(!ti.loop && ti.loop_start == 0 && ti.loop_end == 0);
     afix_close(&f);
 }
 
@@ -1451,9 +1567,103 @@ BM_TEST(muted_lanes_follow_the_controls)
     afix_close(&f);
 }
 
-BM_TEST_MAIN("pb-app", BM_CASE(play_stop_seek), BM_CASE(several_takes_on_the_timeline),
+/* Loop playback with muted automation lanes (the two features together):
+ * the loop's automation comes round each time, but a muted lane is not
+ * put back to the take's value at the loop's start; it stays with its
+ * control the whole way. */
+BM_TEST(a_muted_lane_stays_muted_round_the_loop)
+{
+    const bm_strip_kind TRK = BM_STRIP_TRACK;
+    const bm_frames_t len = 60000, ls = 10000, le = 30000, cut = 20000, settle = 4800;
+    const uint32_t F = BM_PLAYBACK_CUT_FADE_MS * RATE / 1000u;
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    BM_REQUIRE(make_take(&f, 1, len, RATE, 1000));
+    char dir[BM_PATH_LEN];
+    take_dir(&f, 1, dir, sizeof dir);
+    pbt_log w;
+    BM_REQUIRE(pbt_log_create(&w, dir, 1, RATE, 60 * RATE));
+    for (int t = 0; t < 4; t++) {
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_GAIN, 0, 0.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_PAN, 0, -1.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_MUTE, 0, 0.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_SOLO, 0, 0.0f, true);
+    }
+    /* Inside the loop: track 1 is muted halfway, so each round puts it back. */
+    pbt_log_event(&w, cut, TRK, f.id[1], BM_PARAM_MUTE, 0, 1.0f, false);
+    BM_REQUIRE(pbt_log_close(&w));
+
+    /* Track 2 is muted by hand and its lane is muted: the take's "not
+     * muted", recorded at 0 and put back at every round, is never heard. */
+    bm_app_set_param(f.app, TRK, f.id[2], BM_PARAM_MUTE, 0, 1.0f, BM_ORIGIN_UI, 1);
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    BM_REQUIRE(bm_app_lane_mute(f.app, TRK, f.id[2], BM_PARAM_MUTE, 0, true) == BM_OK);
+    BM_REQUIRE(bm_app_set_loop(f.app, true, ls, le) == BM_OK);
+    advance(&f, 10);
+
+    int64_t off = 0;
+    BM_REQUIRE(bm_app_play(f.app, 5000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 5000, &off));
+    while (engine_stats(&f).frames - (bm_frames_t)off < le + 3 * (le - ls) + BLOCK) advance(&f, 1);
+    bm_transport_info ti;
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_U(ti.state, BM_TRANSPORT_PLAYING);
+    BM_CHECK_EQ_U(ti.lanes_muted, 1);
+
+    uint32_t n = 0;
+    const bm_sample_t *out = bm_audio_dummy_captured(f.audio, 0, &n);
+    BM_REQUIRE(out != NULL);
+    uint64_t bad = 0, checked = 0, rounds_heard = 0;
+    for (bm_frames_t p = le; p < le + 3 * (le - ls); p++) {        /* after the first jump */
+        const bm_frames_t t = bm_loop_take_frame(p, ls, le);
+        unsigned mask;
+        if (t >= ls + settle && t < cut) mask = 0x1 | 0x2 | 0x8;   /* track 1 back, track 2 not */
+        else if (t >= cut + settle && t < le - F) mask = 0x1 | 0x8;
+        else continue;                                             /* ramps and the jump's fades */
+        float want = 0.0f;
+        for (int k = 0; k < 4; k++)
+            if (mask & (1u << k)) want += pbt_sample(1, f.id[k], 0, t);
+        if (out[off + (int64_t)p] != want) bad++;
+        if (mask & 0x2 && t == cut - 1) rounds_heard++;
+        checked++;
+    }
+    BM_CHECK(checked > 3 * (le - ls) / 2);                         /* about half of each round */
+    BM_CHECK_EQ_U(rounds_heard, 3);
+    BM_CHECK_EQ_U(bad, 0);
+
+    /* The lane heard again while it loops: track 2 is the take's again. */
+    BM_REQUIRE(bm_app_lanes_unmute(f.app) == BM_OK);
+    const bm_frames_t from = engine_stats(&f).frames - (bm_frames_t)off;
+    while (engine_stats(&f).frames - (bm_frames_t)off < from + 2 * (le - ls)) advance(&f, 1);
+    bad = 0;
+    checked = 0;
+    for (bm_frames_t p = from + (le - ls); p < from + 2 * (le - ls); p++) {   /* a round later */
+        const bm_frames_t t = bm_loop_take_frame(p, ls, le);
+        if (!(t >= ls + settle && t < cut)) continue;
+        float want = 0.0f;
+        for (int k = 0; k < 4; k++) want += pbt_sample(1, f.id[k], 0, t);
+        if (out[off + (int64_t)p] != want) bad++;
+        checked++;
+    }
+    BM_CHECK(checked > 0);
+    BM_CHECK_EQ_U(bad, 0);
+
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    bm_status st;
+    bm_app_get_status(f.app, &st);
+    BM_CHECK_EQ_U(st.play.underruns, 0);
+    BM_CHECK_EQ_U(st.play.auto_late, 0);
+    BM_CHECK_EQ_U(st.engine.timed_dropped, 0);
+    BM_CHECK_EQ_I(f.n_warn + f.n_error, 0);
+    afix_close(&f);
+}
+
+BM_TEST_MAIN("pb-app", BM_CASE(play_stop_seek), BM_CASE(a_loop_plays_until_it_is_stopped),
+             BM_CASE(several_takes_on_the_timeline),
              BM_CASE(edges_and_errors), BM_CASE(the_take_is_heard_and_the_mixer_stays),
              BM_CASE(the_mix_of_the_take_is_edited), BM_CASE(muted_lanes_follow_the_controls),
+             BM_CASE(a_muted_lane_stays_muted_round_the_loop),
              BM_CASE(record_then_play),
              BM_CASE(deleted_parts_are_silent), BM_CASE(deleting_takes),
              BM_CASE(the_mix_goes_with_the_take),

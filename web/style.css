@@ -263,7 +263,7 @@ body.fx-open .slots { display: grid; }
 .arrsep { width: 1px; height: 14px; background: var(--line); margin: 0 4px; }
 .arrcap { font-size: 9px; letter-spacing: 0.09em; color: var(--text-muted); }
 #arrTools #arrSpan { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-#arrTop { display: flex; flex: 0 0 26px; height: 26px; min-height: 0; overflow: hidden; }
+#arrTop { display: flex; flex: 0 0 34px; height: 34px; min-height: 0; overflow: hidden; }
 #arrCorner { flex: 0 0 var(--head-w); background: var(--surface-1); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 #arrRulerBox { flex: 1; min-width: 0; overflow: hidden; }
 #arrRuler { display: block; cursor: pointer; touch-action: none; }

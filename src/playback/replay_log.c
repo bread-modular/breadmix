@@ -414,3 +414,16 @@ void bm_replay_log_advance(bm_replay_log *l)
     l->have_peek = false;
     l->cursor = l->peek_index + 1;
 }
+
+uint64_t bm_replay_log_tell(const bm_replay_log *l)
+{
+    if (!l) return 0;
+    return l->have_peek ? l->peek_index : l->cursor;
+}
+
+void bm_replay_log_rewind(bm_replay_log *l, uint64_t place)
+{
+    if (!l) return;
+    l->have_peek = false;
+    l->cursor = place < l->n_records ? place : l->n_records;
+}

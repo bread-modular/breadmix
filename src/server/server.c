@@ -137,6 +137,7 @@ static bool same_transport(const bm_transport_info *a, const bm_transport_info *
            a->recording_take == b->recording_take && a->sample_rate == b->sample_rate &&
            a->automation_replay == b->automation_replay && a->lanes_muted == b->lanes_muted &&
            a->lanes_rev == b->lanes_rev && a->take_start == b->take_start &&
+           a->loop == b->loop && a->loop_start == b->loop_start && a->loop_end == b->loop_end &&
            /* while recording the timeline grows with the take: not news */
            (a->state == BM_TRANSPORT_RECORDING || a->timeline_end == b->timeline_end) &&
            /* the running position is in the meter frames */
