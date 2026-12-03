@@ -25,6 +25,7 @@
 #define BLOCK 256u
 
 static char g_root[BM_PATH_LEN];
+static const char *g_take_root = g_root;   /* where takes go; the small-disk tests change it */
 static unsigned g_take_no;
 
 /* ---- a take fed by hand --------------------------------------------------
@@ -47,7 +48,7 @@ typedef struct fix {
 static void make_spec(bm_take_spec *s, uint32_t n_tracks, uint64_t stereo_mask, uint8_t bits)
 {
     memset(s, 0, sizeof *s);
-    take_path(s->dir, sizeof s->dir, g_root, ++g_take_no);
+    take_path(s->dir, sizeof s->dir, g_take_root, ++g_take_no);
     for (int i = 0; i < 16; i++) s->take_uuid[i] = (uint8_t)(0x6f + 7 * i);
     s->start_unix_ms = 1796259301000ll;
     s->sample_rate = RATE;
@@ -402,6 +403,32 @@ BM_TEST(take_layout_and_content)
                  memcmp(c.uuid, f.spec.take_uuid, 16) == 0);
         wavchk_close(&c);
         ch += f.spec.tracks[t].channels;
+    }
+
+    /* The verification itself: one flipped bit in 2.3 million samples, and
+     * a file one frame short, must both be noticed. */
+    {
+        char path[BM_PATH_LEN], msg[256];
+        track_path(path, sizeof path, f.spec.dir, 5);
+        track_expect x = { 2, { 1, 2 }, 0, frames, NULL, 0 };
+        bm_file *fh = NULL;
+        BM_REQUIRE(bm_file_open(&fh, path, BM_FILE_READ | BM_FILE_WRITE) == BM_OK);
+        uint8_t b = 0;
+        const uint64_t at = 128 + 400000ull * 6 + 4;
+        BM_CHECK_EQ_I(bm_file_pread(fh, &b, 1, at), 1);
+        b ^= 0x10;
+        BM_CHECK_EQ_I(bm_file_pwrite(fh, &b, 1, at), BM_OK);
+        BM_CHECK_EQ_U(verify_counter_track(path, &x, msg, sizeof msg), 1);
+        BM_CHECK(strstr(msg, "first wrong frame 400000") != NULL);
+        b ^= 0x10;
+        BM_CHECK_EQ_I(bm_file_pwrite(fh, &b, 1, at), BM_OK);
+        bm_file_close(fh);
+        BM_CHECK_EQ_U(verify_counter_track(path, &x, msg, sizeof msg), 0);
+        x.frames = frames + 1;
+        BM_CHECK_EQ_U(verify_counter_track(path, &x, msg, sizeof msg), UINT64_MAX);
+        x.frames = frames;
+        x.in_ch[1] = 3;                                  /* the wrong channel's signal */
+        BM_CHECK_EQ_U(verify_counter_track(path, &x, msg, sizeof msg), frames);
     }
 
     /* The same directory again: never. */
@@ -953,6 +980,94 @@ BM_TEST(engine_fast_mode_takes_are_sample_exact)
     rec_engine_close(&x);
 }
 
+/*
+ * The two full-disk cases again, on a REAL small file system: no fault
+ * hook, the errors come from the kernel.  Needs BM_TEST_SMALLFS to name an
+ * empty directory on a file system of about 32 MiB; `make test-long` makes
+ * one without root (a tmpfs in a user namespace).  Skipped otherwise.
+ */
+static const char *small_fs(void)
+{
+    const char *d = getenv("BM_TEST_SMALLFS");
+    if (!d || !*d) {
+        printf("   (real small file system: skipped, BM_TEST_SMALLFS not set; make test-long sets it)\n");
+        return NULL;
+    }
+    return d;
+}
+
+BM_TEST(small_disk_real_low_space_stop)
+{
+    const char *d = small_fs();
+    if (!d) return;
+    disk_reset();
+    uint64_t free0 = 0;
+    BM_REQUIRE(bm_fs_free_bytes(d, &free0) == BM_OK);
+    BM_REQUIRE(free0 > (16u << 20) && free0 < (256u << 20));
+    g_take_root = d;
+    fix f;
+    BM_REQUIRE(fix_open(&f, 4, 0x1, 24, 0, 0));
+    g_take_root = g_root;
+    bm_recorder_set_disk_reserve(f.r, 8u << 20);
+    BM_REQUIRE(bm_recorder_start(f.r, &f.spec) == BM_OK);
+    feed_until_error(&f, 4000000);
+    const uint64_t len = check_stopped_take(&f, BM_ERR_NO_SPACE, true);
+    uint64_t free1 = 0;
+    BM_CHECK_EQ_I(bm_fs_free_bytes(d, &free1), BM_OK);
+    BM_CHECK(len > 0);
+    BM_CHECK(free1 > (2u << 20));                        /* never got near the edge */
+    BM_CHECK(free1 <= (8u << 20) + 65536);               /* and used what it could */
+    BM_CHECK_EQ_U(fix_verify(&f, len, NULL, 0), 0);
+    printf("   real %.0f MiB disk, reserve 8 MiB: take stopped at frame %llu with %.1f MiB free\n",
+           (double)free0 / 1048576.0, (unsigned long long)len, (double)free1 / 1048576.0);
+    bm_test_rmtree(f.spec.dir);
+    fix_close(&f);
+}
+
+BM_TEST(small_disk_real_enospc)
+{
+    const char *d = small_fs();
+    if (!d) return;
+    disk_reset();
+    uint64_t free0 = 0;
+    BM_REQUIRE(bm_fs_free_bytes(d, &free0) == BM_OK);
+    BM_REQUIRE(free0 > (16u << 20) && free0 < (256u << 20));
+    g_take_root = d;
+    fix f;
+    BM_REQUIRE(fix_open(&f, 6, 0x4, 24, 0, 0));
+    bm_recorder_set_disk_reserve(f.r, 1);                /* run straight into the wall */
+    BM_REQUIRE(bm_recorder_start(f.r, &f.spec) == BM_OK);
+    feed_until_error(&f, 4000000);
+    const uint64_t len = check_stopped_take(&f, BM_ERR_NO_SPACE, true);
+    BM_CHECK(len > 0);
+    BM_CHECK(len * 21 <= free0);
+    BM_CHECK_EQ_U(fix_verify(&f, len, NULL, 0), 0);
+    uint64_t free1 = 0;
+    BM_CHECK_EQ_I(bm_fs_free_bytes(d, &free1), BM_OK);
+    printf("   real %.0f MiB disk, no reserve: ENOSPC, take valid at frame %llu, %.2f MiB free\n",
+           (double)free0 / 1048576.0, (unsigned long long)len, (double)free1 / 1048576.0);
+
+    /* On the disk that is now full a new take cannot be created, and its
+     * half-made directory does not stay. */
+    bm_take_spec full = f.spec;
+    make_spec(&f.spec, 6, 0x4, 24);
+    const int rc = bm_recorder_start(f.r, &f.spec);
+    if (rc == BM_OK) {
+        /* (the truncation after the error gave some blocks back) */
+        feed_until_error(&f, 4000000);
+        bm_recorder_stop(f.r, f.next_block * BLOCK);
+        bm_test_rmtree(f.spec.dir);
+    } else {
+        BM_CHECK_EQ_I(rc, BM_ERR_NO_SPACE);
+        BM_CHECK_EQ_I(bm_fs_stat(f.spec.dir, NULL), BM_ERR_NOT_FOUND);
+    }
+    g_take_root = g_root;
+    bm_test_rmtree(full.dir);
+    char takes[BM_PATH_LEN];
+    if (bm_path_join(takes, sizeof takes, d, "takes")) bm_fs_remove(takes);
+    fix_close(&f);
+}
+
 int main(int argc, char **argv)
 {
     static const bm_test_case cases[] = {
@@ -969,6 +1084,8 @@ int main(int argc, char **argv)
         BM_CASE(failed_start_leaves_nothing_behind),
         BM_CASE(time_left_for_a_take),
         BM_CASE(engine_fast_mode_takes_are_sample_exact),
+        BM_CASE(small_disk_real_low_space_stop),
+        BM_CASE(small_disk_real_enospc),
     };
     if (!bm_test_tmpdir(g_root, sizeof g_root, "recorder")) {
         fprintf(stderr, "cannot create a temporary directory\n");
