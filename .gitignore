@@ -1,0 +1,17 @@
+# build output
+/build/
+/build-*/
+*.o
+*.a
+*.d
+
+# editor / OS noise
+*.swp
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# local sessions and soak output
+/sessions/
+/soak-out/

@@ -1,0 +1,117 @@
+# BreadMix build.  No configure step, no third-party dependencies:
+# C11, libc, libm, pthreads and OS headers only.
+#
+#   make            build build/libbreadmix.a, build/breadmixd and the tests
+#   make test       build, lint, run every unit test and a daemon smoke run
+#   make san        the same under AddressSanitizer + UBSan   (build-san/)
+#   make tsan       the same under ThreadSanitizer            (build-tsan/)
+#   make soak       8 h x 16 tracks through the dummy backend, fast mode
+#   make clean      remove every build directory
+#
+# Sources are discovered with wildcards, so adding a .c file under src/ or a
+# tests/test_*.c file never needs a Makefile edit (see docs/ARCHITECTURE.md,
+# "Module map").
+
+CC      ?= cc
+BUILD   ?= build
+OPT     ?= -O2
+WERROR  ?= 1
+SAN     ?=
+
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Linux)
+  OS_DIRS := posix linux
+else ifeq ($(UNAME_S),Darwin)
+  OS_DIRS := posix macos
+else
+  OS_DIRS :=
+endif
+
+WARN := -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes \
+        -Wmissing-prototypes -Wvla
+ifeq ($(WERROR),1)
+  WARN += -Werror
+endif
+
+# -ffp-contract=off: no fused multiply-add, so float results (test signals,
+# sample conversion) are bit-identical across compilers and CPUs.
+ALL_CFLAGS  := -std=c11 $(OPT) -g $(WARN) -ffp-contract=off -pthread \
+               -Iinclude -MMD -MP $(SAN) $(CFLAGS)
+ALL_LDFLAGS := -pthread $(SAN) $(LDFLAGS)
+ALL_LDLIBS  := -lm $(LDLIBS)
+
+# Everything under src/ goes into the library, except OS directories that do
+# not belong to this OS and the daemon's main().
+PORTABLE_SRCS := $(shell find src -name '*.c' -not -path 'src/os/*' -not -path 'src/daemon/*' | sort)
+OS_SRCS       := $(foreach d,$(OS_DIRS),$(shell find src/os/$(d) -name '*.c' 2>/dev/null | sort))
+LIB_SRCS      := $(PORTABLE_SRCS) $(OS_SRCS)
+DAEMON_SRCS   := $(shell find src/daemon -name '*.c' | sort)
+TEST_SRCS     := $(sort $(wildcard tests/test_*.c)) \
+                 $(foreach d,$(OS_DIRS),$(sort $(wildcard tests/os/$(d)/test_*.c)))
+
+LIB_OBJS    := $(LIB_SRCS:%.c=$(BUILD)/obj/%.o)
+DAEMON_OBJS := $(DAEMON_SRCS:%.c=$(BUILD)/obj/%.o)
+TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%)
+LIB         := $(BUILD)/libbreadmix.a
+DAEMON      := $(BUILD)/breadmixd
+
+.PHONY: all test tests lint san tsan soak clean
+.DEFAULT_GOAL := all
+
+all: $(LIB) $(DAEMON) tests
+
+tests: $(TEST_BINS)
+
+$(BUILD)/obj/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_CFLAGS) -c $< -o $@
+
+$(LIB): $(LIB_OBJS)
+	@mkdir -p $(dir $@)
+	@rm -f $@
+	$(AR) rcs $@ $^
+
+$(DAEMON): $(DAEMON_OBJS) $(LIB)
+	$(CC) $(ALL_LDFLAGS) $(DAEMON_OBJS) $(LIB) $(ALL_LDLIBS) -o $@
+
+$(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_CFLAGS) -MF $@.d -Itests $< $(ALL_LDFLAGS) $(LIB) $(ALL_LDLIBS) -o $@
+
+# The portable code must not reach the OS except through bm_platform.h and
+# the backend interfaces.  This catches the usual ways of doing so.
+LINT_RE := ^[[:space:]]*\#[[:space:]]*include[[:space:]]*<((unistd|pthread|fcntl|dirent|poll|signal|sched|time|termios|semaphore)\.h|(sys|linux|sound|arpa|netinet|net|mach|CoreAudio|CoreMIDI|CoreFoundation|AudioToolbox|alsa|windows)[/.])
+lint:
+	@bad=$$(grep -rnE '$(LINT_RE)' include src tests --include='*.c' --include='*.h' \
+	        | grep -v -e '^src/os/' -e '^tests/os/'); \
+	if [ -n "$$bad" ]; then \
+	  echo "lint: OS headers outside src/os/ and tests/os/:"; echo "$$bad"; exit 1; \
+	fi; echo "lint: ok (no OS headers in portable code)"
+
+test: all lint
+	@fail=0; \
+	for t in $(TEST_BINS); do \
+	  if ! $$t; then echo "FAILED: $$t"; fail=1; fi; \
+	done; \
+	echo "== smoke: breadmixd, dummy backend, fast mode"; \
+	if ! $(DAEMON) --backend dummy --mode fast --duration 30 --tracks 8; then \
+	  echo "FAILED: breadmixd smoke run"; fail=1; \
+	fi; \
+	if [ $$fail -ne 0 ]; then echo "TESTS FAILED"; exit 1; fi; \
+	echo "ALL TESTS PASSED"
+
+san:
+	$(MAKE) BUILD=build-san OPT="-O1 -fno-omit-frame-pointer" \
+	  SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined" test
+
+tsan:
+	$(MAKE) BUILD=build-tsan OPT="-O1 -fno-omit-frame-pointer" \
+	  SAN="-fsanitize=thread" test
+
+soak: all
+	$(DAEMON) --backend dummy --mode fast --duration 28800 --tracks 16
+
+clean:
+	rm -rf build build-san build-tsan
+
+-include $(LIB_OBJS:.o=.d) $(DAEMON_OBJS:.o=.d) $(TEST_BINS:%=%.d)
