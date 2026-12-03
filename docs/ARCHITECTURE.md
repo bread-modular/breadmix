@@ -435,7 +435,11 @@ Aggregate Device does it):
   with the defaults). What is reported per device
   (`bm_audio_stream_info.in_latency_frames`) is the time from the converter
   to the callback: one block for the master, target fill plus resampler
-  delay for the others. v1 does not compensate.
+  delay for the others. v1 does not compensate. Where the process gets no
+  realtime priority the ALSA backend sets the target fill itself (block +
+  period + 12 ms; 1112 frames reported with the defaults): the half period
+  the corrector keeps for a late capture thread was not enough there
+  (`docs/notes/hardware.md`, 3.3).
 - **Status.** Per device: present, drift in ppm, fill, resyncs
   (`bm_audio_stats`), shown in the UI.
 

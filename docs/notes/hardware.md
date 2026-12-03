@@ -453,7 +453,7 @@ What was run on the fake kernel (`build/tests/os/linux/test_alsa_kernel`):
 | `kernel_setup_errors` | each error at open and at the parameters; a card that cannot link its streams. |
 | `kernel_take_while_cards_go` | `bm_app`, the engine and the recorder on two fake cards: the further card goes and comes back, the master goes and stays away, the take is stopped with the master away. Two notices that name the cards, files well-formed and of one length, silent where a card was away, the count in order elsewhere, the take as long as the time it ran. |
 | `kernel_shutdown_while_master_gone` | the daemon is destroyed while a take records and the master is away: within 3 s, the take finished, not left for recovery. |
-| `kernel_formats`, `kernel_period_rules`, `kernel_enumerate` | section 3.4 and 6.3. |
+| `kernel_formats`, `kernel_period_rules`, `kernel_enumerate` | sections 3.1 and 6.3. |
 
 ### 6.2 Faults found this way, and fixed
 
