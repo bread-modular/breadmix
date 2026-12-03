@@ -63,6 +63,7 @@ struct bm_app {
     bm_take_info take_info;
     uint32_t     rec_take;          /* take being recorded, 0 = none */
     char         rec_dir[BM_PATH_LEN];
+    uint64_t     auto_dropped;      /* bm_automation_dropped when it started */
     uint32_t     epoch;
     bool         automation_replay;
     bool         seek_pending;
@@ -342,7 +343,9 @@ static int start_take_locked(bm_app *a)
 
     int rc = bm_recorder_start(a->recorder, &spec);
     if (rc != BM_OK) return rc;
-    rc = bm_automation_start(a->automation, spec.dir, &a->model, spec.take_uuid,
+    bm_model at_start;
+    copy_model_locked(a, &at_start);
+    rc = bm_automation_start(a->automation, spec.dir, &at_start, spec.take_uuid,
                              spec.start_unix_ms);
     if (rc != BM_OK) {
         bm_recorder_stop(a->recorder, 0);
@@ -353,7 +356,15 @@ static int start_take_locked(bm_app *a)
     memset(&m, 0, sizeof m);
     m.frame = BM_FRAME_NOW;
     m.type = BM_CTL_TRANSPORT_RECORD;
-    if (!push_locked(a, &m)) {
+    /* The files took their time, and a controller may have moved since the
+     * model was copied.  With vlock held nothing can come between the values
+     * the log gets for frame 0 and the order to record. */
+    a->auto_dropped = bm_automation_dropped(a->automation);
+    bm_mutex_lock(a->vlock);
+    bm_automation_update_start(a->automation, &a->model);
+    const bool pushed = push_v(a, &m);
+    bm_mutex_unlock(a->vlock);
+    if (!pushed) {
         bm_automation_stop(a->automation, 0);
         bm_recorder_stop(a->recorder, 0);
         return BM_ERR_FULL;
@@ -370,20 +381,33 @@ static void finish_take_locked(bm_app *a, bm_frames_t frames)
     uint32_t number = a->rec_take;
     a->rec_take = 0;
 
+    /* First the log: the recorder removes the RECORDING marker, which has to
+     * go last (SESSION_FORMAT.md, 2.4).  A take the recorder ended early is
+     * as long as its audio. */
+    bm_recorder_stats rs;
+    bm_recorder_get_stats(a->recorder, &rs);
+    const bm_frames_t log_frames = rs.error && rs.frames_written < frames ? rs.frames_written
+                                                                          : frames;
+    int log_rc = bm_automation_stop(a->automation, log_frames);
+    if (log_rc != BM_OK)
+        notice_locked(a, BM_LOG_ERROR, "Take %u: closing the automation log failed: %s",
+                      (unsigned)number, bm_strerror(log_rc));
+    const uint64_t lost = bm_automation_dropped(a->automation) - a->auto_dropped;
+    if (lost)
+        notice_locked(a, BM_LOG_WARN, "Take %u: %llu fader moves were not recorded",
+                      (unsigned)number, (unsigned long long)lost);
+
     int rc = bm_recorder_stop(a->recorder, frames);
     if (rc != BM_OK)
         notice_locked(a, BM_LOG_ERROR, "Take %u: closing the audio files failed: %s",
                       (unsigned)number, bm_strerror(rc));
-    rc = bm_automation_stop(a->automation, frames);
-    if (rc != BM_OK)
-        notice_locked(a, BM_LOG_ERROR, "Take %u: closing the automation log failed: %s",
-                      (unsigned)number, bm_strerror(rc));
-    else if ((rc = bm_automation_export_mid(a->rec_dir, a->info.sample_rate, &a->model,
-                                            number)) != BM_OK)
+    /* From a log that lost something, too: it is valid up to there. */
+    bm_model names;
+    copy_model_locked(a, &names);
+    if ((rc = bm_automation_export_mid(a->rec_dir, a->info.sample_rate, &names, number)) != BM_OK)
         notice_locked(a, BM_LOG_WARN, "Take %u: MIDI export failed: %s",
                       (unsigned)number, bm_strerror(rc));
 
-    bm_recorder_stats rs;
     bm_recorder_get_stats(a->recorder, &rs);
     if (rs.dropped_frames)
         notice_locked(a, BM_LOG_WARN,
