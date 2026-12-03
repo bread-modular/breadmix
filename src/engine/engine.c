@@ -8,6 +8,7 @@
 
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_ring.h"
+#include "breadmix/bm_source_fade.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -24,7 +25,20 @@ typedef struct rt_track {
     uint8_t  source;           /* bm_source */
     bool     armed;
     uint16_t in[2];            /* flat input channel or BM_NO_INPUT */
+    /* The source is made gradual (bm_source_fade.h): the live input, the
+     * take and the input the track had before its last change each have a
+     * gain that moves to 0 or 1.  While none moves the source is one of
+     * the buffers itself. */
+    uint16_t old_in[2];
+    float    g_live, g_take, g_old;
+    uint32_t closing;          /* removed: frames its source still comes, */
+                               /* while the mixer fades the strip out     */
+    bool     fresh;            /* configured in this block: its source    */
+                               /* switch is set, not faded                */
 } rt_track;
+
+/* Automation that the user has taken over (rt_override). */
+#define OVR_ALL 0xFFFFu
 
 struct bm_engine {
     bm_ctlq *ctl_q;
@@ -38,6 +52,9 @@ struct bm_engine {
     uint32_t             meter_interval;   /* frames between snapshots */
     uint64_t             period_ns;
     bm_sample_t         *play_mem;
+    bm_sample_t         *src_mem;
+    uint32_t             fade_frames;      /* bm_source_fade_frames */
+    float                fade_step;
 
     /* ---- realtime thread only ---- */
     rt_track     track[BM_MAX_TRACKS];
@@ -45,6 +62,13 @@ struct bm_engine {
     uint32_t     state;                    /* bm_transport_state */
     bm_frames_t  pos;                      /* take frame of the next block */
     uint32_t     epoch;                    /* of the current / last play */
+    bool         stopping;                 /* playing out the fade before a stop */
+    uint32_t     stop_left;                /* frames of it left */
+    /* Parameters whose replayed automation is ignored until the next play:
+     * bit p = parameter p (gain .. solo), bit 8 + k = the send to bus k. */
+    uint16_t     ovr_track[BM_MAX_TRACKS];
+    uint16_t     ovr_bus[BM_MAX_BUSES];
+    uint16_t     ovr_master;
     /* the tracks of the take being recorded, latched at record start */
     uint32_t     rec_n;
     uint8_t      rec_slot[BM_MAX_TRACKS];
@@ -52,6 +76,7 @@ struct bm_engine {
     uint16_t     rec_in[BM_MAX_TRACKS][2];
     const bm_sample_t *rec_chans[BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS];
     bm_sample_t *play_bufs[BM_MAX_TRACKS][BM_MAX_TRACK_CHANNELS];
+    bm_sample_t *src_bufs[BM_MAX_TRACKS][BM_MAX_TRACK_CHANNELS];
     bm_mix_io    io;
     uint32_t     meter_count;
     bm_meter_snapshot snap;
@@ -108,6 +133,7 @@ void bm_engine_destroy(bm_engine *e)
     bm_ctlq_destroy(e->evt_q);
     bm_ring_destroy(e->meter_ring);
     free(e->play_mem);
+    free(e->src_mem);
     free(e);
 }
 
@@ -121,13 +147,28 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
         return BM_ERR_INVALID;
 
     const size_t n = info->block_frames;
-    bm_sample_t *mem = calloc((size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n, sizeof *mem);
-    if (!mem) return BM_ERR_NOMEM;
+    /* calloc touches nothing; these are touched below, before the stream
+     * starts, by being written. */
+    bm_sample_t *mem = malloc((size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n * sizeof *mem);
+    bm_sample_t *smem = malloc((size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n * sizeof *smem);
+    if (!mem || !smem) {
+        free(mem);
+        free(smem);
+        return BM_ERR_NOMEM;
+    }
+    memset(mem, 0, (size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n * sizeof *mem);
+    memset(smem, 0, (size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n * sizeof *smem);
     free(e->play_mem);
+    free(e->src_mem);
     e->play_mem = mem;
+    e->src_mem = smem;
     for (uint32_t s = 0; s < BM_MAX_TRACKS; s++)
-        for (uint32_t c = 0; c < BM_MAX_TRACK_CHANNELS; c++)
+        for (uint32_t c = 0; c < BM_MAX_TRACK_CHANNELS; c++) {
             e->play_bufs[s][c] = mem + ((size_t)s * BM_MAX_TRACK_CHANNELS + c) * n;
+            e->src_bufs[s][c] = smem + ((size_t)s * BM_MAX_TRACK_CHANNELS + c) * n;
+        }
+    e->fade_frames = bm_source_fade_frames(info->sample_rate);
+    e->fade_step = 1.0f / (float)e->fade_frames;
 
     e->info = *info;
     if (modules) e->mod = *modules;
@@ -138,8 +179,16 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
     e->period_ns = (uint64_t)info->block_frames * 1000000000ull / info->sample_rate;
 
     memset(e->track, 0, sizeof e->track);
-    for (uint32_t s = 0; s < BM_MAX_TRACKS; s++)
-        e->track[s].in[0] = e->track[s].in[1] = BM_NO_INPUT;
+    for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
+        rt_track *t = &e->track[s];
+        t->in[0] = t->in[1] = t->old_in[0] = t->old_in[1] = BM_NO_INPUT;
+        t->g_live = 1.0f;
+    }
+    e->stopping = false;
+    e->stop_left = 0;
+    memset(e->ovr_track, 0, sizeof e->ovr_track);
+    memset(e->ovr_bus, 0, sizeof e->ovr_bus);
+    e->ovr_master = 0;
     e->out_left = 0;
     e->out_right = 1;
     e->state = BM_TRANSPORT_STOPPED;
@@ -270,7 +319,60 @@ static void rt_transport_event(bm_engine *e, bm_frames_t engine_frame,
 static void rt_stop(bm_engine *e, bm_frames_t engine_frame, bool by_itself)
 {
     e->state = BM_TRANSPORT_STOPPED;
+    e->stopping = false;
+    e->stop_left = 0;
     rt_transport_event(e, engine_frame, e->pos, by_itself);
+}
+
+/* ---- automation the user has taken over ----------------------------------
+ *
+ * A fader that the user moves (page or MIDI controller) while its recorded
+ * moves are being replayed belongs to the user from that moment: the
+ * replayed changes of that one parameter are dropped until the next play or
+ * seek, which begins with the take's values again.  A strip that appears in
+ * a slot during a play has no part in the take at all.
+ */
+static uint16_t *rt_override_word(bm_engine *e, const bm_ctl_msg *m)
+{
+    switch (m->strip_kind) {
+    case BM_STRIP_TRACK:  return m->strip < BM_MAX_TRACKS ? &e->ovr_track[m->strip] : NULL;
+    case BM_STRIP_BUS:    return m->strip < BM_MAX_BUSES ? &e->ovr_bus[m->strip] : NULL;
+    case BM_STRIP_MASTER: return &e->ovr_master;
+    default:              return NULL;
+    }
+}
+
+static uint16_t rt_override_bit(const bm_ctl_msg *m)
+{
+    if (m->param == BM_PARAM_SEND) return m->index < BM_MAX_BUSES ? (uint16_t)(1u << (8 + m->index)) : 0;
+    return m->param < 8 ? (uint16_t)(1u << m->param) : 0;
+}
+
+static bool rt_overridden(bm_engine *e, const bm_ctl_msg *m)
+{
+    const uint16_t *w = rt_override_word(e, m);
+    return w && (*w & rt_override_bit(m)) != 0;
+}
+
+/* The track in a slot is no more: its routing and its fades go. */
+static void rt_track_clear(rt_track *t)
+{
+    t->channels = 0;
+    t->source = BM_SOURCE_LIVE;
+    t->armed = false;
+    t->in[0] = t->in[1] = t->old_in[0] = t->old_in[1] = BM_NO_INPUT;
+    t->g_live = 1.0f;
+    t->g_take = t->g_old = 0.0f;
+    t->closing = 0;
+    t->fresh = false;
+}
+
+/* True while a take track is still to be heard: a stop waits for the fade. */
+static bool rt_take_audible(const bm_engine *e)
+{
+    for (uint32_t s = 0; s < BM_MAX_TRACKS; s++)
+        if (e->track[s].channels && e->track[s].g_take > 0.0f) return true;
+    return false;
 }
 
 /* Applies one message before a block is processed.  `engine_frame` is the
@@ -281,10 +383,23 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
     case BM_CTL_PARAM:
         if (m->strip_kind == BM_STRIP_TRACK && m->strip < BM_MAX_TRACKS) {
             /* The two track parameters that are the engine's own. */
-            if (m->param == BM_PARAM_SOURCE)
-                e->track[m->strip].source = m->value.f >= 0.5f ? BM_SOURCE_TAKE : BM_SOURCE_LIVE;
+            if (m->param == BM_PARAM_SOURCE) {
+                rt_track *t = &e->track[m->strip];
+                t->source = m->value.f >= 0.5f ? BM_SOURCE_TAKE : BM_SOURCE_LIVE;
+                /* The values a new track arrives with are where it starts
+                 * (the mixer fades the strip in), not a move to fade. */
+                if (t->fresh) t->g_live = t->source == BM_SOURCE_LIVE ? 1.0f : 0.0f;
+            }
             else if (m->param == BM_PARAM_REC_ARM)
                 e->track[m->strip].armed = m->value.f >= 0.5f;
+        }
+        /* A change by hand during a play takes the parameter out of the
+         * replay (see rt_override_word). */
+        if (m->frame == BM_FRAME_NOW && e->state == BM_TRANSPORT_PLAYING &&
+            (m->origin == BM_ORIGIN_UI || m->origin == BM_ORIGIN_MIDI) &&
+            bm_param_is_automatable((bm_param)m->param)) {
+            uint16_t *w = rt_override_word(e, m);
+            if (w) *w |= rt_override_bit(m);
         }
         if (e->mod.mixer) {
             if (m->frame == BM_FRAME_NOW) {
@@ -317,12 +432,36 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
     case BM_CTL_TRACK_CONFIG:
         if (m->strip < BM_MAX_TRACKS) {
             rt_track *t = &e->track[m->strip];
-            t->channels = m->value.u <= BM_MAX_TRACK_CHANNELS ? (uint8_t)m->value.u : 0;
-            t->in[0] = (uint16_t)(m->aux & 0xFFFFu);
-            t->in[1] = (uint16_t)(m->aux >> 16);
-            if (t->channels == 0) {
-                t->source = BM_SOURCE_LIVE;
-                t->armed = false;
+            const uint8_t ch = m->value.u <= BM_MAX_TRACK_CHANNELS ? (uint8_t)m->value.u : 0;
+            const uint16_t in0 = (uint16_t)(m->aux & 0xFFFFu), in1 = (uint16_t)(m->aux >> 16);
+            if (ch == 0) {
+                /* Removed.  The mixer fades the strip out; its source keeps
+                 * coming until that is done, then the slot is empty. */
+                if (t->channels && !t->closing) {
+                    t->closing = e->fade_frames;
+                    t->armed = false;
+                }
+            } else if (t->channels == 0 || t->closing) {
+                /* A new track in the slot (the mixer fades it in).  It has
+                 * no part in a take that is playing. */
+                rt_track_clear(t);
+                t->channels = ch;
+                t->in[0] = in0;
+                t->in[1] = in1;
+                t->fresh = true;
+                e->ovr_track[m->strip] = OVR_ALL;
+            } else {
+                /* Another input or channel count: the old input fades out
+                 * as the new one fades in. */
+                if (in0 != t->in[0] || in1 != t->in[1] || ch != t->channels) {
+                    t->old_in[0] = t->in[0];
+                    t->old_in[1] = t->channels > 1 ? t->in[1] : BM_NO_INPUT;
+                    t->g_old = t->g_live;
+                    t->g_live = 0.0f;
+                }
+                t->channels = ch;
+                t->in[0] = in0;
+                t->in[1] = in1;
             }
         }
         if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
@@ -334,6 +473,11 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         break;
 
     case BM_CTL_BUS_CONFIG:
+        /* A bus that appears during a play is not the take's bus. */
+        if (m->strip < BM_MAX_BUSES && m->value.u) e->ovr_bus[m->strip] = OVR_ALL;
+        if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
+        break;
+
     case BM_CTL_INSERT_BYPASS:
     case BM_CTL_INSERT_PARAM:
         if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
@@ -361,7 +505,7 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         e->rec_n = 0;
         for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
             const rt_track *t = &e->track[s];
-            if (t->channels == 0 || !t->armed) continue;
+            if (t->channels == 0 || t->closing || !t->armed) continue;
             e->rec_slot[e->rec_n] = (uint8_t)s;
             e->rec_channels[e->rec_n] = t->channels;
             e->rec_in[e->rec_n][0] = t->in[0];
@@ -376,13 +520,29 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
     case BM_CTL_TRANSPORT_PLAY:
         if (e->state == BM_TRANSPORT_RECORDING) break;
         e->state = BM_TRANSPORT_PLAYING;
+        e->stopping = false;
         e->pos = m->data.u64;
         e->epoch = m->aux;
+        /* Every play begins with the take's own values. */
+        memset(e->ovr_track, 0, sizeof e->ovr_track);
+        memset(e->ovr_bus, 0, sizeof e->ovr_bus);
+        e->ovr_master = 0;
         rt_transport_event(e, engine_frame, e->pos, false);
         break;
 
     case BM_CTL_TRANSPORT_STOP:
-        if (e->state != BM_TRANSPORT_STOPPED) rt_stop(e, engine_frame, false);
+        if (e->state == BM_TRANSPORT_STOPPED) break;
+        /* A recording ends on the block: its length is exact.  A play ends
+         * when the take tracks have faded out (bm_source_fade.h); the
+         * transport runs on for those few milliseconds. */
+        if (e->state == BM_TRANSPORT_PLAYING && rt_take_audible(e)) {
+            if (!e->stopping) {
+                e->stopping = true;
+                e->stop_left = e->fade_frames;
+            }
+        } else {
+            rt_stop(e, engine_frame, false);
+        }
         break;
 
     default:
@@ -417,6 +577,7 @@ static void rt_drain_timed(bm_engine *e, bm_frames_t engine_frame, uint32_t nfra
         bm_ctl_msg m = *head;
         bm_ctlq_discard(e->timed_q);
         if (m.type != BM_CTL_PARAM) continue;   /* nothing else is timed */
+        if (rt_overridden(e, &m)) continue;     /* the user holds this one */
         m.origin = BM_ORIGIN_AUTOMATION;
         rt_apply(e, &m, engine_frame);
     }
@@ -458,22 +619,46 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
         }
     }
 
-    /* 3. Every track's source: live input, take, or silence. */
+    /* 3. Every track's source: live input, take, or silence; and the short
+     * fades between them (bm_source_fade.h). */
     bm_mix_io *io = &e->io;
     io->frame = blk->frame;
     io->nframes = n;
+    const bool take_on = e->state == BM_TRANSPORT_PLAYING && !e->stopping;
     for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
-        const rt_track *t = &e->track[s];
+        rt_track *t = &e->track[s];
+        if (t->channels == 0) {
+            io->track_in[s][0] = io->track_in[s][1] = NULL;
+            continue;
+        }
+        const float to_live = t->source == BM_SOURCE_LIVE ? 1.0f : 0.0f;
+        const float to_take = t->source == BM_SOURCE_TAKE && take_on ? 1.0f : 0.0f;
+        const bool have_take = ((filled >> s) & 1u) != 0;
+        const bool steady = t->g_live == to_live && t->g_take == to_take && t->g_old == 0.0f;
         for (uint32_t c = 0; c < BM_MAX_TRACK_CHANNELS; c++) {
             const bm_sample_t *src = NULL;
             if (c < t->channels) {
-                if (t->source == BM_SOURCE_TAKE) {
-                    if ((filled >> s) & 1u) src = e->play_bufs[s][c];
-                } else if (t->in[c] < blk->n_in) {
-                    src = blk->in[t->in[c]];
+                const bm_sample_t *live = t->in[c] < blk->n_in ? blk->in[t->in[c]] : NULL;
+                const bm_sample_t *take = have_take ? e->play_bufs[s][c] : NULL;
+                if (steady) {
+                    src = to_live != 0.0f ? live : (to_take != 0.0f ? take : NULL);
+                } else {
+                    const bm_fade_part parts[3] = {
+                        { live, t->g_live, to_live },
+                        { take, t->g_take, to_take },
+                        { t->old_in[c] < blk->n_in ? blk->in[t->old_in[c]] : NULL, t->g_old, 0.0f },
+                    };
+                    if (bm_fade_mix(e->src_bufs[s][c], n, parts, 3, e->fade_step))
+                        src = e->src_bufs[s][c];
                 }
             }
             io->track_in[s][c] = src;
+        }
+        t->fresh = false;
+        if (!steady) {
+            t->g_live = bm_fade_gain_after(t->g_live, to_live, e->fade_step, n);
+            t->g_take = bm_fade_gain_after(t->g_take, to_take, e->fade_step, n);
+            t->g_old = bm_fade_gain_after(t->g_old, 0.0f, e->fade_step, n);
         }
     }
 
@@ -497,9 +682,21 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
     io->out_right = e->out_right < blk->n_out ? blk->out[e->out_right] : NULL;
     if (e->mod.mixer) bm_mixer_rt_process(e->mod.mixer, io);
 
-    /* 6. The transport moves on; a take that ended stops itself. */
+    /* 6. The transport moves on; a take that ended stops itself, and a
+     * stop that was waiting for its fade is carried out. */
     if (e->state != BM_TRANSPORT_STOPPED) e->pos += n;
-    if (e->state == BM_TRANSPORT_PLAYING && take_ended) rt_stop(e, blk->frame + n, true);
+    if (e->state == BM_TRANSPORT_PLAYING) {
+        if (e->stopping) e->stop_left = e->stop_left > n ? e->stop_left - n : 0;
+        if (take_ended || (e->stopping && e->stop_left == 0))
+            rt_stop(e, blk->frame + n, !e->stopping);
+    }
+    /* Removed tracks whose fade-out is over leave their slots. */
+    for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
+        rt_track *t = &e->track[s];
+        if (!t->closing) continue;
+        if (t->closing > n) t->closing -= n;
+        else rt_track_clear(t);
+    }
 
     /* 7. Meters, about BM_METER_RATE_HZ times a second. */
     e->meter_count += n;

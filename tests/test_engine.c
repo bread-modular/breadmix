@@ -31,7 +31,8 @@ typedef struct spy_state {
     bm_ctl_msg  last_param;
     uint32_t    blocks;
     uint32_t    bad_source;                /* a track_in that is not what it should be */
-    int         expect[BM_MAX_TRACKS][2];  /* -1 NULL, >=0 live input channel, -2 take */
+    int         expect[BM_MAX_TRACKS][2];  /* -1 NULL, >=0 live input channel, -2 take, */
+                                           /* -3 take, perhaps fading in or out         */
     bool        check_sources;
     void       *retire_next;               /* returned for the next INSERT_SET */
     uint32_t    meter_calls;
@@ -52,6 +53,11 @@ typedef struct spy_state {
     uint32_t    play_bad;
     uint64_t    play_mask;
     bm_frames_t play_length;
+    /* the source the mixer was handed for one track channel, sample by sample */
+    int         cap_slot;                  /* -1 = none */
+    uint32_t    cap_n;
+    bool        cap_null[64];              /* per block: it was NULL */
+    float       cap[64 * BLOCK];
     /* the block being processed, noted by the test's wrapper */
     const bm_audio_block *blk;
     bm_frames_t blk_frame;                 /* its frame; stays after the block */
@@ -92,10 +98,19 @@ void bm_mixer_rt_process(bm_mixer *m, const bm_mix_io *io)
                 bool ok;
                 if (want == -1) ok = src == NULL;
                 else if (want == -2) ok = src && src[0] == take_value(s, c) && src[io->nframes - 1] == take_value(s, c);
+                else if (want == -3) ok = src && src[0] > 0.0f && src[0] <= take_value(s, c) &&
+                                          src[io->nframes - 1] > 0.0f &&
+                                          src[io->nframes - 1] <= take_value(s, c);
                 else ok = src == spy.blk->in[want];
                 if (!ok) spy.bad_source++;
             }
         if (io->frame != spy.blk->frame || io->nframes != spy.blk->nframes) spy.bad_source++;
+    }
+    if (spy.cap_slot >= 0 && spy.cap_n + io->nframes <= 64 * BLOCK) {
+        const bm_sample_t *src = io->track_in[spy.cap_slot][0];
+        spy.cap_null[spy.cap_n / BLOCK] = src == NULL;
+        for (uint32_t i = 0; i < io->nframes; i++) spy.cap[spy.cap_n + i] = src ? src[i] : 0.0f;
+        spy.cap_n += io->nframes;
     }
     for (uint32_t i = 0; i < io->nframes; i++) {
         if (io->out_left) io->out_left[i] = 0.5f;
@@ -190,6 +205,7 @@ static bm_engine_modules fake_modules(void)
 static bool fixture_open(fixture *f, const bm_dummy_options *opt, bool with_modules)
 {
     memset(&spy, 0, sizeof spy);
+    spy.cap_slot = -1;
     for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) spy.expect[s][0] = spy.expect[s][1] = -1;
     for (int k = 0; k < 8; k++) spy.rec_expect_in[k] = -1;
 
@@ -369,12 +385,16 @@ BM_TEST(engine_routes_sources_and_outputs)
     BM_CHECK(o1[0] == 0.5f && o1[n - 1] == 0.5f);      /* left went to output 1 */
     BM_CHECK(o0[0] == 0.25f && o0[n - 1] == 0.25f);
 
-    /* Removing a track empties its slot. */
+    /* Removing a track empties its slot, after the 10 ms (480 frames, so
+     * eight blocks) the mixer takes to fade the strip out: until then its
+     * source keeps coming. */
     push_track_config(&f, 5, 0, BM_NO_INPUT, BM_NO_INPUT);
-    spy.expect[5][0] = spy.expect[5][1] = -1;
     /* An output that does not exist is simply not connected. */
     m.aux = 1u | (40u << 16);
     push(&f, &m);
+    step(&f, 8);
+    BM_CHECK_EQ_U(spy.bad_source, 0);
+    spy.expect[5][0] = spy.expect[5][1] = -1;
     step(&f, 2);
     BM_CHECK_EQ_U(spy.bad_source, 0);
 
@@ -519,7 +539,7 @@ BM_TEST(engine_plays_take_and_replays_automation)
     spy.play_mask = 1ull << 4;
     spy.play_length = 1000 + 20 * BLOCK;
     spy.play_next_frame = 1000;
-    spy.expect[4][0] = spy.expect[4][1] = -2;
+    spy.expect[4][0] = spy.expect[4][1] = -3;          /* the take fades in: 480 frames, 8 blocks */
     uint32_t params_before = spy.param_msgs;
     push_transport(&f, BM_CTL_TRANSPORT_PLAY, 1000, 7);
     step(&f, 1);
@@ -559,8 +579,11 @@ BM_TEST(engine_plays_take_and_replays_automation)
     BM_CHECK_EQ_U(spy.last_param.frame, play_start + 300);
     BM_CHECK_EQ_U(spy.auto_calls, 0);                  /* replay is never re-captured */
 
-    /* The take ends after 20 blocks: the transport stops by itself. */
-    step(&f, 15);
+    /* The take ends after 20 blocks: the transport stops by itself.  From
+     * its ninth block on the take is handed over as it is. */
+    step(&f, 3);
+    spy.expect[4][0] = spy.expect[4][1] = -2;
+    step(&f, 12);
     BM_REQUIRE(pop_event(&f, &ev));
     BM_CHECK_EQ_U(ev.type, BM_EVT_TRANSPORT);
     BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
@@ -583,7 +606,7 @@ BM_TEST(engine_plays_take_and_replays_automation)
     push_timed(&f, 64, 8, -40.0f);
     spy.play_next_frame = 0;
     spy.play_length = 1000000;
-    spy.expect[4][0] = spy.expect[4][1] = -2;
+    spy.expect[4][0] = spy.expect[4][1] = -3;
     push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 8);
     push_transport(&f, BM_CTL_TRANSPORT_RECORD, 0, 0);
     step(&f, 2);
@@ -602,6 +625,266 @@ BM_TEST(engine_plays_take_and_replays_automation)
     while (bm_engine_read_meters(f.engine, &sn))
         if (sn.transport_state == BM_TRANSPORT_PLAYING && sn.transport_frame > 0) saw_playing = true;
     BM_CHECK(saw_playing);
+    fixture_close(&f);
+}
+
+/* What the dummy backend puts into an input channel (the counter signal). */
+static float in_value(uint32_t channel, bm_frames_t frame)
+{
+    return bm_dummy_sample(BM_DUMMY_SIG_COUNTER, 0.0f, RATE, channel, frame);
+}
+
+#define FADE 480u    /* 10 ms at 48 kHz: 7.5 blocks of 64 */
+
+BM_TEST(engine_fades_between_sources)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    push_track_config(&f, 4, 1, 2, BM_NO_INPUT);
+    spy.play_mask = 1ull << 4;
+    spy.play_length = 100000 * BLOCK;
+    step(&f, 2);
+
+    /* Playing, the track on its live input: the input buffer itself. */
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 1);
+    spy.check_sources = true;
+    spy.expect[4][0] = 2;
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.bad_source, 0);
+    spy.check_sources = false;
+
+    /* The source switch is thrown: input and take cross over 480 samples,
+     * in a straight line, starting with the block the change arrives in. */
+    push_param(&f, 4, BM_PARAM_SOURCE, 1.0f, BM_ORIGIN_UI);
+    spy.cap_slot = 4;
+    step(&f, 9);
+    const bm_frames_t t0 = spy.blk_frame - 8 * BLOCK;      /* engine frame of the first captured sample */
+    const float take = take_value(4, 0);
+    uint32_t bad = 0;
+    for (uint32_t i = 0; i < 9 * BLOCK; i++) {
+        const float g = i + 1 >= FADE ? 1.0f : (float)(i + 1) / (float)FADE;
+        const float want = in_value(2, t0 + i) * (1.0f - g) + take * g;
+        if (fabsf(spy.cap[i] - want) > 2e-6f) bad++;
+    }
+    BM_CHECK_EQ_U(bad, 0);
+    BM_CHECK(spy.cap[8 * BLOCK] == take);                /* after the fade: exact again */
+    /* No step between two samples that the signals themselves do not have. */
+    for (uint32_t i = 1; i < 9 * BLOCK; i++)
+        BM_CHECK(fabsf(spy.cap[i] - spy.cap[i - 1]) < 0.02f);
+
+    /* And back, started in the middle of nothing: the other way round. */
+    spy.cap_n = 0;
+    push_param(&f, 4, BM_PARAM_SOURCE, 0.0f, BM_ORIGIN_UI);
+    step(&f, 9);
+    const bm_frames_t t1 = spy.blk_frame - 8 * BLOCK;
+    bad = 0;
+    for (uint32_t i = 0; i < 9 * BLOCK; i++) {
+        const float g = i + 1 >= FADE ? 1.0f : (float)(i + 1) / (float)FADE;
+        const float want = in_value(2, t1 + i) * g + take * (1.0f - g);
+        if (fabsf(spy.cap[i] - want) > 2e-6f) bad++;
+    }
+    BM_CHECK_EQ_U(bad, 0);
+    BM_CHECK(spy.cap[9 * BLOCK - 1] == in_value(2, t1 + 9 * BLOCK - 1));
+
+    /* Another input: the old one fades out as the new one fades in. */
+    spy.cap_n = 0;
+    push_track_config(&f, 4, 1, 5, BM_NO_INPUT);
+    step(&f, 9);
+    const bm_frames_t t2 = spy.blk_frame - 8 * BLOCK;
+    bad = 0;
+    for (uint32_t i = 0; i < 9 * BLOCK; i++) {
+        const float g = i + 1 >= FADE ? 1.0f : (float)(i + 1) / (float)FADE;
+        const float want = in_value(5, t2 + i) * g + in_value(2, t2 + i) * (1.0f - g);
+        if (fabsf(spy.cap[i] - want) > 2e-6f) bad++;
+    }
+    BM_CHECK_EQ_U(bad, 0);
+    spy.cap_slot = -1;
+    spy.check_sources = true;
+    spy.expect[4][0] = 5;                                /* the new input's own buffer */
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.bad_source, 0);
+
+    /* Repeating the same configuration (the controller does) fades nothing. */
+    push_track_config(&f, 4, 1, 5, BM_NO_INPUT);
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.bad_source, 0);
+    fixture_close(&f);
+}
+
+BM_TEST(engine_stop_waits_for_the_fade)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    push_track_config(&f, 4, 1, 2, BM_NO_INPUT);
+    push_param(&f, 4, BM_PARAM_SOURCE, 1.0f, BM_ORIGIN_INTERNAL);
+    spy.play_mask = 1ull << 4;
+    spy.play_length = 100000 * BLOCK;
+    spy.cap_slot = 4;
+    step(&f, 2);
+    BM_CHECK(spy.cap_null[0] && spy.cap_null[1]);        /* a take track is silent while stopped: */
+                                                         /* its input is not faded out first      */
+    /* A play starts with a fade-in of 480 samples from its first sample. */
+    spy.cap_n = 0;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 6400, 3);
+    step(&f, 10);
+    bm_ctl_msg ev;
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_PLAYING);
+    const float take = take_value(4, 0);
+    uint32_t bad = 0;
+    for (uint32_t i = 0; i < 10 * BLOCK; i++) {
+        const float g = i + 1 >= FADE ? 1.0f : (float)(i + 1) / (float)FADE;
+        if (fabsf(spy.cap[i] - take * g) > 1e-6f) bad++;
+    }
+    BM_CHECK_EQ_U(bad, 0);
+    BM_CHECK(spy.cap[10 * BLOCK - 1] == take);
+
+    /* Stop: the transport runs on for the fade-out (eight blocks of 64 for
+     * 480 samples), then stops and says where. */
+    spy.cap_n = 0;
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);     /* a second one changes nothing */
+    step(&f, 7);
+    BM_CHECK(!pop_event(&f, &ev));
+    BM_CHECK_EQ_U(spy.play_calls, 17);
+    step(&f, 1);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_TRANSPORT);
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ev.aux, 0);
+    BM_CHECK_EQ_U(ev.data.u64, 6400 + 18 * BLOCK);
+    BM_CHECK(!pop_event(&f, &ev));
+    bad = 0;
+    for (uint32_t i = 0; i < 8 * BLOCK; i++) {
+        const float g = i + 1 >= FADE ? 0.0f : 1.0f - (float)(i + 1) / (float)FADE;
+        if (fabsf(spy.cap[i] - take * g) > 1e-6f) bad++;
+    }
+    BM_CHECK_EQ_U(bad, 0);
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.play_calls, 18);                   /* stopped: the take is not read */
+    BM_CHECK(spy.cap_null[9]);
+
+    /* The take ends while the stop is fading: one event, the answer to the
+     * stop (not "by itself"). */
+    spy.play_next_frame = 0;
+    spy.play_length = 20 * BLOCK;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 4);
+    step(&f, 17);
+    BM_REQUIRE(pop_event(&f, &ev));
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    step(&f, 6);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ev.aux, 0);
+    BM_CHECK_EQ_U(ev.data.u64, 20 * BLOCK);
+    BM_CHECK(!pop_event(&f, &ev));
+
+    /* With no take track to be heard there is nothing to fade: at once. */
+    push_param(&f, 4, BM_PARAM_SOURCE, 0.0f, BM_ORIGIN_UI);
+    step(&f, 10);
+    spy.play_next_frame = 0;
+    spy.play_length = 100000 * BLOCK;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 5);
+    step(&f, 3);
+    BM_REQUIRE(pop_event(&f, &ev));
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    step(&f, 1);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ev.data.u64, 3 * BLOCK);
+    fixture_close(&f);
+}
+
+static void push_timed_param(fixture *f, bm_strip_kind kind, uint16_t slot, bm_param p,
+                             uint8_t index, bm_frames_t frame, uint32_t epoch, float value)
+{
+    bm_ctl_msg m = bm_ctl_param(kind, slot, p, index, value, BM_ORIGIN_INTERNAL);
+    m.frame = frame;
+    m.aux = epoch;
+    BM_CHECK(bm_ctlq_push(bm_engine_timed_queue(f->engine), &m));
+}
+
+/* Counts the replayed changes the engine reported since the last call. */
+static uint32_t count_param_events(fixture *f, float *last)
+{
+    uint32_t n = 0;
+    bm_ctl_msg ev;
+    while (pop_event(f, &ev))
+        if (ev.type == BM_EVT_PARAM) {
+            n++;
+            if (last) *last = ev.value.f;
+        }
+    return n;
+}
+
+BM_TEST(engine_user_takes_over_a_replayed_parameter)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    push_track_config(&f, 4, 1, 2, BM_NO_INPUT);
+    push_track_config(&f, 6, 1, 3, BM_NO_INPUT);
+    spy.play_length = 100000 * BLOCK;
+    step(&f, 1);
+
+    /* A fader moved by hand while stopped is not a take-over. */
+    push_param(&f, 4, BM_PARAM_GAIN, -3.0f, BM_ORIGIN_UI);
+    step(&f, 1);
+    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_GAIN, 0, 0, 1, -10.0f);
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 1);
+    step(&f, 1);
+    float v = 0;
+    BM_CHECK_EQ_U(count_param_events(&f, &v), 1);
+    BM_CHECK_NEAR(v, -10.0, 0);
+
+    /* Now the user grabs track 4's fader (and a controller its send to bus
+     * 2) during the play.  From here on the replay leaves those two alone
+     * and goes on with everything else. */
+    push_param(&f, 4, BM_PARAM_GAIN, -1.0f, BM_ORIGIN_UI);
+    bm_ctl_msg send = bm_ctl_param(BM_STRIP_TRACK, 4, BM_PARAM_SEND, 2, -5.0f, BM_ORIGIN_MIDI);
+    push(&f, &send);
+    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_GAIN, 0, 2 * BLOCK, 1, -20.0f);   /* dropped */
+    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_SEND, 2, 2 * BLOCK, 1, -21.0f);   /* dropped */
+    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_SEND, 1, 2 * BLOCK, 1, -22.0f);   /* another send */
+    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_PAN, 0, 2 * BLOCK, 1, 0.5f);
+    push_timed_param(&f, BM_STRIP_TRACK, 6, BM_PARAM_GAIN, 0, 2 * BLOCK, 1, -23.0f);   /* another track */
+    push_timed_param(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, 2 * BLOCK, 1, -24.0f);
+    const uint32_t before = spy.param_msgs;
+    step(&f, 4);
+    BM_CHECK_EQ_U(count_param_events(&f, &v), 4);
+    BM_CHECK_NEAR(v, -24.0, 0);
+    BM_CHECK_EQ_U(spy.param_msgs, before + 2 + 4);       /* the two by hand, four replayed */
+    BM_CHECK_EQ_U(bm_ctlq_count(bm_engine_timed_queue(f.engine)), 0);   /* the others are gone */
+
+    /* Internal changes (the controller's own) and switches that are not
+     * automated take nothing over. */
+    push_param(&f, 6, BM_PARAM_GAIN, -2.0f, BM_ORIGIN_INTERNAL);
+    push_param(&f, 6, BM_PARAM_TO_MASTER, 0.0f, BM_ORIGIN_UI);
+    push_timed_param(&f, BM_STRIP_TRACK, 6, BM_PARAM_GAIN, 0, 6 * BLOCK, 1, -30.0f);
+    step(&f, 4);
+    BM_CHECK_EQ_U(count_param_events(&f, &v), 1);
+
+    /* A track that appears during the play is not the take's: nothing of
+     * the replay reaches its slot. */
+    push_track_config(&f, 9, 1, 1, BM_NO_INPUT);
+    push_timed_param(&f, BM_STRIP_TRACK, 9, BM_PARAM_GAIN, 0, 10 * BLOCK, 1, -31.0f);
+    push_timed_param(&f, BM_STRIP_TRACK, 9, BM_PARAM_MUTE, 0, 10 * BLOCK, 1, 1.0f);
+    step(&f, 4);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 0);
+
+    /* The next play (or seek) starts with the take's values for all. */
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    step(&f, 1);
+    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_GAIN, 0, 0, 2, -40.0f);
+    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_SEND, 2, 0, 2, -41.0f);
+    push_timed_param(&f, BM_STRIP_TRACK, 9, BM_PARAM_GAIN, 0, 0, 2, -42.0f);
+    spy.play_next_frame = 0;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 2);
+    step(&f, 1);
+    BM_CHECK_EQ_U(count_param_events(&f, &v), 3);
+    BM_CHECK_NEAR(v, -42.0, 0);
     fixture_close(&f);
 }
 
@@ -801,6 +1084,8 @@ BM_TEST_MAIN("engine",
              BM_CASE(engine_routes_sources_and_outputs),
              BM_CASE(engine_records_armed_tracks_with_automation),
              BM_CASE(engine_plays_take_and_replays_automation),
+             BM_CASE(engine_fades_between_sources), BM_CASE(engine_stop_waits_for_the_fade),
+             BM_CASE(engine_user_takes_over_a_replayed_parameter),
              BM_CASE(engine_insert_handover),
              BM_CASE(engine_holds_events_that_must_arrive),
              BM_CASE(engine_load_peak_is_reset_explicitly),
