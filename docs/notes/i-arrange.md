@@ -77,6 +77,12 @@ ALSA work:
   written besides the 2.45 MB/s of audio. (On a RAM disk: the CPU and byte
   counts hold anywhere, a real disk's reads were not measured on their own.)
 
+Again after the rebase onto the mixer, ALSA and MIDI work, with `make test`,
+`san` and `tsan` running beside it: recorded at 123 × real time, 0 dropped;
+caches complete 63 s after the stop; first whole-session waveform 8.7 ms, the
+page 97 ms; worst request 36.2 ms (128 frames a column, 16 tracks); 0 of
+3 379 200 columns wrong; 60 frames a second; daemon 30 MB.
+
 The page cache was warm for parts of this; it cannot be emptied without root.
 
 ## What the view needs from the automation capture (phase f, on `main`)
