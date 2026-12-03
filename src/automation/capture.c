@@ -274,6 +274,14 @@ bm_automation *bm_automation_create(const bm_automation_config *cfg)
         bm_automation_destroy(a);
         return NULL;
     }
+    /* calloc hands out pages that do not exist yet; the audio thread must not
+     * be the one to bring them into being.  Fill the queue once, empty it. */
+    bm_ctl_msg m;
+    memset(&m, 0, sizeof m);
+    for (uint32_t n = bm_ctlq_capacity(a->q); n > 0; n--) (void)bm_ctlq_push(a->q, &m);
+    while (bm_ctlq_pop(a->q, &m)) {
+    }
+    for (uint32_t i = 0; i < N_PARAMS; i++) a->late[i].frame = BM_FRAME_NOW;
     return a;
 }
 
