@@ -1,13 +1,15 @@
 /*
  * test_arrange_util.h - a small writer of automation logs, straight from
  * docs/SESSION_FORMAT.md section 6, for the tests of the arrangement view.
- * It shares no code with src/automation/ or src/arrange/.  Header only.
+ * It shares no code with src/automation/ or src/arrange/.  And a way to
+ * make a small take.  Header only.
  */
 #ifndef BM_TEST_ARRANGE_UTIL_H
 #define BM_TEST_ARRANGE_UTIL_H
 
 #include "breadmix/bm_automation.h"
 #include "breadmix/bm_platform.h"
+#include "breadmix/bm_recorder.h"
 #include "breadmix/bm_util.h"
 
 #include <stdint.h>
@@ -85,6 +87,41 @@ static inline bool alw_close(autolog_writer *w)
     ok = w->f && bm_file_sync(w->f) == BM_OK && ok;
     bm_file_close(w->f);
     w->f = NULL;
+    return ok;
+}
+
+/*
+ * A take of noise, without an engine: track 1 "Mono", track 2 "Stereo",
+ * 24 bits, 48 kHz, `frames` long (the directory must not exist).
+ */
+static inline bool alw_make_take(const char *dir, uint64_t frames, uint32_t seed)
+{
+    bm_recorder_config rc = { 48000, 256, 4, 0, 0 };
+    bm_recorder *rec = bm_recorder_create(&rc);
+    bm_take_spec *spec = calloc(1, sizeof *spec);
+    static bm_sample_t l[256], s[256];
+    const bm_sample_t *ch[3] = { l, l, s };
+    if (!rec || !spec) return false;
+    bm_strlcpy(spec->dir, dir, sizeof spec->dir);
+    spec->sample_rate = 48000;
+    spec->bit_depth = 24;
+    spec->start_unix_ms = 1796259301000ll + seed;
+    spec->n_tracks = 2;
+    spec->tracks[0] = (bm_take_track){ 1, 1, "Mono" };
+    spec->tracks[1] = (bm_take_track){ 2, 2, "Stereo" };
+    for (int i = 0; i < 16; i++) spec->take_uuid[i] = (uint8_t)(seed + (uint32_t)i);
+    bool ok = bm_recorder_start(rec, spec) == BM_OK;
+    for (uint64_t f = 0; ok && f < frames; f += 256) {
+        for (int i = 0; i < 256; i++) {
+            seed = seed * 1664525u + 1013904223u;
+            l[i] = (float)((int32_t)seed) / 4294967296.0f * 0.5f;
+            s[i] = -l[i] * 0.7f;
+        }
+        while (!bm_recorder_rt_write(rec, f, 256, ch, 3)) bm_sleep_ns(1000000);
+    }
+    ok = ok && bm_recorder_stop(rec, frames) == BM_OK;
+    bm_recorder_destroy(rec);
+    free(spec);
     return ok;
 }
 
