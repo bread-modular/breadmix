@@ -31,7 +31,7 @@
       <button class="bbtn warn" id="soloOff" hidden>SOLO</button>
     </div>
     <div class="seg" id="modeSeg" role="group" aria-label="Mode"><button id="modeLive" title="The mixer with the live inputs (T)">LIVE</button><button id="modeTake">TAKE</button></div>
-    <div class="seg" id="viewSeg" role="group" aria-label="View"><button id="viewMixer" title="Mixer view (V)">MIXER</button><button id="viewArrange" title="Arrangement view: one take on a timeline (V)">ARRANGE</button></div>
+    <div class="seg" id="viewSeg" role="group" aria-label="View"><button id="viewMixer" title="Mixer view (Tab)">MIXER</button><button id="viewArrange" title="Arrangement view: one take on a timeline (Tab)">ARRANGE</button></div>
     <span class="bsp"></span>
     <span id="mockTag" hidden title="Test aid: no daemon, no audio. Everything on this page is invented.">MOCK</span>
     <button class="stat" id="sEngine" title="Audio engine"><span>ENGINE</span><b>&ndash;</b></button>
@@ -117,7 +117,11 @@
       <div class="applybar"><span class="badge warn" id="aDirty" hidden><span class="dot"></span>Not applied yet</span><div class="two"><button class="btn" id="aRevert">Revert</button><button class="btn" id="aApply">Apply</button></div></div>
     </div>
     <div class="tabbody" id="tab-midi" role="tabpanel" hidden>
-      <button class="btn" id="learnMode" title="Click a control, then move a knob or fader on the MIDI controller">MIDI learn</button>
+      <div class="sgroup">
+        <h4>Learn</h4>
+        <button class="btn learnmode" id="learnMode" aria-pressed="false" title="Click a control, then move a knob or fader on the MIDI controller"><span class="dot"></span><span id="learnModeText">Start MIDI learn</span></button>
+        <div class="note">Click a fader, knob, M or S, then move a control on the MIDI device.</div>
+      </div>
       <div class="sgroup"><h4>Input ports</h4><div id="portList" class="sgroup"></div></div>
       <div class="sgroup"><h4>Mappings</h4><div id="mapList" class="sgroup"></div></div>
     </div>

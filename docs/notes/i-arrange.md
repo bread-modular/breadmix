@@ -38,7 +38,8 @@ and the wall clock must not place audio. The rule is in one place
 (`answer_layout`) and the page takes every position from there. The
 alternative, wall-clock gaps, is a few lines there if the owner prefers it.
 
-**V, not Tab, switches the views** (UI_STYLE.md 8).
+**Tab switches the views** (V too; UI_STYLE.md 8). First it was V only, to
+leave Tab to the browser; the owner chose Tab. Shift + Tab still moves the focus.
 
 **At the deepest zoom the page gets single frames** as min/max pairs: at most
 4096 per request. A screen of a few milliseconds cannot be drawn from less.

@@ -312,7 +312,7 @@ export class Panel {
         el("div", "slotsum", `CC ${m.cc} · channel ${m.channel + 1} · ${controls.portName(m.port)}`));
       return row;
     });
-    $("mapList").replaceChildren(...(rows.length ? rows : [el("div", "pempty", "Nothing mapped yet. Press Learn, click a control, then move a knob or fader on the controller.")]));
+    $("mapList").replaceChildren(...(rows.length ? rows : [el("div", "pempty", "Nothing mapped yet.")]));
   }
 
   // ---- status

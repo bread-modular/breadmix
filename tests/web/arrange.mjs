@@ -145,18 +145,24 @@ try {
     await sleep(500);
     await f.click("#stop");
     await f.until("breadmix.store.transport.state === 'stopped' && breadmix.store.transport.take === 1", "a take");
-    await step("switching: a button and V; Tab stays Tab", async () => {
+    await step("switching: a button, Tab and V; Tab in a field stays Tab", async () => {
       ok(await f.eval("!document.getElementById('mixer').hidden && document.getElementById('arrange').hidden"), "starts in the mixer");
       await f.click("#viewArrange");
       ok(await f.eval("document.getElementById('mixer').hidden && !document.getElementById('arrange').hidden"), "the button");
       await f.eval("document.activeElement.blur()");
       await f.key("v"); ok(await f.eval("!document.getElementById('mixer').hidden"), "V back");
       await f.key("v"); ok(await f.eval("document.getElementById('mixer').hidden"), "V forth");
-      await f.key(""); ok(await f.eval("document.activeElement !== document.body"), "Tab goes to the next control");
+      await f.key("\uE004"); ok(await f.eval("!document.getElementById('mixer').hidden && document.getElementById('arrange').hidden"), "Tab back");
+      ok(await f.eval("document.activeElement === document.body"), "Tab does not move the focus");
+      await f.key("\uE004"); ok(await f.eval("document.getElementById('mixer').hidden && !document.getElementById('arrange').hidden"), "Tab forth");
+      await f.eval("document.querySelector('#tracks .strip .mb.solo').focus()");
+      await f.key("\uE004"); ok(await f.eval("!document.getElementById('mixer').hidden"), "Tab on a button of the mixer");
+      await f.key("\uE004"); ok(await f.eval("document.getElementById('mixer').hidden"), "and back");
       await f.eval("document.activeElement.blur()");
-      is(await f.eval(`(() => { const i = document.createElement("input"); document.body.append(i); i.focus(); return true; })()`), true);
+      is(await f.eval(`(() => { const i = document.createElement("input"), j = document.createElement("input"); document.body.append(i, j); i.focus(); return true; })()`), true);
       await f.key("v"); ok(await f.eval("document.getElementById('mixer').hidden"), "no switching while typing");
-      await f.eval("document.activeElement.remove()");
+      await f.key("\uE004"); ok(await f.eval("document.getElementById('mixer').hidden && document.activeElement === document.body.lastElementChild"), "Tab in a field goes to the next control");
+      await f.eval("(document.body.lastElementChild.remove(), document.body.lastElementChild.remove(), 1)");
     });
     await step("lanes: the strips of the mixer, in its order", async () => {
       const a = await arr("a.order.map((h) => h.name.textContent)"), m = await f.eval(`[...document.querySelectorAll(".strip .sname")].map((n) => n.textContent)`);
@@ -180,12 +186,16 @@ try {
       is(await f.eval(`document.querySelectorAll("#arrange .ahead .seg, #tracks .strip .seg").length`), 0, "no source switch");
       await f.eval("breadmix.run('take.delete', { take: 1 }, 'x')");
       await f.until("breadmix.store.transport.take === 0 && document.getElementById('viewArrange').disabled && document.getElementById('arrange').hidden", "LIVE, when the last take is gone");
+      await f.eval("document.activeElement?.blur()");
+      await f.key("\uE004"); ok(await f.eval("document.getElementById('arrange').hidden && document.activeElement === document.body"), "Tab does nothing in LIVE");
     });
     await step("recording: clips and automation grow while it runs", async () => {
       await f.eval("breadmix.arrange.allLanes(true)");
       await f.eval("breadmix.arrange.setFollow(true)");
       await f.click("#rec");
       await f.until("breadmix.store.transport.state === 'recording'", "the recording to start");
+      await f.key("\uE004"); ok(await f.eval("document.getElementById('mixer').hidden && !document.getElementById('arrange').hidden"), "Tab while recording: the arrangement");
+      await f.key("\uE004"); ok(await f.eval("!document.getElementById('mixer').hidden && document.getElementById('arrange').hidden"), "Tab while recording: the mixer");
       await f.click("#viewArrange");
       // a fader ride, as if by hand: 0 .. -20 dB and back
       await f.eval(`(() => { let i = 0; const id = breadmix.arrange.order[0].id; window.ride = setInterval(() => { i++; breadmix.client.set("track:" + id + ":gain", -10 + 10 * Math.sin(i / 12)); }, 25); return 1; })()`);

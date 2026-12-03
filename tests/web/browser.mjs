@@ -106,7 +106,10 @@ try {
   });
   await step("switches, pan and sends", async () => {
     for (const p of ["mute", "solo"]) { await f.click(await ctl(0, p)); await sleep(60); is(await daemon(`tracks[0].${p}`), true, p); }
-    is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 8, "dimmed by solo and mute");
+    is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 7, "dimmed by solo; the soloed strip is heard though muted");
+    await f.click(await ctl(0, "solo")); await sleep(60);
+    is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 1, "unsoloed: muted again");
+    await f.click(await ctl(0, "solo")); await sleep(60);
     await f.click("#soloOff"); await f.click(await ctl(0, "mute")); await sleep(60);
     is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 0, "nothing dimmed");
     await f.click("#tracks .strip .mb.arm"); await sleep(60);
@@ -121,8 +124,10 @@ try {
     const bus = await daemon("buses[0].id");
     await f.drag(await ctl(0, `send:${bus}`), 0, -90); await sleep(60);
     ok(Math.abs(await daemon("tracks[0].sends[0].level") - (-60 + 72 * Math.SQRT1_2)) < 0.1, "send");
-    await f.click("#tracks .strip .mb.pre"); await sleep(60);
-    is([await daemon("tracks[0].sends[0].pre"), await f.eval(`document.querySelector("#tracks .strip .mb.pre").textContent`)], [true, "PRE"], "pre");
+    is(await f.eval(`[...document.querySelectorAll("#tracks .strip:first-of-type .sletter")].map((b) => b.textContent).join("")`), "AB", "lettered sends");
+    ok(await f.eval(`!document.querySelector("#tracks .addsend")`), "no + send on a track");
+    await f.click("#tracks .strip .sletter"); await sleep(60);
+    is([await daemon("tracks[0].sends[0].pre"), await f.eval(`document.querySelector("#tracks .strip .sletter").classList.contains("on")`)], [true, true], "pre");
   });
   await step("a controller moves the fader smoothly; a held fader is left alone", async () => {
     const tid = await id(0), sel = await ctl(0, "gain");
@@ -167,9 +172,9 @@ try {
     await f.until(`document.querySelectorAll("#tracks .strip").length === 8`);
   });
   await step("buses: adding one adds a send to every track", async () => {
-    await f.click("#tracks .addsend");
-    await f.click("dialog .btn.primary");
+    await f.click("#addBus");
     await f.until(`document.querySelectorAll("#buses .strip").length === 3 && document.querySelectorAll("#tracks .strip:first-of-type .send").length === 3`);
+    is(await f.eval(`document.querySelector("#tracks .strip:first-of-type .send:nth-of-type(3) .sletter").textContent`), "C", "the new bus is send C");
     await f.click("#buses .strip:nth-of-type(3) .shead");
     await f.click(".popover .mitem.danger");
     await f.click("dialog .btn.active");
@@ -287,7 +292,7 @@ try {
     await f.until(`document.body.classList.contains("takemode") && breadmix.store.transport.take === 2`, "the take's mix");
     await f.click("#viewMixer");
     is([await text("modeTake"), await text("takeBarText"), await f.eval(`document.getElementById("takeReset").disabled`)], ["TAKE", "Take 2: the recorded mix", true], "the bar");
-    await shows(`[...document.querySelectorAll("#tracks .mb.arm, #tracks .mb.mst, #tracks .mb.pre")].every((b) => b.disabled) && !document.querySelector('${mute}').disabled`, true, "what a take does not have is locked");
+    await shows(`[...document.querySelectorAll("#tracks .mb.arm, #tracks .mb.mst, #tracks .sletter")].every((b) => b.disabled) && !document.querySelector('${mute}').disabled`, true, "what a take does not have is locked");
     await f.click("#play");
     await f.until(`document.body.classList.contains("playing")`);
     await sleep(200);
@@ -380,6 +385,8 @@ try {
     await f.until(`[...document.querySelectorAll(".toast.warning")].some((t) => t.textContent.includes("repaired"))`, "the notice");
     await f.click("#sClose");
     await f.until(`!breadmix.store.state.session.open && document.getElementById("sessionName").textContent === "No session open"`);
+    await f.until(`document.querySelectorAll("#tracks .strip").length === 0 && document.querySelectorAll("#buses .strip").length === 2`, "the default mixer");
+    is(await f.eval(`[breadmix.store.state.tracks.length, breadmix.store.state.buses.map((b) => b.name), breadmix.store.state.master.gain]`), [0, ["Bus 1", "Bus 2"], 0], "no tracks, the default buses");
   });
   await step("status panel", async () => {
     await f.eval("breadmix.mock.xruns = 3, breadmix.mock.dropped = 512, breadmix.mock.freeBytes = 4e8, 1");
@@ -392,9 +399,9 @@ try {
     await f.eval("breadmix.mock.down = true, breadmix.mock.drop(), 1");
     await f.until(`!document.getElementById("banner").hidden && document.getElementById("mixer").inert`);
     await f.shot(join(shots, "offline.png"));
-    await f.eval(`breadmix.mock.state.tracks[0].name = "Changed meanwhile", breadmix.mock.state.tracks[0].gain = -33, breadmix.mock.state.rev++, breadmix.mock.down = false, 1`);
+    await f.eval(`breadmix.mock.state.buses[0].name = "Changed meanwhile", breadmix.mock.state.buses[0].gain = -33, breadmix.mock.state.rev++, breadmix.mock.down = false, 1`);
     await f.until(`document.getElementById("banner").hidden && !document.getElementById("mixer").inert`, "reconnected", 8000);
-    await shows(`[document.querySelector("#tracks .sname").textContent, document.querySelector("#tracks .fadfoot input").value]`, ["Changed meanwhile", "−33.0"], "resynchronised");
+    await shows(`[document.querySelector("#buses .sname").textContent, document.querySelector("#buses .fadfoot input").value]`, ["Changed meanwhile", "−33.0"], "resynchronised");
   });
 
   // ---- many strips, other sizes

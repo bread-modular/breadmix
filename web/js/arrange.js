@@ -39,7 +39,7 @@ export class Views {
     if (live === this.live) return;
     this.live = live;
     $("viewArrange").disabled = live;
-    setTitle($("viewArrange"), live ? "LIVE is the mixer only: choose a take to see its arrangement" : "Arrangement view: one take on a timeline (V)");
+    setTitle($("viewArrange"), live ? "LIVE is the mixer only: choose a take to see its arrangement" : "Arrangement view: one take on a timeline (Tab)");
     if (live) this.show("mixer", false);
     else if (!recording && localStorage.getItem("bm-view") === "arrange") this.show("arrange", false);
   }
@@ -729,7 +729,7 @@ export class Arrange {
     const title = y1 - y0 > 34 * dpr ? Math.round(TITLE_H * dpr) : 0;
     r.rect(s.a, y0, s.a + s.count, y1, c.clip);
     if (title) r.rect(s.a, y0, s.a + s.count, y0 + title, t.live ? c.live : c.title);
-    const muted = this.app.store.value(row.head.k("mute")) || (solo && !this.app.store.value(row.head.k("solo")));
+    const muted = !this.app.store.value(row.head.k("solo")) && (!!this.app.store.value(row.head.k("mute")) || solo);
     const wy = y0 + title, color = muted ? c.mutedWave : c.wave, kk = levelFor(s.per), ch = track.channels;
     const tiles = new Map(), state = { v: PEAK_STATE.indexOf(track.peaks) };
     const { all, ups } = this.#standIns(s, kk);

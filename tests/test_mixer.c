@@ -120,7 +120,7 @@ static void scene_ref(const scene *s, double x[BM_MAX_TRACKS][2], double out[2],
         const double f = ref_gain(t->gain_db);
         double p[2];
         ref_pan(t->ch, t->pan, &p[0], &p[1]);
-        const bool open = !t->mute;
+        const bool open = !t->mute || t->solo;
         const bool direct = open && (!any || t->solo);
         for (int c = 0; c < 2; c++) {
             const double y = direct ? in[c] * f * p[c] : 0.0;
@@ -142,7 +142,7 @@ static void scene_ref(const scene *s, double x[BM_MAX_TRACKS][2], double out[2],
     for (int k = 0; k < BM_MAX_BUSES; k++) {
         const sc_bus *b = &s->b[k];
         if (!b->on) continue;
-        const bool open = !b->mute && (!any || b->solo || any_ts);
+        const bool open = (!b->mute || b->solo) && (!any || b->solo || any_ts);
         double p[2];
         ref_pan(2, b->pan, &p[0], &p[1]);
         for (int c = 0; c < 2; c++) {
@@ -677,7 +677,9 @@ BM_TEST(solo_rules)
         { 0, 0, 0, 0, 1, 1, 1 + 10 + 10, "solo both buses" },
         { 0, 0, 1, 0, 1, 0, 1 + 1 + 10, "solo A and bus 0: A direct, bus 0 with A and B" },
         { 0, 0, 1, 0, 0, 1, 1 + 1 + 10, "solo A and bus 1: A direct, A in bus 0, B in bus 1" },
-        { 1, 0, 1, 0, 0, 0, 0, "A soloed but muted: mute wins, and B stays silenced" },
+        { 1, 0, 1, 0, 0, 0, 1 + 1, "A soloed and muted: the solo wins, A heard, B silenced" },
+        { 1, 1, 1, 0, 0, 0, 1 + 1, "A soloed and muted, B muted: only A" },
+        { 1, 1, 1, 1, 0, 0, 1 + 10 + 1 + 10 + 10, "both muted and soloed: both heard" },
         { 0, 1, 0, 0, 1, 0, 1, "solo bus 0 with B muted: B does not feed it" },
         { 1, 0, 0, 0, 0, 0, 10 + 10 + 10, "mute A, no solo: A gone from master and bus" },
     };
@@ -697,8 +699,8 @@ BM_TEST(solo_rules)
         BM_CHECK(r.out[0][r.pos - 1] == r.out[1][r.pos - 1]);
     }
 
-    /* A muted bus is silent even when soloed; the master has no solo, only
-     * a mute. */
+    /* A muted bus that is soloed is heard; when its solo is cleared it is
+     * muted again.  The master has no solo, only a mute. */
     for (uint16_t t = 0; t < 2; t++) {
         T_SET(&r, t, BM_PARAM_MUTE, 0.0f);
         T_SET(&r, t, BM_PARAM_SOLO, 0.0f);
@@ -709,7 +711,13 @@ BM_TEST(solo_rules)
     rig_rewind(&r);
     rig_settle(&r);
     rig_run(&r, 64);
-    BM_CHECK(r.out[0][r.pos - 1] == 0.0f);
+    BM_CHECK_NEAR((double)r.out[0][r.pos - 1] * 1000.0, 11.0, 1e-3);
+    B_SET(&r, 0, BM_PARAM_SOLO, 0.0f);
+    rig_rewind(&r);
+    rig_settle(&r);
+    rig_run(&r, 64);
+    BM_CHECK_NEAR((double)r.out[0][r.pos - 1] * 1000.0, 1.0 + 10.0 + 10.0, 1e-3);  /* A, B direct, B in bus 1 */
+    B_SET(&r, 0, BM_PARAM_SOLO, 1.0f);
     M_SET(&r, BM_PARAM_SOLO, 1.0f);                      /* no such thing: ignored */
     B_SET(&r, 0, BM_PARAM_MUTE, 0.0f);
     rig_rewind(&r);

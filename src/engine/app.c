@@ -2630,6 +2630,10 @@ int bm_app_session_save(bm_app *a)
 
 int bm_app_session_close(bm_app *a)
 {
+    /* Too large for the stack of a server thread. */
+    bm_model *fresh = malloc(sizeof *fresh);
+    if (!fresh) return BM_ERR_NOMEM;
+
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc = BM_OK;
@@ -2637,19 +2641,39 @@ int bm_app_session_close(bm_app *a)
         rc = BM_ERR_STATE;
     } else if (a->model.session_dir[0]) {
         autosave_locked(a, "when it was closed");
+        /* The session's strips and bindings go with it: the default mixer
+         * (bm_model_init) on the sound cards the engine has now. */
+        bm_model_init(fresh);
+        fresh->settings = a->model.settings;
+        fresh->revision = a->model.revision + 1;
+        const bool was_running = a->running;
+        if (was_running) engine_stop_locked(a);
         mix_forget_locked(a);
         if (a->playback) bm_playback_close(a->playback);
         a->open_take = 0;
-        a->model.session_dir[0] = '\0';
-        a->model.session_name[0] = '\0';
+        bm_mutex_lock(a->vlock);
+        a->model = *fresh;
+        bm_mutex_unlock(a->vlock);
         tp_reset_locked(a);
+        if (a->midi) {
+            bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
+            arm_learn_locked(a, NULL);              /* it was for a strip of the session */
+            bm_midi_control_learn(a->midi, NULL);
+        }
+        if (was_running) {
+            int started = engine_start_locked(a);
+            if (started != BM_OK)
+                notice_locked(a, BM_LOG_ERROR, "Audio engine not started: %s",
+                              bm_strerror(started));
+        }
         timeline_rebuild_locked(a);
         sources_follow_locked(a);
-        a->model.revision++;
         emit_type_locked(a, BM_APP_EVT_STATE);
+        emit_type_locked(a, BM_APP_EVT_MIDI);
         emit_type_locked(a, BM_APP_EVT_TAKES);
     }
     bm_mutex_unlock(a->lock);
+    free(fresh);
     return rc;
 }
 

@@ -145,7 +145,7 @@ If another program holds the sound card, the page opens all the same. See
 6. Click **REC**. Play something and move the fader.
 7. Click the stop button. The take is finished and selected.
 8. Click the play button. You hear the take with the moves you made.
-9. Press **V** to see the take on the timeline. Press V again for the mixer.
+9. Press **Tab** to see the take on the timeline. Press Tab again for the mixer.
 10. Stop, and click **LIVE** to hear the inputs again.
 
 The files are in `~/BreadMix/<session name>/takes/0001/`, one WAV file per

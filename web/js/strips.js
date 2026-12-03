@@ -77,12 +77,13 @@ export class Mixer {
     requestAnimationFrame(() => { this.syncing = false; });
   }
 
-  // Strips that are silent because of mute or somebody's solo are dimmed.
+  // Strips that are silent because of mute or somebody's solo are dimmed. A
+  // strip's own solo overrides its mute.
   solo() {
     const { store } = this.app;
     for (const list of [this.order.tracks, this.order.buses]) {
       const any = list.some((s) => store.value(s.key("solo")));
-      for (const s of list) s.root.classList.toggle("silent", !!store.value(s.key("mute")) || (any && !store.value(s.key("solo"))));
+      for (const s of list) s.root.classList.toggle("silent", !store.value(s.key("solo")) && (!!store.value(s.key("mute")) || any));
     }
     this.order.master?.root.classList.toggle("silent", !!store.value("master:0:mute"));
     const n = [...this.order.tracks, ...this.order.buses].filter((s) => store.value(s.key("solo"))).length;
@@ -117,6 +118,9 @@ export class Mixer {
     for (const s of this.strips.values()) s.meters.tick(now, dt, live);
   }
 }
+
+// Bus 0 is send A, bus 1 send B…: the letters of the knobs on the tracks.
+const busLetter = (i) => String.fromCharCode(65 + i);
 
 // Puts `nodes` before `anchor` in this order with as few moves as possible: a node that is
 // moved loses focus and pointer capture in browsers without moveBefore.
@@ -173,21 +177,19 @@ class Strip {
     if (kind === "track") {
       row.append(this.#keep(controls.toggle(this.key("arm"), "mb arm", "R", "Record arm: the next take records this track")));
       this.root.append(row);
-      // sends
+      // sends: one small knob per bus, lettered A, B, C… as in Ableton; a new bus lands here by itself
       this.sends = el("div", "sends");
-      this.addSend = btn("mini addsend", "+ send", () => this.#addSend(), "Add a send: creates a new bus, and every track gets a send to it");
-      this.root.append(el("div", "sec sendsec", this.sends, this.addSend));
+      this.root.append(el("div", "sec sendsec", el("div", "cap", el("span", "", "Sends")), this.sends));
     } else this.root.append(row);
 
     // pan
     if (kind !== "master") {
       const p = this.key("pan"), cap = el("div", "cap", el("span", "", kind === "bus" ? "Balance" : "Pan"));
       cap.firstChild.dataset.tag = p;
-      const k = controls.knob(p, `${label()} ${kind === "bus" ? "balance" : "pan"}`, "pan"), box = controls.box(p, `${label()} pan`, "pan");
-      const kr = el("div", "knobrow", this.#keep(k), this.#keep(box));
-      const sec = el("div", "sec pansec", cap, kr);
-      if (kind === "track") cap.append(this.#keep(controls.toggle(this.key("to_master"), "mb mst", "MST", "To master: the track feeds the master directly, besides its sends")));
-      this.root.append(sec);
+      // just the knob, as in Ableton (its value is in the tooltip); a track's MST sits beside it
+      const kr = el("div", "knobrow", this.#keep(controls.knob(p, `${label()} ${kind === "bus" ? "balance" : "pan"}`, "pan")));
+      if (kind === "track") kr.append(this.#keep(controls.toggle(this.key("to_master"), "mb mst", "MST", "To master: the track feeds the master directly, besides its sends")));
+      this.root.append(el("div", "sec pansec", cap, kr));
     }
 
     // inserts: the shape only, v1 has no effects
@@ -238,7 +240,7 @@ class Strip {
       if (m.channels !== this.channels) this.#meters(m.channels);
       this.#updateInput(m);
       this.#updateSends(m, state);
-    } else if (this.kind === "bus") setText(this.subNode, `bus ${state.buses.indexOf(m) + 1}`);
+    } else if (this.kind === "bus") setText(this.subNode, `send ${busLetter(state.buses.indexOf(m))}`);
     else {
       const [l, r] = state.engine.out;
       setText(this.subNode, `out ${l + 1}+${r + 1}`);
@@ -262,23 +264,24 @@ class Strip {
       let row = this.sendRows.get(b.id);
       if (!row) {
         const k = this.key("send", b.id), label = `${m.name} send to ${b.name}`;
-        const name = el("span", "bname"), cap = el("div", "cap", name), tagNode = el("span", "stag");
+        const knob = controls.knob(k, label, "send");
+        // the letter is the pre / post switch: amber = pre-fader
+        const pre = controls.toggle(this.key("send_pre", b.id), "sletter", "", "");
+        const tagNode = el("span", "stag");
         tagNode.dataset.tag = k;
-        cap.append(tagNode);
-        const knob = controls.knob(k, label, "send"), box = controls.box(k, label, "send");
-        const pre = controls.toggle(this.key("send_pre", b.id), "mb pre", "POST", "Pre-fader / post-fader send", ["POST", "PRE"]);
-        const node = el("div", "send", cap, el("div", "knobrow", knob.node, el("div", "sendcol", box.node, pre.node)));
+        const node = el("div", "send", knob.node, pre.node, tagNode);
         const dim = { plain: true, show: (v) => node.classList.toggle("off", v <= this.app.store.taper.min) };
         controls.bind(k, null, dim);
-        row = { node, name, parts: [knob, box, pre, { view: dim }] };
+        row = { node, name: pre.node, parts: [knob, pre, { view: dim }] };
         this.sendRows.set(b.id, row);
       }
-      setText(row.name, b.name);
-      setTitle(row.name, `Send to ${b.name}`);
+      const letter = busLetter(state.buses.indexOf(b)), help = `Send ${letter} to ${b.name}: click to switch post- / pre-fader (amber = pre)`;
+      setText(row.name, letter);
+      setTitle(row.name, help);
+      row.name.dataset.help = help;
       rows.push(row.node);
     }
     place(this.sends, rows, null);
-    this.addSend.disabled = state.buses.length >= this.app.store.limits.buses;
   }
 
   destroy() {
@@ -290,11 +293,6 @@ class Strip {
   }
 
   // ---- header: rename, move, remove
-
-  async #addSend() {
-    const n = this.app.store.state.buses.length + 1;
-    if (await confirmBox("Add a send", `Every send feeds its own bus: this adds "Bus ${n}" and a send to it on every track.`, "Add", false)) this.#run("bus.add", {}, "Add bus");
-  }
 
   #headerMenu() {
     if (this.kind === "master") return;

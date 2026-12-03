@@ -776,14 +776,20 @@ BM_TEST(sessions)
     bm_json_free(v);
 
     /* Change, close, open: a session is saved when it is closed (PROTOCOL
-     * 5.6), so it comes back as it was left; the mixer itself stays as it
-     * is when the session goes. */
+     * 5.6), so it comes back as it was left; its strips go with it and the
+     * default mixer is left: no tracks, two buses, the master at 0 dB. */
     EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":3", "ack");
+    v = get_state(w);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "tracks")), 2);
+    bm_json_free(v);
     EXPECT(w, "{\"op\":\"session.close\"", "ack");
     EXPECT(w, "{\"op\":\"session.save\"", "state");
     v = get_state(w);
     BM_CHECK(!bm_json_bool(tc_path(v, "session.open"), true));
-    BM_CHECK_NEAR(tc_num(v, "master.gain"), 3, 0);
+    BM_CHECK_NEAR(tc_num(v, "master.gain"), 0, 0);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "tracks")), 0);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "buses")), BM_DEFAULT_BUSES);
+    BM_CHECK_NEAR(tc_num(v, "engine.sample_rate"), 44100, 0);   /* the audio settings stay */
     bm_json_free(v);
     EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":-20", "ack");
     EXPECT(w, m, "ack");
@@ -791,6 +797,7 @@ BM_TEST(sessions)
     bm_json_free(v);
     v = get_state(other);
     BM_CHECK_NEAR(tc_num(v, "master.gain"), 3, 0);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "tracks")), 2);          /* the session's strips are back */
     bm_json_free(v);
     EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":-7.7", "ack");
     EXPECT(w, "{\"op\":\"session.save\"", "ack");

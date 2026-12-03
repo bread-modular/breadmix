@@ -386,10 +386,22 @@ BM_TEST(the_session_is_saved_without_being_asked)
     /* when it is closed */
     BM_CHECK_EQ_I(bm_app_set_param(r.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -13.0f, BM_ORIGIN_UI, 0), BM_OK);
     BM_CHECK_EQ_I(bm_app_session_close(r.app), BM_OK);
+    /* and its strips go with it: the default mixer on the same engine */
+    bm_app_get_model(r.app, m);
+    BM_CHECK(m->session_dir[0] == '\0');
+    BM_CHECK_EQ_U(m->n_tracks, 0);
+    BM_CHECK_EQ_U(m->n_buses, BM_DEFAULT_BUSES);
+    BM_CHECK_EQ_U(m->n_mappings, 0);
+    BM_CHECK_NEAR(m->master.gain_db, 0.0f, 0);
+    BM_CHECK_EQ_U(m->settings.sample_rate, IR_RATE);
+    BM_CHECK(bm_app_engine_running(r.app));
     BM_REQUIRE(bm_session_load(dir, m) == BM_OK);
     BM_CHECK_NEAR(m->master.gain_db, -13.0f, 0);
+    BM_CHECK_EQ_U(m->n_tracks, 2);
     /* the open session opened again: as it was saved last, which is how a change is given up */
     BM_CHECK_EQ_I(bm_app_session_open(r.app, dir), BM_OK);
+    bm_app_get_model(r.app, m);
+    BM_CHECK_EQ_U(m->n_tracks, 2);                        /* the session's strips are back */
     BM_CHECK_EQ_I(bm_app_set_param(r.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -14.0f, BM_ORIGIN_UI, 0), BM_OK);
     BM_CHECK_EQ_I(bm_app_session_open(r.app, dir), BM_OK);
     bm_app_get_model(r.app, m);

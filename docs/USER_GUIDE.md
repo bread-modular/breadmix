@@ -53,7 +53,7 @@ Keys:
 
 | Key | Does |
 |---|---|
-| V | mixer view / arrangement view |
+| Tab (or V) | mixer view / arrangement view, in a take and while recording. In LIVE it does nothing. Shift + Tab moves from control to control. |
 | Delete, Ctrl + Z, Ctrl + Shift + Z, Ctrl + A, Esc | in the arrangement view: delete the selection, undo, redo, select everything, select nothing |
 | T | live mix / mix of the take |
 | Space | play and stop a take. It never stops a recording. It works only when no button or field has the focus: after you clicked a button, Space presses that button again. Click an empty place first. |
@@ -91,17 +91,19 @@ default. You can also click the number and type a value.
 | S | solo |
 | R | record arm: the next take records this track. On for new tracks. |
 | MST | the track goes to the master directly, besides its sends. On by default. Switch it off to hear the track only through buses. |
-| Pan | on a stereo track this is a balance |
+| Pan | the knob; MST sits beside it. On a stereo track this is a balance. |
 | Level | the fader, from −60 dB to +12 dB. The bottom means off. |
 
-**Sends and buses.** Send number 1 of every track feeds bus 1, send number 2
-feeds bus 2, and so on. There are 2 buses to begin with, so each track has 2
-sends. **+ Bus** or **+ send** adds a bus, and with it a send on every track. There
-can be 8 buses. Removing a bus removes its send from every track.
+**Sends and buses.** Each track has one send knob per bus, lettered as in
+Ableton: send A feeds the first bus, send B the second, and so on (a bus strip
+shows its letter, "send A", under its name). There are 2 buses to begin with, so
+each track has sends A and B. **+ Bus** adds a bus, and its send appears on every
+track by itself. There can be 8 buses. Removing a bus removes its send from every
+track, and the letters after it move up.
 
-A send starts switched off. It is after the fader (POST). Click POST to make it
-PRE: then the track's fader does not change what the bus gets. Mute silences both
-kinds.
+A send starts switched off. It is after the fader (post). Click its letter to make
+it pre-fader (the letter turns amber): then the track's fader does not change what
+the bus gets. Mute silences both kinds.
 
 **Master.** The sum of all tracks and buses. It goes to two outputs of the clock
 master card: choose them on the Audio tab ("Master out L" and "Master out R").
@@ -113,7 +115,9 @@ It is not recorded.
   to. Nothing else.
 - Solo a bus: you hear that bus with everything that feeds it. The dry tracks
   are not heard.
-- Several solos add up. Mute wins over solo.
+- Several solos add up.
+- Solo overrides mute: a muted track or bus that you solo is heard. Clear the
+  solo and it is muted again, if its mute is still on.
 
 Solo and mute change what you hear, not what is recorded.
 
@@ -142,8 +146,9 @@ watch it in the arrangement view. A session opens in LIVE. Every open page is in
 
 ## 4. The arrangement view
 
-Switch with **MIXER / ARRANGE** in the top bar or the key **V**. The browser
-remembers the view. In LIVE there is only the mixer: ARRANGE is disabled.
+Switch with **MIXER / ARRANGE** in the top bar or the key **Tab** (or **V**), in a take
+and while recording. The browser remembers the view. In LIVE there is only the mixer:
+ARRANGE is disabled and Tab does nothing.
 
 The arrangement view shows **one take**: the selected one, or the one that is being
 recorded. Choose it in the list at the left end of the toolbar, or in the list of takes on
@@ -252,7 +257,9 @@ choice of sound cards, and the takes.
 - **Open…** opens one and loads its mixer settings. They replace what is on the page,
   and the engine restarts with the session's sound cards.
 - **Save** writes the mixer settings now.
-- **Close** saves and closes.
+- **Close** saves and closes. The session's tracks go from the page and the mixer is
+  as on a fresh start: no tracks, two buses, the master at 0 dB, no MIDI bindings.
+  The sound cards and the sample rate stay as they are.
 
 A session is also saved by itself: before a take starts, after it ends, when you
 close it, when you open or make another one, and when the daemon exits. If you
@@ -311,7 +318,7 @@ In TAKE you can change the take:
 - Changes are kept with the take (`mix.json`). The recording itself is not changed.
 - **BACK TO RECORDED** takes all changes of the take back. For a single one, right-click
   the control and choose "Back to the recorded value".
-- R, MST and PRE / POST are not part of a take. Change them in LIVE.
+- R, MST and pre / post (a send's letter) are not part of a take. Change them in LIVE.
 
 What you hear:
 
