@@ -247,6 +247,17 @@ static void respond_error(bm_conn *c, int status, const char *extra, bool with_b
     if (with_body) enqueue(c, no_topic, body, (size_t)n, NULL, 0);
 }
 
+void bm_conn_respond_error(bm_conn *c, int status)
+{
+    respond_error(c, status, NULL, true);
+}
+
+void bm_conn_respond_bytes(bm_conn *c, int status, const char *type, const void *body, size_t len)
+{
+    respond_head(c, status, type, len, NULL);
+    enqueue(c, no_topic, body, len, NULL, 0);
+}
+
 static void respond_json(bm_server *s, bm_conn *c)
 {
     size_t len;
@@ -389,6 +400,8 @@ static void handle_request(bm_server *s, bm_conn *c, const bm_http_request *req)
         if (bm_server_ws_count(s) == 0) s->load_peak = 0.0f;   /* this was the `status` */
         bm_msg_status(s, &st);
         respond_json(s, c);
+    } else if (bm_server_arrange_route(s, c, req)) {
+        /* in arrange_routes.c */
     } else if (starts_with(p, "/api/takes/")) {
         take_midi(s, c, p);
     } else if (starts_with(p, "/api/")) {
@@ -467,7 +480,7 @@ void bm_conn_read(bm_server *s, bm_conn *c)
     /* At most 64 KiB per round, so that one busy client cannot keep the
      * others waiting. */
     for (int i = 0; i < 4 && !c->dead; i++) {
-        if (c->mode == BM_CONN_RESPOND) return;
+        if (c->mode == BM_CONN_RESPOND || c->mode == BM_CONN_WAIT) return;
         if (c->mode == BM_CONN_REQUEST) {
             int64_t n = bm_socket_recv(c->sock, c->in + c->in_len, BM_HTTP_MAX_HEAD - c->in_len);
             if (n == BM_ERR_WOULD_BLOCK) return;
@@ -523,6 +536,8 @@ void bm_conn_tick(bm_server *s, bm_conn *c)
             if (c->in_len == 0) c->dead = true;
             else respond_error(c, 408, NULL, true);
         }
+        break;
+    case BM_CONN_WAIT:
         break;
     case BM_CONN_RESPOND:
         if (stuck) c->dead = true;

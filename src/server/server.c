@@ -48,6 +48,7 @@ bm_server *bm_server_create(const bm_server_config *cfg)
     }
     s->cfg.web_root = s->web_root;
     s->cfg.bind_ip = "127.0.0.1";
+    if (!bm_server_arrange_create(s)) bm_log(BM_LOG_WARN, "no arrangement view: out of memory");
     return s;
 }
 
@@ -88,6 +89,7 @@ void bm_server_destroy(bm_server *s)
 {
     if (!s) return;
     bm_server_stop(s);
+    bm_server_arrange_destroy(s);
     bm_json_out_destroy(s->json);
     free(s->model);
     free(s->state_text);
@@ -199,12 +201,14 @@ void bm_server_pump(bm_server *s)
             switch (ev[i].type) {
             case BM_APP_EVT_STATE:
                 on_state(s);
+                bm_server_arrange_changed(s);
                 break;
             case BM_APP_EVT_PARAM:
                 on_param(s, &ev[i]);
                 break;
             case BM_APP_EVT_TRANSPORT:
                 broadcast_transport(s, false);
+                bm_server_arrange_changed(s);
                 break;
             case BM_APP_EVT_MIDI:
                 bm_msg_midi(s);
@@ -215,6 +219,7 @@ void bm_server_pump(bm_server *s)
                 bm_server_broadcast(s, (bm_topic){ BM_TOPIC_NONE, 0, 0, 0, 0 }, NULL);
                 break;
             case BM_APP_EVT_TAKES:
+                bm_server_arrange_changed(s);
                 bm_msg_takes(s);
                 bm_server_broadcast(s, (bm_topic){ BM_TOPIC_TAKES, 0, 0, 0, 0 }, NULL);
                 break;
@@ -397,6 +402,7 @@ static void server_thread(void *arg)
         bm_server_pump(s);
         send_meters(s);
         send_status(s);
+        bm_server_arrange_tick(s);
         finish_round(s);
     }
 

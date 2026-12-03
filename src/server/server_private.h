@@ -7,6 +7,7 @@
  *                upgrade, WebSocket events
  *   commands.c   client -> server messages -> bm_app calls
  *   messages.c   server -> client messages
+ *   arrange_routes.c   the arrangement view (PROTOCOL.md 9)
  *
  * Everything here runs on the server thread.
  */
@@ -45,7 +46,8 @@
 typedef enum bm_topic_type {
     BM_TOPIC_NONE = 0,    /* never replaced: answers, notices, HTTP */
     BM_TOPIC_STATE, BM_TOPIC_PARAM, BM_TOPIC_TRANSPORT, BM_TOPIC_MIDI, BM_TOPIC_DEVICES,
-    BM_TOPIC_STATUS, BM_TOPIC_TAKES, BM_TOPIC_PONG, BM_TOPIC_PING, BM_TOPIC_METERS
+    BM_TOPIC_STATUS, BM_TOPIC_TAKES, BM_TOPIC_PONG, BM_TOPIC_PING, BM_TOPIC_METERS,
+    BM_TOPIC_ARRANGE
 } bm_topic_type;
 
 typedef struct bm_topic {
@@ -65,6 +67,7 @@ typedef struct bm_out_msg {
 
 typedef enum bm_conn_mode {
     BM_CONN_REQUEST,     /* HTTP, the request is not complete */
+    BM_CONN_WAIT,        /* HTTP, another thread is working out the answer */
     BM_CONN_RESPOND,     /* HTTP, sending the answer */
     BM_CONN_WS,
     BM_CONN_LINGER       /* all is said; waiting for the peer to close */
@@ -89,6 +92,7 @@ typedef struct bm_conn {
     size_t       out_bytes;
     bm_file     *file;            /* HTTP: the body still to be sent */
     uint64_t     file_left;
+    uint64_t     tag;             /* BM_CONN_WAIT: of the query */
 } bm_conn;
 
 struct bm_server {
@@ -135,6 +139,8 @@ struct bm_server {
     char     dev_ids[BM_MAX_DEVICES][BM_ID_LEN];
     char     dev_names[BM_MAX_DEVICES][BM_NAME_LEN];
     uint32_t dev_count;
+
+    struct bm_arrange_hook *arrange;   /* arrange_routes.c */
 };
 
 /* ---- conn.c ---------------------------------------------------------------- */
@@ -160,6 +166,22 @@ void bm_conn_send_json(bm_server *s, bm_conn *c, bm_topic topic);
 void bm_conn_close_ws(bm_server *s, bm_conn *c, uint16_t status, const char *reason);
 /* Takes back a meter frame of which nothing was sent. */
 void bm_conn_drop_unsent_meters(bm_conn *c);
+
+/* For routes outside conn.c: ends the request with an error or with these
+ * bytes (copied). */
+void bm_conn_respond_error(bm_conn *c, int status);
+void bm_conn_respond_bytes(bm_conn *c, int status, const char *type, const void *body, size_t len);
+
+/* ---- arrange_routes.c: the arrangement view's routes and message (PROTOCOL.md 9) --- */
+
+bool bm_server_arrange_create(bm_server *s);   /* false: no arrangement view, the rest works */
+void bm_server_arrange_destroy(bm_server *s);
+/* The session, the takes or the transport changed. */
+void bm_server_arrange_changed(bm_server *s);
+/* True if the path was one of ours (and is answered, or being worked on). */
+bool bm_server_arrange_route(bm_server *s, bm_conn *c, const bm_http_request *req);
+/* Once a round: tells the pages of changes, sends finished answers. */
+void bm_server_arrange_tick(bm_server *s);
 
 /* ---- server.c --------------------------------------------------------------- */
 
