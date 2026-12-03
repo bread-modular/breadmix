@@ -20,9 +20,25 @@ The short version:
   simply open them; when PipeWire has one, the daemon says so (section 4).
 - Realtime priority is not permitted for this user, and all numbers are at
   normal priority.
-- No fault showed on the cards themselves in the runs below. The faults that
-  were found came from fault injection and from reading the code against
-  the kernel's behaviour; each has a test on a fake device (section 6).
+- **Found on the cards and fixed**: without realtime priority the codec had
+  4 xruns in half an hour, and a second card's drift corrector started
+  again every few seconds as soon as the machine was busy (184 times in 8
+  minutes). The backend now keeps 12 ms in hand when it gets no realtime
+  priority (section 3.3); after that, no xrun and no resync in any run,
+  busy or not.
+- **Found by fault injection and by reading, and fixed** (each with a test
+  on a fake device): a card that opens but does not work stopped the
+  engine's clock; nobody told the user that a card had gone; a card the
+  user may not open was not even listed; "busy" was all the page said;
+  an output-only master could gain latency (sections 3.4, 4, 6).
+- What is right as far as it could be checked: the negotiated parameters
+  (against `/proc/asound`), the sound (three quiet tones out of the
+  loudspeakers and back through the microphones: no frame slipped), the
+  drift between the two cards (−2.2 ppm by the corrector, −2.5 ppm by
+  the cards' clocks against the machine's), an hour's take (section 8).
+- What could not be checked at all: MIDI, USB cards, 24-bit sample formats,
+  more than 2 inputs, a real unplug, realtime priority (the list is in
+  section 11).
 
 ## 1. What is there
 
