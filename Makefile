@@ -135,7 +135,7 @@ soak: all
 # (the long take shortens itself, and says so, when there is less).  The
 # last step repeats the full-disk tests on a real 32 MiB file system, a
 # tmpfs mounted in a user namespace, where the kernel allows that without
-# root.
+# root; and the daemon as a process on one of 76 MiB (test_integration_kill).
 LONG_TMP   ?= $(abspath $(BUILD))/long-tmp
 LONG_TESTS := $(filter %/test_rf64 %/test_recover %/test_recover_crash %/test_recorder %/test_recorder_long \
                        %/test_automation_kill %/test_automation_long %/test_playback_long \
@@ -153,6 +153,9 @@ test-long: all
 	  d=$$(mktemp -d /tmp/breadmix-smallfs.XXXXXX); \
 	  if ! unshare -Urm sh -c "mount -t tmpfs -o size=32m tmpfs $$d && BM_TEST_SMALLFS=$$d $(BUILD)/tests/test_recorder small_disk"; then \
 	    echo "FAILED: small-disk tests"; fail=1; \
+	  fi; \
+	  if ! unshare -Urm sh -c "mount -t tmpfs -o size=76m tmpfs $$d && BM_TEST_SMALLFS=$$d $(BUILD)/tests/os/posix/test_integration_kill small_disk"; then \
+	    echo "FAILED: small-disk test of the daemon"; fail=1; \
 	  fi; \
 	  rmdir $$d; \
 	else \
