@@ -96,6 +96,10 @@ struct bm_app {
      * heard of the move is old news (held_word_v). */
     uint16_t     held_track[BM_MAX_TRACKS], held_bus[BM_MAX_BUSES], held_master;
     bool         automation_replay;
+    /* Tracks (bit = slot) that were switched to the take by a play, not by
+     * the user: they go back to their inputs when the transport stops
+     * (monitor_take_locked). */
+    uint64_t     auto_take;
 
     /* The MIDI export of a long take, made beside everything else
      * (export_mid_locked).  The job belongs to whoever starts and joins the
@@ -846,6 +850,60 @@ static void show_state_at_locked(bm_app *a, uint32_t take, bm_frames_t frame)
     free(st);
 }
 
+/* ---- what a play is heard on ----------------------------------------------
+ *
+ * A track plays the take where its source switch says TAKE, and its input
+ * where it says IN (so that a band can play along with a take).  A user
+ * who has just recorded and presses Play has every switch on IN and would
+ * hear nothing of the take.  So: a play that finds NO track on TAKE
+ * switches every track the take has a file for, and they go back to their
+ * inputs when the transport has stopped, so that the room is heard again.
+ * Once the user has thrown one switch to TAKE the choice is theirs and
+ * nothing is switched; a switch thrown by hand during such a play stays
+ * as it was thrown.
+ */
+static void set_source_locked(bm_app *a, bm_track_model *t, bm_source source)
+{
+    t->source = (uint8_t)source;
+    bm_mutex_lock(a->vlock);
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SOURCE, 0, source == BM_SOURCE_TAKE ? 1.0f : 0.0f);
+    bm_mutex_unlock(a->vlock);
+    bm_app_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = BM_APP_EVT_PARAM;
+    ev.strip_kind = BM_STRIP_TRACK;
+    ev.param = BM_PARAM_SOURCE;
+    ev.origin = BM_ORIGIN_INTERNAL;
+    ev.strip_id = t->id;
+    ev.value = source == BM_SOURCE_TAKE ? 1.0f : 0.0f;
+    emit_locked(a, &ev);
+}
+
+static void monitor_take_locked(bm_app *a)
+{
+    if (a->auto_take) return;                 /* a play of this kind is on already */
+    for (uint32_t i = 0; i < a->model.n_tracks; i++)
+        if (a->model.tracks[i].source == BM_SOURCE_TAKE) return;
+    const uint64_t has_file = bm_playback_matched_slots(a->playback);
+    for (uint32_t i = 0; i < a->model.n_tracks; i++) {
+        bm_track_model *t = &a->model.tracks[i];
+        if (t->slot >= 64 || !(has_file & (1ull << t->slot))) continue;
+        a->auto_take |= 1ull << t->slot;
+        set_source_locked(a, t, BM_SOURCE_TAKE);
+    }
+}
+
+static void monitor_inputs_locked(bm_app *a)
+{
+    const uint64_t mask = a->auto_take;
+    a->auto_take = 0;
+    for (uint32_t i = 0; mask && i < a->model.n_tracks; i++) {
+        bm_track_model *t = &a->model.tracks[i];
+        if (t->slot < 64 && (mask & (1ull << t->slot)) && t->source == BM_SOURCE_TAKE)
+            set_source_locked(a, t, BM_SOURCE_LIVE);
+    }
+}
+
 /* Does what the transport asks for, until it asks for nothing or has to
  * wait for the engine or the disk. */
 static void transport_do_locked(bm_app *a)
@@ -946,6 +1004,7 @@ static void transport_do_locked(bm_app *a)
 static void transport_step_locked(bm_app *a)
 {
     transport_do_locked(a);
+    if (a->auto_take && (!a->running || bm_tp_idle(&a->tp))) monitor_inputs_locked(a);
     /* A seek to show (show_state_at_locked): once the transport stands
      * still, so that no change of a play that is ending comes after it. */
     if (!a->state_due) return;
@@ -1758,6 +1817,11 @@ static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_para
     if (rc == BM_OK) rc = bm_model_get_param(&a->model, kind, index, param, send_slot, &old);
 
     const float v = bm_param_clamp(param, value);
+    /* A source switch thrown by hand is the user's from then on (it is
+     * not a controller's to move: only callers that hold `lock` come here
+     * with it). */
+    if (rc == BM_OK && param == BM_PARAM_SOURCE && kind == BM_STRIP_TRACK && slot < 64)
+        a->auto_take &= ~(1ull << slot);
     if (rc == BM_OK && v != old) {
         bm_model_set_param(&a->model, kind, index, param, send_slot, v);
         if (a->rt_open) {
@@ -1857,18 +1921,7 @@ int bm_app_record(bm_app *a)
             for (uint32_t i = 0; i < a->model.n_tracks; i++) {
                 bm_track_model *t = &a->model.tracks[i];
                 if (!t->rec_arm || t->source != BM_SOURCE_TAKE) continue;
-                t->source = BM_SOURCE_LIVE;
-                bm_mutex_lock(a->vlock);
-                push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SOURCE, 0, 0.0f);
-                bm_mutex_unlock(a->vlock);
-                bm_app_event ev;
-                memset(&ev, 0, sizeof ev);
-                ev.type = BM_APP_EVT_PARAM;
-                ev.strip_kind = BM_STRIP_TRACK;
-                ev.param = BM_PARAM_SOURCE;
-                ev.origin = BM_ORIGIN_INTERNAL;
-                ev.strip_id = t->id;
-                emit_locked(a, &ev);
+                set_source_locked(a, t, BM_SOURCE_LIVE);
             }
         }
     }
@@ -1905,7 +1958,9 @@ int bm_app_play(bm_app *a, bm_frames_t from)
     } else if ((rc = precheck_take_locked(a, a->tp.take)) == BM_OK) {
         if (from == BM_FRAME_NOW) from = a->tp.frame;
         if (from >= tl_length(a, a->tp.take)) from = 0;
+        const bool from_a_stop = bm_tp_idle(&a->tp);     /* the take is open then */
         rc = bm_tp_play(&a->tp, a->tp.take, from);
+        if (rc == BM_OK && from_a_stop) monitor_take_locked(a);
         transport_step_locked(a);
         emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     }

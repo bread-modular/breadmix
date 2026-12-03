@@ -170,6 +170,12 @@ int bm_playback_locate_begin(bm_playback *pb, bm_frames_t take_frame, uint32_t e
 bool bm_playback_wait_ready(bm_playback *pb, uint32_t timeout_ms);
 
 /*
+ * Control thread.  The track slots that the open take has a file for (bit
+ * s = slot s), as matched to the model last given; 0 when no take is open.
+ */
+uint64_t bm_playback_matched_slots(bm_playback *pb);
+
+/*
  * Whether the reader thread has taken up the last request of
  * bm_playback_locate_begin: it has emptied the ring for the new place and
  * will not do so again until the next request.  Only then may the engine
