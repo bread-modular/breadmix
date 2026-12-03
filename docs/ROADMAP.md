@@ -293,9 +293,13 @@ From the phase notes. Each note has the reason.
   (g-playback.md)
 - RMS and clip counts in the meter frame (version 2 of it). (b-mixer.md)
 - One decoder for `automation.bmal` instead of three. (integration.md section 1)
-- Deleting and renaming takes, and downloading audio files. (PROTOCOL.md, section 7)
-- Removing `cache/` of a take that was deleted by hand. (i-arrange.md)
-- Editing in the arrangement view. ARCHITECTURE.md section 18 says where it would start.
+- Renaming takes, and downloading audio files. (PROTOCOL.md, section 7)
+- Removing `cache/` of a take that was deleted by hand while its session was closed. (i-arrange.md)
+- More editing in the arrangement view than deleting: moving, copying and trimming clips, drawing
+  automation, deleting time (so that what is behind it moves up). ARCHITECTURE.md section 18 says
+  where it would start.
+- Getting back the disk space of what was deleted inside a take. Its files stay whole, so that
+  undo works; only deleting the take frees the space. (SESSION_FORMAT.md, section 12)
 - A notification when a sound card is plugged in. The list is read when the Audio tab is
   opened. (a-alsa.md)
 

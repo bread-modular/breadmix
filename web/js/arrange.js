@@ -1,14 +1,16 @@
-// The arrangement view: the recorded takes on a timeline, one lane per strip, automation under
-// it.  Read-only.  The strips' switches are the mixer's own controls (controls.js), so both
-// views always show the same; the pictures come from tiles.js and are painted by raster.js.
+// The arrangement view: the selected take (or the one being recorded) on a timeline, one lane per
+// strip, automation under it.  What is selected in it can be deleted (selection.js).  The strips'
+// switches are the mixer's own controls (controls.js), so both views always show the same; the
+// pictures come from tiles.js and are painted by raster.js.
 
 import { Meter, StripMeters, METER_NO_DATA_MS } from "./meters.js";
 import { clamp, fmtTime } from "./levels.js";
 import { spec } from "./controls.js";
 import { paramKey } from "./protocol.js";
 import { PEAK_STATE, TileStore } from "./tiles.js";
-import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, levelFor, sampleLine, takeAt, ticks, waveColumns } from "./timeline.js";
+import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, clipsOf, levelFor, sampleLine, ticks, waveColumns } from "./timeline.js";
 import { Raster, mix, pixel } from "./raster.js";
+import { Selection } from "./selection.js";
 import { $, btn, el, menu, setText, setTitle, toast } from "./ui.js";
 
 const LANE = { def: 66, min: 28, max: 260, plain: 32 };   // height of a strip's own lane
@@ -169,7 +171,9 @@ export class Arrange {
       log: (text) => app.panel?.log(text, "warning"),
     });
     this.lut = null;
+    this.autoH = AUTO_H;
     this.#dom();
+    this.sel = new Selection(this);
     this.#tools();
     this.#wheel();
     this.#pointer();
@@ -181,13 +185,13 @@ export class Arrange {
   // ---- what survives a reload
 
   #load() {
-    const d = { dir: null, t0: 0, fpp: 0, y: 0, follow: true, lane: LANE.def, heights: {}, open: [], show: {} };
+    const d = { dir: null, take: 0, t0: 0, fpp: 0, y: 0, follow: true, lane: LANE.def, heights: {}, open: [], show: {} };
     try { return { ...d, ...JSON.parse(localStorage.getItem("bm-arrange") || "{}") }; } catch { return d; }
   }
   save() {
     if (!this.placed) return;
     const s = this.saved;
-    Object.assign(s, { dir: this.app.store.state?.session.dir ?? null, t0: this.win.t0, fpp: this.win.fpp, y: this.y, w: this.win.w });
+    if (this.number) Object.assign(s, { dir: this.dir, take: this.number, t0: this.win.t0, fpp: this.win.fpp, y: this.y, w: this.win.w });
     localStorage.setItem("bm-arrange", JSON.stringify(s));
   }
   #saveSoon() { clearTimeout(this.saver); this.saver = setTimeout(() => this.save(), 300); }
@@ -259,37 +263,61 @@ export class Arrange {
   }
   message(m) { if (m.op === "arrange") this.refresh(); }
 
-  // The stored zoom belongs to one session; another one starts with everything in sight.
+  // The transport: another take may be selected now, or one is being recorded.
+  transport() {
+    this.dirty = true;
+    if (!this.visible) return;
+    this.#place();
+    if (this.number !== this.rowsOf) this.#rows(); else this.sel.changed();
+  }
+
+  // ---- the take that is shown
+
+  get dir() { return this.app.store.state?.session.dir ?? ""; }
+  get number() { const t = this.app.store.transport; return t.state === "recording" ? t.recording_take : t.take; }
+  // As the layout has it, but at the beginning of the timeline; null while the layout does not know it.
+  get take() {
+    const at = this.number ? this.store.take(this.number) : null;
+    if (at !== this.takeOf) { this.takeOf = at; this.taken = at && { ...at, pos: 0 }; }
+    return this.taken ?? null;
+  }
+  // Its length on the timeline
+  get length() { const t = this.take; return t ? t.length * t.scale : 0; }
+  // What is left of a track, in take frames: [[from, to], ...].  One that grows has no cuts yet.
+  clips(track) { const t = this.take; return track.clips ??= t.live ? [[0, Infinity]] : clipsOf(t.length, track.cuts); }
+
+  // The stored zoom belongs to one take of one session; another one starts with all of it in sight.
   #place() {
-    const dir = this.app.store.state?.session.dir ?? "";
-    if (this.placed === dir) return;
-    const s = this.saved;
-    if (dir && s.dir === dir && s.fpp > 0) {
+    const { transport: t } = this.app.store, { dir, number: n, take } = this, key = `${dir}#${n}`, s = this.saved;
+    this.#none();
+    if (this.placed === key) return;
+    // the layout may not know the take yet, or still be that of the session before
+    const known = !n || t.state === "recording" || (!!take && (take.length === t.length || Math.abs(this.length - t.length) < 2));
+    this.sel.clear();
+    if (known && n && s.dir === dir && s.take === n && s.fpp > 0 && !this.restored) {
       this.win.t0 = s.t0;
       this.win.fpp = s.fpp * (s.w > 0 ? s.w / this.win.w : 1);
       this.win.limit(this.total());
-      this.y = s.y;
-    } else {
-      this.win.fit(this.total());
-      this.y = 0;
-    }
-    this.placed = dir;
-    this.restoreY = this.y;
+      this.restoreY = this.y = s.y;
+    } else this.win.fit(this.total());
+    if (known) { this.placed = key; this.restored ||= n > 0; }
+    this.dirty = true;
   }
 
-  total() {
-    const p = this.playhead();
-    return Math.max(this.store.layout.length, p ? p.end : 0);
+  // Why there is nothing to see
+  #none() {
+    const { state, takes } = this.app.store, text = this.number ? "" : !state?.session.open ? "Open a session to see its takes." : takes.length ? "Choose a take." : "No takes yet. Arm tracks (R) and press REC.";
+    setText($("arrNone"), text);
+    $("arrNone").hidden = !text;
   }
 
-  // Where the transport is: { frame, end, take } in timeline frames, or null.
+  total() { return Math.max(this.length, this.playhead()?.end ?? 0); }
+
+  // Where the transport is in the take: { frame, end } in timeline frames, or null.
   playhead() {
-    const t = this.app.store.transport, n = t.state === "recording" ? t.recording_take : t.take;
-    if (!n) return null;
-    const at = this.store.take(n), rate = this.store.layout.rate;
-    if (at) return { frame: at.pos + this.app.transport.frame * at.scale, end: at.pos + Math.max(at.length, t.state === "recording" ? this.app.transport.frame : 0) * at.scale, take: at };
-    // the layout does not know a take that has just begun: it comes after the last one
-    return t.state === "recording" ? { frame: this.store.layout.length + this.app.transport.frame, end: this.store.layout.length + this.app.transport.frame, take: null, rate } : null;
+    if (!this.number) return null;
+    const frame = this.app.transport.frame * (this.take?.scale ?? 1);
+    return { frame, end: this.app.store.transport.state === "recording" ? Math.max(this.length, frame) : this.length };
   }
 
   // ---- strips
@@ -335,8 +363,8 @@ export class Arrange {
     if (head.kind !== "master") out.push({ p: "solo" });
     return out.map((x) => ({ ...x, key: head.k(x.p, x.bus), label: x.label ?? PARAM_LABEL[x.p] }));
   }
-  // Changes anywhere on the timeline make a parameter "automated"
-  moves(key) { let n = 0; for (const t of this.store.layout.takes) n += t.autoKeys.get(key) ?? 0; return n; }
+  // Changes anywhere in the take make a parameter "automated"
+  moves(key) { return this.take?.autoKeys.get(key) ?? 0; }
   shownLanes(head) {
     return this.params(head).filter((l) => this.saved.show[l.key] ?? (l.p === "gain" || this.moves(l.key) > 0));
   }
@@ -362,16 +390,19 @@ export class Arrange {
       return row;
     });
     this.height = y;
+    this.rowsOf = this.number;
     $("arrAuto").classList.toggle("on", this.heads.size > 0 && this.saved.open.length >= this.heads.size);
     this.scroll.scrollTop = this.restoreY ?? this.y;
     if (this.restoreY !== undefined) { this.y = this.scroll.scrollTop; this.restoreY = undefined; }
     this.app.controls.tagAll();
-    this.dirty = true;
+    this.sel.changed();
   }
 
   laneMenu(at, head) {
+    const t = this.take, has = head.kind === "track" && t?.tracks.some((x) => x.id === head.id);
     menu(at, [
       head.model.name,
+      has && [`Delete from take ${t.take}`, () => { this.sel.track(head.id); this.sel.remove(); }, { danger: true, disabled: this.app.store.transport.state === "recording" }],
       ...this.params(head).map((l) => {
         const on = this.shownLanes(head).some((x) => x.key === l.key), n = this.moves(l.key);
         return [`${on ? "● " : "○ "}${l.label}${n ? ` (${n} changes)` : ""}`, () => { this.saved.show[l.key] = !on; if (!this.saved.open.includes(head.key)) this.saved.open.push(head.key); this.#rows(); this.#saveSoon(); }];
@@ -434,36 +465,48 @@ export class Arrange {
     this.ruler.addEventListener("wheel", (e) => { if (!e.shiftKey && !e.ctrlKey && Math.abs(e.deltaX) < Math.abs(e.deltaY)) { e.preventDefault(); this.zoomAt(at(e), Math.exp(clamp(e.deltaY, -240, 240) * 0.004)); } else act(e, at(e)); }, { passive: false });
   }
 
-  // Dragging the lanes moves the picture; two fingers zoom.
+  // The mouse selects.  The middle button and one finger move the picture, two fingers zoom, a
+  // tap selects the clip under it.
   #pointer() {
     const p = new Map();
-    let dist = 0;
-    const v = this.viewBox, at = (e) => e.clientX - v.getBoundingClientRect().left;
+    let dist = 0, tap = null;
+    const v = this.viewBox, at = (e) => { const r = v.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     v.addEventListener("pointerdown", (e) => {
       if (e.button > 1) return;
       e.preventDefault();
+      document.activeElement?.blur?.();                // the keys are the view's now, not the last button's
       try { v.setPointerCapture(e.pointerId); } catch { /* scripted */ }
+      if (e.pointerType !== "touch" && e.button === 0) { this.sel.down(...at(e), e); return; }
       p.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      tap = p.size === 1 && e.pointerType === "touch" ? { x: e.clientX, y: e.clientY } : null;
       if (p.size === 2) { const [a, b] = [...p.values()]; dist = Math.abs(a.x - b.x); }
       v.classList.add("grab");
     });
     v.addEventListener("pointermove", (e) => {
+      if (this.sel.drag) { this.sel.move(...at(e)); return; }
       const q = p.get(e.pointerId);
       if (!q) return;
       const dx = e.clientX - q.x, dy = e.clientY - q.y;
+      if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) tap = null;
       if (p.size === 1) {
         if (dx) this.scrollX(-dx);
         if (dy) this.scrollY(-dy);
       } else {
         const others = [...p.entries()].find(([id]) => id !== e.pointerId)[1];
         const now = Math.abs(e.clientX - others.x);
-        if (now > 10 && dist > 10) { this.zoomAt(at({ clientX: (e.clientX + others.x) / 2 }), dist / now); dist = now; }
+        if (now > 10 && dist > 10) { this.zoomAt(at({ clientX: (e.clientX + others.x) / 2, clientY: 0 })[0], dist / now); dist = now; }
       }
       q.x = e.clientX;
       q.y = e.clientY;
     });
-    const up = (e) => { p.delete(e.pointerId); if (!p.size) v.classList.remove("grab"); };
+    const up = (e) => {
+      if (e.type === "pointerup") { this.sel.up(); if (tap && p.has(e.pointerId)) this.sel.click(...at(e)); } else this.sel.cancel();
+      tap = null;
+      p.delete(e.pointerId);
+      if (!p.size) v.classList.remove("grab");
+    };
     for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) v.addEventListener(t, up);
+    v.addEventListener("contextmenu", (e) => { e.preventDefault(); if (e.pointerType !== "touch") this.sel.context(...at(e), { x: e.clientX, y: e.clientY }); });
   }
 
   // The ruler: a press asks the transport to move there (PROTOCOL.md 5.4, 9.6)
@@ -484,22 +527,15 @@ export class Arrange {
   }
   #showMark(f) { this.mark.hidden = f === null; if (f !== null) this.mark.style.transform = `translateX(${this.win.x(f).toFixed(1)}px)`; }
 
-  // A position on the timeline is a take and a frame in it.  Another take than the selected one
-  // is selected first, which needs a stopped transport.
   async goTo(frame) {
-    const { store, run } = this.app, t = store.transport, take = takeAt(this.store.layout.takes, frame) ?? this.store.layout.takes.at(-1);
-    if (!take || t.state === "recording") { if (t.state === "recording") toast("The position cannot be changed while recording", "warning"); return; }
-    if (take.unfinished || take.live) { toast(`Take ${take.take} is not finished`, "warning"); return; }
-    const local = Math.round(clamp((frame - take.pos) / take.scale, 0, take.length));
-    if (take.take !== t.take) {
-      if (t.state === "playing" && !(await run("transport.stop", {}, "Stop"))) return;
-      for (let i = 0; i < 40 && store.transport.state !== "stopped"; i++) await new Promise((r) => setTimeout(r, 25));
-      if (!(await run("take.select", { take: take.take }, "Take"))) return;
-    }
-    await run("transport.seek", { frame: local }, "Seek");
+    const t = this.take;
+    if (this.app.store.transport.state === "recording") { toast("The position cannot be changed while recording", "warning"); return; }
+    if (!t) return;
+    if (t.unfinished) { toast(`Take ${t.take} is not finished`, "warning"); return; }
+    await this.app.run("transport.seek", { frame: Math.round(clamp(frame / t.scale, 0, t.length)) }, "Seek");
   }
 
-  // ---- the whole session in one line: scroll bar and map
+  // ---- the whole take in one line: scroll bar and map
 
   #overview() {
     const box = this.over = $("arrOver");
@@ -521,16 +557,14 @@ export class Arrange {
     for (const t of ["pointerup", "pointercancel"]) box.addEventListener(t, () => { grab = null; });
   }
   #drawOverview() {
-    const total = Math.max(1, this.total()), takes = this.store.layout.takes, sig = takes.map((t) => `${t.take}:${t.pos}:${t.live ? "l" : Math.round(t.length)}`).join() + total;
+    const total = Math.max(1, this.total()), t = this.take, sig = t ? `${t.take}:${t.live ? "l" : Math.round(this.length)}:${total}` : "";
     if (sig !== this.overSig) {
       this.overSig = sig;
-      const pct = (f) => `${(100 * f / total).toFixed(3)}%`;
       this.over.querySelectorAll("i.ot").forEach((n) => n.remove());
-      for (const t of takes) {
-        const n = el("i", `ot${t.live ? " live" : ""}`), end = t.live ? total : t.pos + t.length * t.scale;
-        n.style.left = pct(t.pos);
-        n.style.width = pct(Math.max(0, end - t.pos));
-        n.title = `Take ${t.take}`;
+      if (t) {
+        const n = el("i", `ot${t.live ? " live" : ""}`);
+        n.style.left = "0";
+        n.style.width = `${((100 * (t.live ? total : this.length)) / total).toFixed(3)}%`;
         this.over.prepend(n);
       }
     }
@@ -583,7 +617,8 @@ export class Arrange {
     if (tx !== this.lineAt) { this.lineAt = tx; this.line.hidden = tx === "none"; if (tx !== "none") this.line.style.transform = tx; }
     // recording: the clips grow, and the newest tiles are asked for again
     if (t.state === "recording" && now - this.lastDraw > LIVE_DRAW_MS) this.dirty = true;
-    if (this.store.layout.takes.some((k) => !k.live && k.tracks.some((s) => s.peaks === "building")) && now - this.lastDraw > 1000) this.dirty = true;
+    this.sel.tick();
+    if (this.take && !this.take.live && this.take.tracks.some((s) => s.peaks === "building") && now - this.lastDraw > 1000) this.dirty = true;
     if (total !== this.lastTotal) { this.lastTotal = total; this.dirty = true; }
     if (this.dirty) { this.dirty = false; this.draw(now); }
   }
@@ -617,25 +652,26 @@ export class Arrange {
     const grid = ticks(win, rate);
     for (const g of grid) r.vline(Math.round(g.x * dpr), 0, H, g.label ? c.major : c.grid);
 
-    const takes = store.layout.takes.map((t) => this.#onScreen(t, per, W)).filter(Boolean);
-    const k = levelFor(per);
+    const take = this.take, s = take && this.#onScreen(take, per, W);
     const solo = this.#soloed();
     for (const row of this.rows) {
       if (inSight(row.y, row.h)) {
         const y0 = S(row.y - this.y), y1 = S(row.y - this.y + row.h);
-        if (row.head.kind === "track") for (const t of takes) this.#clip(t, row, y0 + dpr, y1 - dpr - 1, k, per, texts, solo);
+        const track = row.head.kind === "track" && take?.tracks.find((x) => x.id === row.head.id);
+        if (track) for (const [from, to] of this.clips(track)) {
+          const c1 = this.#onScreen(take, per, W, from, to);
+          if (c1) this.#clip(c1, track, row, y0 + dpr, y1 - dpr - 1, texts, solo);
+        }
         r.rect(0, y1 - 1, W, y1, c.row);
       }
       for (const l of row.lanes) {
         if (!inSight(l.y, AUTO_H)) continue;
         const y0 = S(l.y - this.y), y1 = S(l.y - this.y + AUTO_H);
         if (l.p === "gain" || l.p === "send" || l.p === "pan") { const zy = y0 + 1 + (1 - this.#norm(l.p, 0)) * (y1 - y0 - 2 * dpr - 2); r.rect(0, zy, W, zy + 1, c.zero); }
-        for (const t of takes) this.#lane(t, l, y0, y1, texts);
+        if (s) this.#lane(s, l, y0, y1, texts);
         r.rect(0, y1 - 1, W, y1, c.row);
       }
     }
-    // where takes meet
-    for (const t of takes) if (t.x0 > 0 && t.x0 < W) r.vline(t.x0, 0, H, c.edge);
     this.ctx.putImageData(this.image, 0, 0);
 
     const g2 = this.ctx;
@@ -652,6 +688,7 @@ export class Arrange {
     }
     this.#drawRuler(grid);
     this.#drawOverview();
+    this.sel.draw();
     store.endFrame();
     setText($("arrSpan"), this.#spanText());
     const ms = performance.now() - begin;
@@ -661,20 +698,21 @@ export class Arrange {
   }
 
   #spanText() {
-    const s = this.win.span / this.store.layout.rate;
-    return s >= 60 ? `${fmtTime(s * 1000, 1000, false)} in view` : s >= 1 ? `${s.toFixed(2)} s in view` : `${(s * 1000).toFixed(2)} ms in view`;
+    const n = this.sel.ids().length, s = (n ? this.sel.to - this.sel.from : this.win.span) / this.store.layout.rate;
+    const what = n ? `selected on ${n} track${n === 1 ? "" : "s"}` : "in view";
+    return s >= 60 ? `${fmtTime(s * 1000, 1000, false)} ${what}` : s >= 1 ? `${s.toFixed(2)} s ${what}` : `${(s * 1000).toFixed(2)} ms ${what}`;
   }
 
   #soloed() { const v = this.app.store.values; return [...this.heads.values()].some((h) => h.kind === "track" && v.get(h.k("solo"))); }
 
-  // The part of a take that is in sight, in device pixels, or null.
-  #onScreen(t, per, W) {
-    const end = t.live ? Math.max(t.pos + t.length * t.scale, t === this.playhead()?.take ? this.playhead().frame : 0) : t.pos + t.length * t.scale;
-    const x0 = Math.round((t.pos - this.win.t0) / per), x1 = Math.round((end - this.win.t0) / per);
+  // The part of the take (of its frames lo .. hi) that is in sight, in device pixels, or null.
+  #onScreen(t, per, W, lo = 0, hi = Infinity) {
+    const end = Math.min(hi * t.scale, t.live ? this.total() : this.length);
+    const x0 = Math.round((lo * t.scale - this.win.t0) / per), x1 = Math.round((end - this.win.t0) / per);
     if (x1 < 0 || x0 > W) return null;
     const a = Math.max(0, x0), b = Math.min(W, Math.max(x1, x0 + 1));
     // take frames at pixel a, and per pixel
-    return { t, x0, x1, a, count: b - a, from: (this.win.t0 + a * per - t.pos) / t.scale, per: per / t.scale, end };
+    return { t, x0, x1, a, count: b - a, from: (this.win.t0 + a * per) / t.scale, per: per / t.scale };
   }
 
   // The level at which a whole take is a tile or two: kept loaded, so that there is always
@@ -684,9 +722,9 @@ export class Arrange {
     return { all: all > kk ? all : -1, ups: [1, 2, 3, 4, all - kk].filter((u, i, a) => u > 0 && a.indexOf(u) === i) };
   }
 
-  #clip(s, row, y0, y1, k, per, texts, solo) {
-    const { t } = s, { raster: r, c, store, dpr } = this, track = t.tracks.find((x) => x.id === row.head.id);
-    if (!track || s.count <= 0) return;
+  #clip(s, track, row, y0, y1, texts, solo) {
+    const { t } = s, { raster: r, c, store, dpr } = this;
+    if (s.count <= 0) return;
     const title = y1 - y0 > 34 * dpr ? Math.round(TITLE_H * dpr) : 0;
     r.rect(s.a, y0, s.a + s.count, y1, c.clip);
     if (title) r.rect(s.a, y0, s.a + s.count, y0 + title, t.live ? c.live : c.title);

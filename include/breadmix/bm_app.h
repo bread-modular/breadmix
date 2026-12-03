@@ -205,8 +205,10 @@ int bm_app_seek(bm_app *app, bm_frames_t frame);
  * that can be played. */
 int bm_app_seek_timeline(bm_app *app, bm_frames_t timeline_frame);
 
-/* Chooses the take to play and moves to its start; while playing, playback
- * continues there.  Not while recording. */
+/* Chooses the take to play (and to show) and moves to its start; while
+ * playing, playback continues there.  Not while recording.  Works without a
+ * running engine, and with a take of another sample rate: bm_app_play is
+ * what refuses those.  BM_ERR_NOT_FOUND when there is no such take. */
 int bm_app_take_select(bm_app *app, uint32_t take_number);
 
 /*
@@ -218,6 +220,32 @@ int bm_app_take_select(bm_app *app, uint32_t take_number);
  * take (a second per 50 million events or so); other callers do not wait.
  */
 int bm_app_take_export_mid(bm_app *app, uint32_t take_number);
+
+/*
+ * Deletes a take from the disk, for good.  Only with the transport stopped
+ * (BM_ERR_STATE), and not a take that is unfinished.  When it was the
+ * selected one the take behind it is selected, or the one before it; no
+ * fader moves.  BM_ERR_NOT_FOUND when there is no such take.  The files of
+ * a long take take a moment to go; other callers do not wait for that.
+ */
+int bm_app_take_delete(bm_app *app, uint32_t take_number);
+
+/*
+ * Deletes the frames from .. to - 1 of `n` of a take's tracks (n 0: of all
+ * of them), by writing it down (bm_edits.h): the track files stay as they
+ * are.  `to` beyond the end is the end.  OK, and nothing happens, when
+ * there is nothing left there.  _undo takes the last such step of the take
+ * back, _redo does it again (BM_ERR_NOT_FOUND: there is none).
+ *
+ * Not while recording, and not in an unfinished take (BM_ERR_STATE).  A
+ * take that is playing goes on from where it is, like after a seek there.
+ * BM_ERR_NOT_FOUND: no such take, or it has no such track; BM_ERR_INVALID:
+ * an empty range; BM_ERR_FORMAT: its edits.json cannot be read.
+ */
+int bm_app_take_cut(bm_app *app, uint32_t take_number, bm_frames_t from, bm_frames_t to,
+                    const uint32_t *track_ids, uint32_t n);
+int bm_app_take_undo(bm_app *app, uint32_t take_number);
+int bm_app_take_redo(bm_app *app, uint32_t take_number);
 
 /* Whether a take's automation moves the faders during playback
  * (default on). */
@@ -278,9 +306,9 @@ typedef enum bm_app_event_type {
     BM_APP_EVT_MIDI = 4,
     /* Something the user should read: `level` (bm_log_level), `text`. */
     BM_APP_EVT_NOTICE = 5,
-    /* The list of takes changed (a take was recorded; a session was opened,
-     * created or closed, which repairs unfinished takes): list them again
-     * with bm_session_list_takes. */
+    /* The list of takes changed (a take was recorded, deleted or edited; a
+     * session was opened, created or closed, which repairs unfinished
+     * takes): list them again with bm_session_list_takes. */
     BM_APP_EVT_TAKES = 6,
     /* An audio device or MIDI port appeared or disappeared: enumerate
      * again (bm_app_list_audio_devices, bm_app_list_midi_ports). */

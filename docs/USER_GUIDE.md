@@ -30,7 +30,7 @@ most 8); a change in one shows in the others.
 playing and mixing. To end BreadMix, press Ctrl-C in its terminal.
 
 The bar at the top has, from left to right: REC, to the start, play, stop, the
-position (click it to type one), the take to play, AUTOMATION, LEARN, the view
+position (click it to type one), AUTOMATION, LEARN, the view
 switch MIXER / ARRANGE, status numbers (ENGINE, CPU, XRUNS, DROPPED, DISK) and
 the menu button. A SOLO button appears while something is soloed; click it to
 clear every solo. The thin line under the bar is the position in the take:
@@ -54,6 +54,7 @@ Keys:
 | Key | Does |
 |---|---|
 | V | mixer view / arrangement view |
+| Delete, Ctrl + Z, Ctrl + Shift + Z, Ctrl + A, Esc | in the arrangement view: delete the selection, undo, redo, select everything, select nothing |
 | Space | play and stop a take. It never stops a recording. It works only when no button or field has the focus: after you clicked a button, Space presses that button again. Click an empty place first. |
 | Esc | cancel MIDI learn |
 
@@ -145,17 +146,18 @@ When a recording starts, an armed track that stands on TAKE goes back to IN.
 Switch with **MIXER / ARRANGE** in the top bar or the key **V**. The browser
 remembers the view.
 
-The arrangement view shows the session's takes one after the other on a timeline:
-take 1, then take 2 directly behind it. The pauses between takes are not shown.
-Each track has a lane with its waveform. It is a display: nothing can be moved or
-edited.
+The arrangement view shows **one take**: the selected one, or the one that is being
+recorded. Choose it in the list at the left end of the toolbar, or in the list of takes on
+the Session tab, which also switches to this view. Each track has a lane with its
+waveform. The mixer view has no choice of take: it always shows the session's strips.
+Play plays the selected take in both views.
 
 Each lane's header has the same M, S, R and IN / TAKE as the mixer, and meters.
 
 | To | Do |
 |---|---|
-| go to a position | click the ruler at the top. A click in another take selects that take. Not while recording. |
-| scroll along the time | drag the lanes, Shift + wheel, or ← and → |
+| go to a position | click the ruler at the top. Not while recording. |
+| scroll along the time | Shift + wheel, ← and →, drag with the middle mouse button or one finger, or drag the bar at the bottom |
 | scroll the lanes | wheel, or ↑ and ↓ |
 | zoom | Ctrl + wheel, or + and − |
 | see everything | FIT, or the key 0 |
@@ -167,6 +169,37 @@ Each lane's header has the same M, S, R and IN / TAKE as the mixer, and meters.
 | go to the start or end | Home, End |
 
 A take appears while it is being recorded.
+
+### Deleting in a take
+
+Select something, then press **Delete** or click **DELETE**. What is deleted leaves a gap:
+nothing behind it moves.
+
+| To select | Do |
+|---|---|
+| a clip | click it |
+| a track, from start to end | click its header |
+| a range, on one track or several | drag over the lanes. It snaps to the ends of clips, the ends of the take and the playhead. |
+| more of it | Shift + click: up to there. Ctrl + click: one track more or less. |
+| everything | Ctrl + A |
+| nothing | Esc, or click an empty place |
+
+- **UNDO** (Ctrl + Z) brings the last deletion back, **REDO** (Ctrl + Shift + Z) deletes it
+  again. Each take has its own list. It is kept in the take, so undo also works after a restart.
+- The right mouse button on the lanes has the same commands. The menu of a header has
+  **Delete from take**.
+- What was deleted plays as silence, with fades of 5 ms beside it. You can delete while the
+  take plays: it goes on from the same place. Not while recording.
+- Only the audio is deleted. The take's automation stays, and the faders go on moving in the
+  gap.
+- **The WAV files are not changed.** Another program still finds everything in them, and the
+  disk space is not freed. To free it, delete the take.
+
+### Deleting a take
+
+**DELETE TAKE…** in the toolbar, or the cross beside a take on the Session tab. After a
+question the take's directory is deleted from the disk, with everything in it. **This cannot
+be undone.** Stop first. A take that is unfinished cannot be deleted.
 
 ## 5. MIDI learn
 
@@ -259,8 +292,8 @@ Each recording makes a new take. Nothing is ever overwritten.
 
 ## 8. Playback
 
-Choose a take in the top bar, in the list of takes on the Session tab, or by clicking
-the ruler in the arrangement view. Then click the play button.
+Choose a take in the arrangement view or in the list of takes on the Session tab. After a
+recording the new take is the selected one. Then click the play button.
 
 - The take plays through the mixer: your faders, buses and master apply.
 - **AUTOMATION** on: the faders move as they did in the take. Moving the
@@ -285,6 +318,7 @@ the ruler in the arrangement view. Then click the play button.
       track-0004.wav
       automation.bmal     the automation log
       automation.mid      the automation as a MIDI file
+      edits.json          what you deleted in the take, if anything
     0002/
   cache/                  waveform pictures. Can be deleted at any time.
 ```
@@ -303,9 +337,8 @@ the ruler in the arrangement view. Then click the play button.
   20 and up = sends) and do not depend on your MIDI bindings.
 - **MIDI** beside a take in the list of takes downloads `automation.mid`.
 
-BreadMix cannot delete takes. To delete one, stop, then delete its directory. The
-waveform files of a deleted take stay in `cache/`; you can delete that directory
-too.
+To go back to a take as it was recorded, delete its `edits.json` while the session is
+closed.
 
 Every detail: [SESSION_FORMAT.md](SESSION_FORMAT.md).
 

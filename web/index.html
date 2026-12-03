@@ -26,12 +26,11 @@
       <button id="time" title="Position (h:mm:ss): click to type one">0:00:00.0</button>
       <input id="timeInput" hidden aria-label="Go to position" autocomplete="off">
       <b id="recTag" hidden></b>
-      <select class="vsel" id="take" aria-label="Take to play" title="The take to play"></select>
       <button class="tg" id="auto" title="Automation: playing a take moves the faders as they were moved while recording">AUTOMATION</button>
       <button class="tg" id="learnBtn" title="MIDI learn: click a control, then move a knob or fader on the MIDI controller">LEARN</button>
       <button class="bbtn warn" id="soloOff" hidden>SOLO</button>
     </div>
-    <div class="seg" id="viewSeg" role="group" aria-label="View"><button id="viewMixer" title="Mixer view (V)">MIXER</button><button id="viewArrange" title="Arrangement view: the takes on a timeline (V)">ARRANGE</button></div>
+    <div class="seg" id="viewSeg" role="group" aria-label="View"><button id="viewMixer" title="Mixer view (V)">MIXER</button><button id="viewArrange" title="Arrangement view: one take on a timeline (V)">ARRANGE</button></div>
     <span class="bsp"></span>
     <span id="mockTag" hidden title="Test aid: no daemon, no audio. Everything on this page is invented.">MOCK</span>
     <button class="stat" id="sEngine" title="Audio engine"><span>ENGINE</span><b>&ndash;</b></button>
@@ -55,7 +54,14 @@
   </main>
   <section id="arrange" aria-label="Arrangement" hidden>
     <div id="arrTools">
-      <button class="mini" id="arrFit" title="The whole session in sight (0)">FIT</button>
+      <select class="vsel" id="take" aria-label="Take" title="The take that is shown and played"></select>
+      <button class="mini" id="takeDel" title="Delete this take from the disk">DELETE TAKE&hellip;</button>
+      <span class="arrsep"></span>
+      <button class="mini" id="arrDel" disabled title="Delete what is selected (Delete).  Click a clip or a track's header, or drag over the lanes">DELETE</button>
+      <button class="mini" id="arrUndo" disabled title="Undo the last deletion in this take (Ctrl + Z)">UNDO</button>
+      <button class="mini" id="arrRedo" disabled title="Redo (Ctrl + Shift + Z)">REDO</button>
+      <span class="arrsep"></span>
+      <button class="mini" id="arrFit" title="The whole take in sight (0)">FIT</button>
       <button class="mini" id="arrOut" aria-label="Zoom out" title="Zoom out (&minus;; Ctrl + wheel)">&minus;</button>
       <button class="mini" id="arrIn" aria-label="Zoom in" title="Zoom in (+; Ctrl + wheel)">+</button>
       <span class="arrsep"></span>
@@ -69,8 +75,8 @@
       <span id="arrSpan"></span>
     </div>
     <div id="arrTop"><div id="arrCorner"></div><div id="arrRulerBox"><canvas id="arrRuler" tabindex="-1" aria-label="Time ruler"></canvas></div></div>
-    <div id="arrScroll"><div id="arrHeads"></div><div id="arrSide"><div id="arrView"><canvas id="arrCanvas"></canvas><div id="arrMark" hidden></div><div id="arrLine" hidden></div></div></div></div>
-    <div id="arrFoot"><div id="arrFootPad"></div><div id="arrOver" title="The whole session: drag to scroll"><div id="arrOverWin"></div></div></div>
+    <div id="arrScroll"><div id="arrHeads"></div><div id="arrSide"><div id="arrView"><canvas id="arrCanvas"></canvas><div id="arrSel"></div><div id="arrNone" hidden></div><div id="arrMark" hidden></div><div id="arrLine" hidden></div></div></div></div>
+    <div id="arrFoot"><div id="arrFootPad"></div><div id="arrOver" title="The whole take: drag to scroll"><div id="arrOverWin"></div></div></div>
   </section>
   <div id="learnBar" hidden><span class="dot"></span><span id="learnBarText"></span><button class="mini" id="learnBarClear" hidden></button><button class="mini" id="learnBarCancel" hidden>Cancel</button><button class="mini" id="learnBarDone">Done</button></div>
 </div>

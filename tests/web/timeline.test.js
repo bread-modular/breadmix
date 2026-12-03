@@ -2,7 +2,7 @@
 //   node --test tests/web/timeline.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
-import { TILE, Window, autoColumns, fmtRuler, levelFor, sampleLine, takeAt, ticks, waveColumns } from "../../web/js/timeline.js";
+import { TILE, Window, autoColumns, fmtRuler, levelFor, clipAt, clipsOf, sampleLine, snapTo, ticks, waveColumns } from "../../web/js/timeline.js";
 import { TileStore, laneKey, parseAuto, parsePeaks } from "../../web/js/tiles.js";
 
 test("the window: zoom keeps the frame under the pointer, limits hold", () => {
@@ -257,12 +257,19 @@ test("an answer of the wrong kind is refused", async () => {
   assert.equal(parseAuto(new ArrayBuffer(40)), null);
 });
 
-test("names and positions", () => {
+test("names, clips and edges", () => {
   assert.equal(laneKey({ t: "track", id: 3, p: "send", bus: 2 }), "track:3:send:2");
   assert.equal(laneKey({ t: "master", p: "gain" }), "master:0:gain");
-  const takes = [{ take: 1, pos: 0, length: 100, scale: 1 }, { take: 2, pos: 100, length: 50, scale: 2 }];
-  assert.equal(takeAt(takes, 99.9).take, 1);
-  assert.equal(takeAt(takes, 100).take, 2);
-  assert.equal(takeAt(takes, 199.9).take, 2);
-  assert.equal(takeAt(takes, 200), null);
+  assert.deepEqual(clipsOf(100), [[0, 100]]);
+  assert.deepEqual(clipsOf(100, [[0, 10], [40, 60], [90, 100]]), [[10, 40], [60, 90]]);
+  assert.deepEqual(clipsOf(100, [[30, 500]]), [[0, 30]]);
+  assert.deepEqual(clipsOf(100, [[0, 100]]), []);
+  assert.deepEqual(clipsOf(0), []);
+  const clips = clipsOf(100, [[40, 60]]);
+  assert.deepEqual(clipAt(clips, 39.9), [0, 40]);
+  assert.equal(clipAt(clips, 40), null);
+  assert.deepEqual(clipAt(clips, 60), [60, 100]);
+  assert.equal(snapTo(43, [0, 40, 100], 5), 40);
+  assert.equal(snapTo(46, [0, 40, 100], 5), 46);
+  assert.equal(snapTo(50, [47, 52], 5), 52);
 });

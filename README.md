@@ -30,16 +30,18 @@ BreadMix is written in C11 and uses no third-party libraries.
   first one while you record.
 - **Crash recovery.** A take that was cut short is repaired when you open its
   session.
-- **Two views.** A mixer, and an arrangement view with a timeline, waveforms
-  and automation lanes.
+- **Two views.** A mixer, and an arrangement view that shows one take on a
+  timeline, with waveforms and automation lanes.
+- **Deleting.** A whole take, or inside a take a clip, a track or a range over
+  several tracks, with undo.
 
 ## What it does not do
 
 - No overdubbing: it records or it plays, never both.
 - It does not record the master or the buses. Only tracks are recorded.
 - No effects. The mixer shows empty insert slots for them.
-- No editing: the arrangement view only shows what was recorded.
-- Takes cannot be deleted or renamed in the page.
+- No other editing: clips cannot be moved, copied or trimmed.
+- Takes cannot be renamed.
 
 Planned work, open questions and known problems are in
 [docs/ROADMAP.md](docs/ROADMAP.md).

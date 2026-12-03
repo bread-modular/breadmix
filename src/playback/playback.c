@@ -58,6 +58,8 @@ typedef struct pb_file {
     uint64_t frames;
     char     name[40];
     bool     failed;         /* a read error was logged for it */
+    bm_span *cut;            /* deleted stretches (bm_edits_spans) */
+    int      n_cuts;
 } pb_file;
 
 struct bm_playback {
@@ -66,6 +68,7 @@ struct bm_playback {
     uint32_t ring_frames;        /* read-ahead, a whole number of blocks */
     uint32_t prefill_frames;
     uint32_t tail_frames;
+    uint32_t cut_fade;
 
     bm_mutex  *lock;
     bm_cond   *wake;             /* for the reader */
@@ -393,6 +396,39 @@ static void read_chunk(bm_playback *pb, bm_frames_t at, uint32_t n)
     atomic_fetch_add_explicit(&pb->st_frames_read, n, memory_order_relaxed);
 }
 
+/*
+ * What was deleted is silence, with a short fade on either side of it.  The
+ * fades depend on the frame alone, so they are the same wherever the play
+ * began and however it was read.  Memory only, so it is done with the lock
+ * held, after the disk: the cuts are the ones that hold now.
+ */
+static void apply_cuts_locked(bm_playback *pb, bm_frames_t at, uint32_t n)
+{
+    const uint32_t F = pb->cut_fade;
+    const bm_frames_t end = at + n;
+    for (uint32_t f = 0; f < pb->n_files; f++) {
+        const pb_file *pf = &pb->file[f];
+        for (int i = 0; i < pf->n_cuts; i++) {
+            const bm_span cut = pf->cut[i];
+            if (cut.to + F <= at) continue;
+            const bm_frames_t head = cut.from > F ? cut.from - F : 0;   /* the fade-out begins */
+            if (head >= end) break;                                     /* ascending order */
+            for (uint32_t c = 0; c < pf->channels; c++) {
+                bm_sample_t *s = pb->scratch + (size_t)(pf->chan_base + c) * PB_CHUNK_FRAMES;
+                for (bm_frames_t p = head > at ? head : at; p < cut.from && p < end; p++)
+                    s[p - at] *= (float)(cut.from - p) / (float)(F + 1u);
+                if (cut.from < end && cut.to > at) {
+                    const bm_frames_t a = cut.from > at ? cut.from : at;
+                    const bm_frames_t b = cut.to < end ? cut.to : end;
+                    memset(s + (a - at), 0, (size_t)(b - a) * sizeof *s);
+                }
+                for (bm_frames_t p = cut.to > at ? cut.to : at; p < cut.to + F && p < end; p++)
+                    s[p - at] *= (float)(p - cut.to + 1u) / (float)(F + 1u);
+            }
+        }
+    }
+}
+
 /* One round of streaming.  Returns false when there is nothing to do until
  * the realtime thread has taken something (or a request comes). */
 static bool reader_stream_locked(bm_playback *pb)
@@ -445,6 +481,7 @@ static bool reader_stream_locked(bm_playback *pb)
     pb->busy = false;
     bm_cond_broadcast(pb->done);
     if (pb->req_seq != seq || !pb->active || pb->quit) return true;   /* overtaken */
+    apply_cuts_locked(pb, at, n);
 
     /* Into the ring, block by block.  A block the realtime thread has
      * already passed is not worth writing. */
@@ -521,6 +558,7 @@ bm_playback *bm_playback_create(const bm_playback_config *cfg)
     pb->prefill_frames = (uint32_t)prefill;
     pb->tail_frames = (uint32_t)((uint64_t)BM_PLAYBACK_TAIL_MS * rate / 1000u);
     if (pb->tail_frames == 0) pb->tail_frames = 1;
+    pb->cut_fade = (uint32_t)((uint64_t)BM_PLAYBACK_CUT_FADE_MS * rate / 1000u);
     if (pb->cfg.locate_timeout_ms == 0) pb->cfg.locate_timeout_ms = 2000;
 
     for (uint32_t f = 0; f < PB_MAX_FILES; f++) atomic_init(&pb->slot_of[f], -1);
@@ -544,7 +582,10 @@ bm_playback *bm_playback_create(const bm_playback_config *cfg)
 
 static void close_files_locked(bm_playback *pb)
 {
-    for (uint32_t f = 0; f < pb->n_files; f++) bm_rf64_reader_close(pb->file[f].r);
+    for (uint32_t f = 0; f < pb->n_files; f++) {
+        bm_rf64_reader_close(pb->file[f].r);
+        free(pb->file[f].cut);
+    }
     memset(pb->file, 0, sizeof pb->file);
     pb->n_files = 0;
     pb->n_chans = 0;
@@ -699,6 +740,24 @@ static bool ensure_buffers_locked(bm_playback *pb)
     return true;
 }
 
+static int set_edits_locked(bm_playback *pb, const bm_edits *edits)
+{
+    bm_span *cut[PB_MAX_FILES] = { 0 };
+    int n[PB_MAX_FILES] = { 0 };
+    for (uint32_t f = 0; f < pb->n_files; f++) {
+        n[f] = bm_edits_spans(edits, pb->file[f].track_id, &cut[f]);
+        if (n[f] >= 0) continue;
+        while (f-- > 0) free(cut[f]);
+        return BM_ERR_NOMEM;
+    }
+    for (uint32_t f = 0; f < pb->n_files; f++) {
+        free(pb->file[f].cut);
+        pb->file[f].cut = cut[f];
+        pb->file[f].n_cuts = n[f];
+    }
+    return BM_OK;
+}
+
 /* Waits until the reader is not in the disk and will not go there. */
 static void park_reader_locked(bm_playback *pb)
 {
@@ -827,6 +886,11 @@ int bm_playback_open(bm_playback *pb, const char *take_dir, const bm_model *mode
             note_problem(&info, pb->file[f].name, "is shorter than the take");
         }
 
+    bm_edits edits;
+    info.edits_error = bm_edits_load(take_dir, &edits);
+    if (info.edits_error == BM_OK) info.edits_error = set_edits_locked(pb, &edits);
+    bm_edits_free(&edits);
+
     int lrc = bm_replay_log_open(&pb->log, take_dir);
     if (lrc != BM_OK) {
         pb->log = NULL;
@@ -865,6 +929,15 @@ void bm_playback_set_model(bm_playback *pb, const bm_model *model)
     bm_mutex_lock(pb->lock);
     match_model_locked(pb, model);
     bm_mutex_unlock(pb->lock);
+}
+
+int bm_playback_set_edits(bm_playback *pb, const bm_edits *edits)
+{
+    if (!pb) return BM_ERR_INVALID;
+    bm_mutex_lock(pb->lock);
+    const int rc = set_edits_locked(pb, edits);
+    bm_mutex_unlock(pb->lock);
+    return rc;
 }
 
 /* ------------------------------------------------------------------------

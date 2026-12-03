@@ -488,9 +488,7 @@ static int cmd_take_select(cmd *k)
     if (rc != BM_OK) return rc;
     rc = bm_app_take_select(k->s->app, take);
     if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no take %u", (unsigned)take);
-    if (rc == BM_ERR_UNSUPPORTED)
-        return explain(k, rc, "take %u was recorded at another sample rate", (unsigned)take);
-    return explain_state(k, rc, true, false);
+    return explain_state(k, rc, false, false);
 }
 
 static int cmd_take_export_midi(cmd *k)
@@ -504,6 +502,83 @@ static int cmd_take_export_midi(cmd *k)
     if (rc == BM_ERR_STATE)
         return explain(k, rc, "take %u is not finished, or no session is open", (unsigned)take);
     return rc;
+}
+
+static int cmd_take_delete(cmd *k)
+{
+    uint32_t take;
+    int rc = get_id(k, "take", &take);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_take_delete(k->s->app, take);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no take %u", (unsigned)take);
+    if (rc == BM_ERR_STATE) {
+        bm_transport_info t;
+        bm_app_get_transport(k->s->app, &t);
+        return t.state != BM_TRANSPORT_STOPPED ? explain(k, rc, "stop the transport first")
+                                               : explain(k, rc, "take %u is not finished", (unsigned)take);
+    }
+    return rc;
+}
+
+/* What the three edits have in common when they fail. */
+static int explain_edit(cmd *k, int rc, uint32_t take)
+{
+    if (rc == BM_ERR_FORMAT)
+        return explain(k, rc, "take.json or edits.json of take %u is damaged or of a newer version",
+                       (unsigned)take);
+    if (rc == BM_ERR_STATE)
+        return explain(k, rc, "not while recording, and not in a take that is not finished");
+    return rc;
+}
+
+static int cmd_take_cut(cmd *k)
+{
+    uint32_t take, ids[BM_MAX_TRACKS];
+    int64_t from = 0, to = 0, id = 0;
+    int rc = get_id(k, "take", &take);
+    if (rc == BM_OK) rc = get_int(k, k->msg, "from", 0, INT64_MAX, &from);
+    if (rc == BM_OK) rc = get_int(k, k->msg, "to", 0, INT64_MAX, &to);
+    if (rc != BM_OK) return rc;
+
+    const bm_json *list = bm_json_get(k->msg, "tracks");
+    const size_t n = bm_json_len(list);
+    if (list && bm_json_typeof(list) != BM_JSON_ARRAY)
+        return explain(k, CMD_BAD_REQUEST, "\"tracks\" must be an array of track ids");
+    if (list && (n == 0 || n > BM_MAX_TRACKS))
+        return explain(k, BM_ERR_INVALID, "\"tracks\" must name 1 to %u tracks", BM_MAX_TRACKS);
+    for (size_t i = 0; i < n; i++) {
+        if (bm_json_typeof(bm_json_at(list, i)) != BM_JSON_NUMBER)
+            return explain(k, CMD_BAD_REQUEST, "\"tracks\" must be an array of track ids");
+        if (!bm_json_int(bm_json_at(list, i), 1, UINT32_MAX, &id))
+            return explain(k, BM_ERR_NOT_FOUND, "there is no such track");
+        ids[i] = (uint32_t)id;
+    }
+    rc = bm_app_take_cut(k->s->app, take, (bm_frames_t)from, (bm_frames_t)to, ids, (uint32_t)n);
+    if (rc == BM_ERR_NOT_FOUND)
+        return explain(k, rc, "there is no take %u, or it has no such track", (unsigned)take);
+    if (rc == BM_ERR_INVALID) return explain(k, rc, "there is nothing between \"from\" and \"to\"");
+    if (rc == BM_ERR_FULL) return explain(k, rc, "too many deletions in take %u", (unsigned)take);
+    return explain_edit(k, rc, take);
+}
+
+static int cmd_take_undo(cmd *k)
+{
+    uint32_t take;
+    int rc = get_id(k, "take", &take);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_take_undo(k->s->app, take);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "nothing to undo in take %u", (unsigned)take);
+    return explain_edit(k, rc, take);
+}
+
+static int cmd_take_redo(cmd *k)
+{
+    uint32_t take;
+    int rc = get_id(k, "take", &take);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_take_redo(k->s->app, take);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "nothing to redo in take %u", (unsigned)take);
+    return explain_edit(k, rc, take);
 }
 
 static int cmd_takes_get(cmd *k)
@@ -657,6 +732,10 @@ static const struct {
     { "transport.set", cmd_transport_set },
     { "take.select", cmd_take_select },
     { "take.export_midi", cmd_take_export_midi },
+    { "take.delete", cmd_take_delete },
+    { "take.cut", cmd_take_cut },
+    { "take.undo", cmd_take_undo },
+    { "take.redo", cmd_take_redo },
     { "takes.get", cmd_takes_get },
     { "midi.learn", cmd_midi_learn },
     { "midi.learn.cancel", cmd_midi_learn_cancel },

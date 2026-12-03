@@ -23,6 +23,7 @@
 #include "breadmix/bm_app.h"
 
 #include "breadmix/bm_automation.h"
+#include "breadmix/bm_edits.h"
 #include "breadmix/bm_insert.h"
 #include "breadmix/bm_midi.h"
 #include "breadmix/bm_mixer.h"
@@ -363,7 +364,8 @@ static bool highest_take_cb(void *user, const char *name, bool is_dir)
     return true;
 }
 
-/* Take numbers only grow: a deleted take's number is not reused. */
+/* The highest number there is, plus one: no take gets the number of another
+ * that is still there. */
 static uint32_t next_take_number_locked(const bm_app *a)
 {
     char takes[BM_PATH_LEN];
@@ -480,6 +482,11 @@ static int open_take_locked(bm_app *a, uint32_t number)
         notice_locked(a, BM_LOG_WARN,
                       "Take %u: %s; %u track file(s) play as silence where they are missing",
                       (unsigned)number, info.problem, (unsigned)(info.n_unreadable + info.n_short));
+    if (info.edits_error != BM_OK)
+        notice_locked(a, BM_LOG_WARN,
+                      "Take %u: what was deleted in it cannot be read (edits.json: %s); it plays "
+                      "as it was recorded",
+                      (unsigned)number, bm_strerror(info.edits_error));
     return BM_OK;
 }
 
@@ -2082,9 +2089,19 @@ int bm_app_take_select(bm_app *a, uint32_t take_number)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc;
-    if (!a->running || bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
-    else if (take_number == 0 || a->model.session_dir[0] == '\0') rc = BM_ERR_NOT_FOUND;
+    if (take_number && tl_find(a, take_number) < 0) timeline_rebuild_locked(a);
+    const int at = take_number ? tl_find(a, take_number) : -1;
+    if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
+    else if (at < 0) rc = BM_ERR_NOT_FOUND;
+    else if (!a->running) rc = a->tl[at].recording ? BM_ERR_STATE : BM_ERR_UNSUPPORTED;
     else rc = seek_locked(a, take_number, 0);
+    /* The selected take is also the one that is looked at.  One that cannot
+     * be played now (no engine, or one at another rate) can be looked at:
+     * Play says what is in the way. */
+    if (rc == BM_ERR_UNSUPPORTED && bm_tp_idle(&a->tp)) {
+        rc = bm_tp_seek(&a->tp, take_number, 0);
+        emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+    }
     bm_mutex_unlock(a->lock);
     return rc;
 }
@@ -2112,6 +2129,130 @@ int bm_app_take_export_mid(bm_app *a, uint32_t number)
     if (rc == BM_OK && !have) rc = bm_automation_export_mid(dir, 0, m, number);
     free(m);
     return rc;
+}
+
+/* ---- deleting takes, and parts of them ---------------------------------- */
+
+int bm_app_take_delete(bm_app *a, uint32_t number)
+{
+    char trash[BM_PATH_LEN];
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    int rc = BM_OK;
+    if (number && tl_find(a, number) < 0) timeline_rebuild_locked(a);    /* made by other means */
+    const int at = number ? tl_find(a, number) : -1;
+    if (!bm_tp_idle(&a->tp)) rc = BM_ERR_STATE;
+    else if (at < 0) rc = BM_ERR_NOT_FOUND;
+    else if (a->tl[at].recording) rc = BM_ERR_STATE;
+
+    if (rc == BM_OK) {
+        /* What is selected afterwards: the neighbour, not whatever is newest. */
+        uint32_t next = a->tp.take;
+        if (next == number) {
+            next = 0;
+            for (int i = 0; i < a->tl_n && next < number; i++)        /* ascending */
+                if (i != at && !a->tl[i].recording) next = a->tl[i].number;
+        }
+        mid_join_locked(a, NULL);                /* it may be writing into the directory */
+        if (a->open_take == number) {
+            bm_playback_close(a->playback);
+            a->open_take = 0;
+        }
+        rc = bm_session_take_discard(a->model.session_dir, number, trash, sizeof trash);
+        if (rc == BM_OK) {
+            if (a->tp.take == number) bm_tp_seek(&a->tp, next, 0);
+            timeline_rebuild_locked(a);
+            emit_type_locked(a, BM_APP_EVT_TAKES);
+            emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+        }
+    }
+    bm_mutex_unlock(a->lock);
+    /* The take is gone; its files may take a while. */
+    if (rc == BM_OK) bm_session_trash_remove(trash);
+    return rc;
+}
+
+typedef enum edit_what { EDIT_CUT, EDIT_UNDO, EDIT_REDO } edit_what;
+
+/* The tracks to cut: those asked for, or all; every one must be in the take. */
+static int cut_tracks(const char *dir, const uint32_t *ids, uint32_t n, uint32_t out[BM_MAX_TRACKS])
+{
+    const int have = bm_session_take_tracks(dir, out, BM_MAX_TRACKS);
+    if (have < 0 || have > (int)BM_MAX_TRACKS) return BM_ERR_FORMAT;
+    if (n == 0) return have;
+    if (n > BM_MAX_TRACKS) return BM_ERR_INVALID;
+    for (uint32_t i = 0; i < n; i++) {
+        int k = 0;
+        while (k < have && out[k] != ids[i]) k++;
+        if (k == have) return BM_ERR_NOT_FOUND;
+    }
+    memcpy(out, ids, n * sizeof *ids);
+    return (int)n;
+}
+
+static int take_edit(bm_app *a, uint32_t number, edit_what what, bm_span span, const uint32_t *ids,
+                     uint32_t n)
+{
+    char dir[BM_PATH_LEN];
+    bm_edits e;
+    bool changed = false;
+    bm_edits_init(&e);
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    int rc = BM_OK;
+    if (number && tl_find(a, number) < 0) timeline_rebuild_locked(a);
+    const int at = number ? tl_find(a, number) : -1;
+    if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
+    else if (at < 0) rc = BM_ERR_NOT_FOUND;
+    else if (a->tl[at].recording) rc = BM_ERR_STATE;
+    else if (!take_dir_locked(a, number, dir, sizeof dir)) rc = BM_ERR_INVALID;
+    else rc = bm_edits_load(dir, &e);
+
+    if (rc == BM_OK && what == EDIT_CUT) {
+        uint32_t tracks[BM_MAX_TRACKS];
+        if (span.to > a->tl[at].length) span.to = a->tl[at].length;
+        const int k = cut_tracks(dir, ids, n, tracks);
+        rc = k < 0 ? k : bm_edits_cut(&e, span, tracks, (uint32_t)k, &changed);
+    } else if (rc == BM_OK) {
+        changed = what == EDIT_UNDO ? bm_edits_undo(&e) : bm_edits_redo(&e);
+        if (!changed) rc = BM_ERR_NOT_FOUND;
+    }
+    if (rc == BM_OK && changed) rc = bm_edits_save(dir, &e);
+    if (rc == BM_OK && changed) {
+        if (a->open_take == number) {
+            bm_playback_set_edits(a->playback, &e);
+            /* Two seconds are read ahead as they were: read them again. */
+            if (bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING && a->tp.take == number) {
+                bm_frames_t frame = a->tp.frame;
+                if (bm_tp_engine_has_position(&a->tp)) {
+                    bm_engine_stats st;
+                    bm_engine_get_stats(a->engine, &st);
+                    if (st.transport_state == BM_TRANSPORT_PLAYING) frame = st.transport_frame;
+                }
+                seek_locked(a, number, frame);
+            }
+        }
+        emit_type_locked(a, BM_APP_EVT_TAKES);
+    }
+    bm_mutex_unlock(a->lock);
+    bm_edits_free(&e);
+    return rc;
+}
+
+int bm_app_take_cut(bm_app *a, uint32_t number, bm_frames_t from, bm_frames_t to,
+                    const uint32_t *track_ids, uint32_t n)
+{
+    return take_edit(a, number, EDIT_CUT, (bm_span){ from, to }, track_ids, n);
+}
+
+int bm_app_take_undo(bm_app *a, uint32_t number)
+{
+    return take_edit(a, number, EDIT_UNDO, (bm_span){ 0, 0 }, NULL, 0);
+}
+
+int bm_app_take_redo(bm_app *a, uint32_t number)
+{
+    return take_edit(a, number, EDIT_REDO, (bm_span){ 0, 0 }, NULL, 0);
 }
 
 int bm_app_set_automation_replay(bm_app *a, bool on)
@@ -2267,6 +2408,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
                     notice_locked(a, BM_LOG_ERROR, "Audio engine not started: %s",
                                   bm_strerror(started));
             }
+            bm_session_trash_empty(dir);
             timeline_rebuild_locked(a);
             emit_type_locked(a, BM_APP_EVT_STATE);
             emit_type_locked(a, BM_APP_EVT_MIDI);

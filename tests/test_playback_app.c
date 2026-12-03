@@ -434,10 +434,13 @@ BM_TEST(edges_and_errors)
     BM_CHECK_EQ_I(bm_app_play(f.app, 0), BM_ERR_NOT_FOUND);
     BM_CHECK_EQ_I(bm_app_seek_timeline(f.app, 5), BM_ERR_NOT_FOUND);   /* the takes are not known yet */
 
-    /* A take of another sample rate is refused, with the reason. */
-    BM_CHECK_EQ_I(bm_app_take_select(f.app, 2), BM_ERR_UNSUPPORTED);
+    /* A take of another sample rate can be selected, to look at it; playing
+     * it is refused, with the reason. */
+    BM_CHECK_EQ_I(bm_app_take_select(f.app, 2), BM_OK);
     bm_app_get_transport(f.app, &ti);
-    BM_CHECK(ti.take != 2);
+    BM_CHECK(ti.take == 2 && ti.frame == 0);
+    BM_CHECK_EQ_I(bm_app_play(f.app, 0), BM_ERR_UNSUPPORTED);
+    BM_CHECK_EQ_I(bm_app_seek(f.app, 100), BM_ERR_UNSUPPORTED);
     BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
     BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
     int64_t off = 0;
@@ -510,6 +513,11 @@ BM_TEST(edges_and_errors)
     bm_app_get_transport(f.app, &ti);
     BM_CHECK_EQ_U(ti.state, BM_TRANSPORT_STOPPED);
     BM_CHECK_EQ_U(ti.take, 3);
+    BM_CHECK_EQ_I(bm_app_take_select(f.app, 1), BM_OK);              /* to look at it */
+    BM_CHECK_EQ_I(bm_app_take_select(f.app, 8), BM_ERR_NOT_FOUND);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_U(ti.take, 1);
+    BM_CHECK_EQ_I(bm_app_take_select(f.app, 3), BM_OK);
     BM_CHECK_EQ_I(bm_app_play(f.app, 0), BM_ERR_STATE);
     BM_REQUIRE(bm_app_engine_start(f.app) == BM_OK);
     advance(&f, 10);
@@ -663,6 +671,204 @@ BM_TEST(automation_moves_the_faders)
     afix_close(&f);
 }
 
+/* What the left output should be at take frame p, with what was cut. */
+static float with_cut(const afix *f, uint32_t take, bm_frames_t p, bm_span cut, unsigned mask)
+{
+    const uint32_t F = BM_PLAYBACK_CUT_FADE_MS * RATE / 1000u;
+    float sum = 0.0f;
+    for (unsigned t = 0; t < 4; t++) {
+        float g = 1.0f;
+        if (mask & (1u << t)) {
+            if (p >= cut.from && p < cut.to) g = 0.0f;
+            else if (p < cut.from && cut.from - p <= F) g = (float)(cut.from - p) / (float)(F + 1);
+            else if (p >= cut.to && p - cut.to < F) g = (float)(p - cut.to + 1) / (float)(F + 1);
+        }
+        sum += pbt_sample(take, f->id[t], 0, p) * g;
+    }
+    return sum;
+}
+
+static uint64_t cut_mismatches(afix *f, int64_t offset, bm_frames_t from, bm_frames_t to, bm_span cut,
+                               unsigned mask)
+{
+    uint32_t n = 0;
+    const bm_sample_t *out = bm_audio_dummy_captured(f->audio, 0, &n);
+    uint64_t bad = 0;
+    for (bm_frames_t p = from; p < to; p++) {
+        const int64_t at = offset + (int64_t)p;
+        if (!out || at < 0 || at >= (int64_t)n ||
+            fabsf(out[at] - with_cut(f, 1, p, cut, mask)) > 1e-6f)
+            bad++;
+    }
+    return bad;
+}
+
+BM_TEST(deleted_parts_are_silent)
+{
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    const bm_frames_t len = 400000;
+    BM_REQUIRE(make_take(&f, 1, len, RATE, 1000));
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    advance(&f, 10);
+
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 7, 0, 10, NULL, 0), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 1, 10, 10, NULL, 0), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 1, len, len + 5, NULL, 0), BM_ERR_INVALID);
+    const uint32_t stranger = 4711;
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 1, 0, 10, &stranger, 1), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_undo(f.app, 1), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_redo(f.app, 1), BM_ERR_NOT_FOUND);
+
+    /* Two of the four tracks, a stretch that is on no block boundary. */
+    const bm_span cut = { 20011, 33333 };
+    const uint32_t two[2] = { f.id[0], f.id[2] };
+    f.n_takes = 0;
+    BM_REQUIRE(bm_app_take_cut(f.app, 1, cut.from, cut.to, two, 2) == BM_OK);
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_takes, 1);
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 1, cut.from + 5, cut.to, two, 1), BM_OK);   /* gone already */
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_takes, 1);
+
+    int64_t off = 0;
+    BM_REQUIRE(bm_app_play(f.app, 10001) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 10001, &off));
+    advance(&f, 110);
+    BM_CHECK(engine_stats(&f).transport_frame > cut.to + 2000);
+    BM_CHECK_EQ_U(cut_mismatches(&f, off, 10001 + FADE, engine_stats(&f).transport_frame, cut, 5), 0);
+    /* A play that begins inside it. */
+    BM_REQUIRE(bm_app_seek(f.app, 25000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 25000, &off));
+    advance(&f, 50);
+    BM_CHECK_EQ_U(cut_mismatches(&f, off, 25000 + FADE, engine_stats(&f).transport_frame, cut, 5), 0);
+
+    /* While it plays: what was read ahead is read again, the play goes on
+     * where it was. */
+    const bm_frames_t at = engine_stats(&f).transport_frame;
+    const bm_span next = { at + 3000, at + 9000 };
+    BM_REQUIRE(bm_app_take_cut(f.app, 1, next.from, next.to, NULL, 0) == BM_OK);
+    bm_transport_info ti;
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_U(ti.state, BM_TRANSPORT_PLAYING);
+    advance(&f, 20);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_PLAYING));
+    bm_engine_stats es = engine_stats(&f);
+    off = (int64_t)es.frames - (int64_t)es.transport_frame;
+    BM_CHECK(es.transport_frame >= at && es.transport_frame < at + 40 * BLOCK);
+    while (engine_stats(&f).transport_frame < next.to + 2000) advance(&f, 1);
+    BM_CHECK_EQ_U(cut_mismatches(&f, off, es.transport_frame > next.from ? es.transport_frame : next.from,
+                                 next.to + 2000, next, 15), 0);
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 3);
+
+    /* The session is opened again: the cuts are still there.  Undo brings
+     * the samples back exactly: the files were never touched. */
+    BM_REQUIRE(bm_app_session_open(f.app, f.session) == BM_OK);
+    advance(&f, 10);
+    BM_REQUIRE(bm_app_play(f.app, 19000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 19000, &off));
+    advance(&f, 30);
+    BM_CHECK_EQ_U(cut_mismatches(&f, off, 19000 + FADE, engine_stats(&f).transport_frame, cut, 5), 0);
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 3);
+    BM_CHECK_EQ_I(bm_app_take_undo(f.app, 1), BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_undo(f.app, 1), BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_undo(f.app, 1), BM_ERR_NOT_FOUND);
+    BM_REQUIRE(bm_app_play(f.app, 19000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 19000, &off));
+    advance(&f, 80);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 19000 + FADE, engine_stats(&f).transport_frame, 15), 0);
+    BM_CHECK_EQ_I(bm_app_take_redo(f.app, 1), BM_OK);
+
+    /* A damaged list: the take plays as it was recorded, and it is said. */
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 3);
+    char dir[BM_PATH_LEN];
+    take_dir(&f, 1, dir, sizeof dir);
+    BM_REQUIRE(pbt_write_text(dir, "edits.json", "{\"format\":"));
+    BM_REQUIRE(bm_app_session_open(f.app, f.session) == BM_OK);
+    advance(&f, 10);
+    BM_CHECK_EQ_I(f.n_warn, 0);
+    BM_REQUIRE(bm_app_play(f.app, 19000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 19000, &off));
+    advance(&f, 30);
+    BM_CHECK_EQ_I(f.n_warn, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 19000 + FADE, engine_stats(&f).transport_frame, 15), 0);
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 1, 5, 10, NULL, 0), BM_ERR_FORMAT);
+    bm_status st;
+    bm_app_get_status(f.app, &st);
+    BM_CHECK_EQ_U(st.play.underruns, 0);
+    afix_close(&f);
+}
+
+BM_TEST(deleting_takes)
+{
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    for (uint32_t n = 1; n <= 4; n++) BM_REQUIRE(make_take(&f, n, 10000 * n, RATE, 1000 * n));
+    BM_REQUIRE(bm_app_session_open(f.app, f.session) == BM_OK);
+    advance(&f, 10);
+    bm_transport_info ti;
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 0), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 9), BM_ERR_NOT_FOUND);
+
+    /* Not while anything plays, also not another take. */
+    BM_REQUIRE(bm_app_take_select(f.app, 2) == BM_OK);
+    int64_t off;
+    BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 2), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 1), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 3);
+
+    /* The selected one, which playback has open: the one behind it is next. */
+    char dir[BM_PATH_LEN];
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 2), BM_OK);
+    take_dir(&f, 2, dir, sizeof dir);
+    BM_CHECK_EQ_I(bm_fs_stat(dir, NULL), BM_ERR_NOT_FOUND);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK(ti.take == 3 && ti.frame == 0 && ti.take_start == 10000 && ti.timeline_end == 80000);
+    BM_REQUIRE(bm_app_play(f.app, BM_FRAME_NOW) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    advance(&f, 20);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 3, off, FADE, engine_stats(&f).transport_frame, 15), 0);
+    BM_CHECK_EQ_I(bm_app_stop(f.app), BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 3);
+
+    /* Another one: the selection stays.  The last one: the one before it.
+     * An unfinished one: no. */
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 1), BM_OK);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK(ti.take == 3 && ti.take_start == 0);
+    BM_REQUIRE(bm_app_take_select(f.app, 4) == BM_OK);
+    advance(&f, 3);
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 4), BM_OK);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK_EQ_U(ti.take, 3);
+    take_dir(&f, 3, dir, sizeof dir);
+    BM_REQUIRE(pbt_write_text(dir, "RECORDING", "x"));
+    BM_REQUIRE(make_take(&f, 5, 500, RATE, 9000));
+    BM_CHECK_EQ_I(bm_app_take_select(f.app, 5), BM_OK);               /* lists them again */
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 3), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 3, 0, 5, NULL, 0), BM_ERR_STATE);
+    char marker[BM_PATH_LEN];
+    BM_REQUIRE(bm_path_join(marker, sizeof marker, dir, "RECORDING") && bm_fs_remove(marker) == BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 5), BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 3), BM_OK);
+    bm_app_get_transport(f.app, &ti);
+    BM_CHECK(ti.take == 0 && ti.take_length == 0 && ti.timeline_end == 0);
+    BM_CHECK_EQ_I(bm_app_play(f.app, 0), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(f.n_warn + f.n_error, 0);
+    afix_close(&f);
+}
+
 /* Record through the controller, when the automation module can (it is a
  * stub until its phase is merged): the take is selected afterwards and
  * plays; while it records, play and seek are refused. */
@@ -693,6 +899,8 @@ BM_TEST(record_then_play)
     BM_CHECK_EQ_I(bm_app_play(f.app, 0), BM_ERR_STATE);
     BM_CHECK_EQ_I(bm_app_seek(f.app, 0), BM_ERR_STATE);
     BM_CHECK_EQ_I(bm_app_take_select(f.app, 1), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 1), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 1, 0, 100, NULL, 0), BM_ERR_STATE);
     BM_CHECK_EQ_I(bm_app_record(f.app), BM_ERR_STATE);
     advance(&f, 200);
     bm_app_get_transport(f.app, &ti);
@@ -936,6 +1144,7 @@ BM_TEST(seek_latency_at_real_time_pace)
 
 BM_TEST_MAIN("pb-app", BM_CASE(play_stop_seek), BM_CASE(several_takes_on_the_timeline),
              BM_CASE(edges_and_errors), BM_CASE(automation_moves_the_faders),
-             BM_CASE(record_then_play), BM_CASE(disk_trouble_is_reported),
+             BM_CASE(record_then_play), BM_CASE(deleted_parts_are_silent),
+             BM_CASE(deleting_takes), BM_CASE(disk_trouble_is_reported),
              BM_CASE(many_clients_at_once),
              BM_CASE(seek_latency_at_real_time_pace))

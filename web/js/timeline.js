@@ -168,9 +168,25 @@ export function autoColumns(get, k, from, perPixel, count, lo, hi, ups = UPS) {
   }
 }
 
-// ---- takes on the timeline (the daemon's layout, PROTOCOL.md 9.1)
+// ---- clips: what is left of a track when its cuts are taken out (PROTOCOL.md 9.1)
 
-// The take a timeline position is in, or null; positions in a gap or past the end: null.
-export function takeAt(takes, frame) {
-  return takes.find((t) => frame >= t.pos && frame < t.pos + t.length * t.scale) ?? null;
+// cuts: [[from, to], ...] ascending and apart.  Returns the same of what is between them.
+export function clipsOf(length, cuts = []) {
+  const out = [];
+  let at = 0;
+  for (const [from, to] of cuts) {
+    if (from >= length) break;
+    if (from > at) out.push([at, from]);
+    at = Math.max(at, to);
+  }
+  if (at < length) out.push([at, length]);
+  return out;
+}
+export const clipAt = (clips, frame) => clips.find(([from, to]) => frame >= from && frame < to) ?? null;
+
+// The nearest of `edges` that is not further from `frame` than `within`, or the frame itself.
+export function snapTo(frame, edges, within) {
+  let best = frame, d = within;
+  for (const e of edges) if (Math.abs(e - frame) <= d) { d = Math.abs(e - frame); best = e; }
+  return best;
 }

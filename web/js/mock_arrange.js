@@ -8,13 +8,21 @@ export function mockLayout(mock) {
   const rate = mock.state.engine.sample_rate, takes = [];
   let pos = 0;
   const tracks = (length) => mock.state.tracks.map((t) => ({ id: t.id, name: t.name, channels: t.channels, peaks: length ? "ready" : "building", frames: length }));
+  const cuts = (t, id) => {
+    const out = [];
+    for (const c of (t.edits?.cuts ?? []).slice(0, t.edits?.applied).filter((x) => x.tracks.includes(id)).sort((a, b) => a.from - b.from)) {
+      const last = out.at(-1);
+      if (last && c.from <= last[1]) last[1] = Math.max(last[1], c.to); else out.push([c.from, c.to]);
+    }
+    return out;
+  };
   const add = (t, live) => {
     const buses = mock.state.buses, lanes = [];
     mock.state.tracks.slice(0, 4).forEach((x) => lanes.push({ t: "track", id: x.id, p: "gain", n: 5000 }));
     if (mock.state.tracks[0] && buses[0]) lanes.push({ t: "track", id: mock.state.tracks[0].id, p: "send", bus: buses[0].id, n: 40 });
     if (mock.state.tracks[3]) lanes.push({ t: "track", id: mock.state.tracks[3].id, p: "mute", n: 12 });
     lanes.push({ t: "master", p: "gain", n: 900 });
-    takes.push({ take: t.take, pos, length: t.length, sample_rate: t.sample_rate, start_ms: t.start_ms, recording: live, live, recovered: t.recovered, auto: "ready", tracks: tracks(t.length).map((x) => (live ? { ...x, peaks: "building" } : x)), lanes });
+    takes.push({ take: t.take, pos, length: t.length, sample_rate: t.sample_rate, start_ms: t.start_ms, recording: live, live, recovered: t.recovered, auto: "ready", undo: t.edits?.applied ?? 0, redo: (t.edits?.cuts.length ?? 0) - (t.edits?.applied ?? 0), tracks: tracks(t.length).map((x) => ({ ...x, cuts: cuts(t, x.id), ...(live && { peaks: "building" }) })), lanes });
     pos += Math.round((t.length * rate) / t.sample_rate);
   };
   for (const t of mock.takes) add(t, false);

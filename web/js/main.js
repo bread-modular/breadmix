@@ -8,7 +8,8 @@ import { Panel } from "./panel.js";
 import { Store } from "./store.js";
 import { Transport } from "./transport.js";
 import { keyTarget, paramKey } from "./protocol.js";
-import { $, closePopover, menu, setText, toast } from "./ui.js";
+import { fmtTime } from "./levels.js";
+import { $, closePopover, confirmBox, menu, setText, toast } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
 
@@ -21,6 +22,14 @@ const app = {
     try { return await app.client.call(op, members); }
     catch (e) { toast(`${what}: ${e.message}`, "error"); return null; }
     finally { clearTimeout(slow); }
+  },
+
+  // Deletes a whole take, after a question: its files go from the disk.
+  async deleteTake(n) {
+    const k = app.store.takes.find((t) => t.take === n);
+    if (!k) return;
+    const what = `${fmtTime(k.length, k.sample_rate, false)}, ${k.tracks} track${k.tracks === 1 ? "" : "s"}.`;
+    if (await confirmBox(`Delete take ${n}?`, `${what} Its recordings are deleted from the disk. This cannot be undone.`, "Delete take")) await app.run("take.delete", { take: n }, "Delete take");
   },
 
   // Scrolls a control into view and marks it for a moment.
@@ -125,6 +134,7 @@ document.addEventListener("keydown", (e) => {
   }
   // V switches between the mixer and the arrangement (Tab stays what it is in every page: the
   // way from control to control).  The arrangement's own keys work where no control wants them.
+  if (app.views.current === "arrange" && !e.target.closest?.("input, textarea, dialog, .popover") && !document.querySelector("dialog[open]") && !app.learn.mode && app.arrange.sel.key(e)) { e.preventDefault(); return; }
   const typing = e.target.closest?.("input, select, textarea, dialog, .popover, [role=slider]");
   if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")) {
     if ((e.key === "v" || e.key === "V") && !e.repeat) { e.preventDefault(); app.views.toggle(); return; }
@@ -192,7 +202,7 @@ function onMessage(r, m) {
       if (m.p === "mute" || m.p === "solo") { mixer.solo(); arrange.dirty = true; }
       break;
     case "arrange": arrange.message(m); break;
-    case "transport": transport.update(); arrange.dirty = true; panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
+    case "transport": transport.update(); arrange.transport(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
     case "midi": controls.tagAll(); panel.midi(); learn.show(); break;
     case "devices": if (store.state) { panel.audio(); mixer.update(store.state); } panel.midi(); controls.tagAll(); break;
     case "status": {
@@ -203,7 +213,7 @@ function onMessage(r, m) {
       diskWarned = low;
       break;
     }
-    case "takes": transport.takes(); panel.takes(); break;
+    case "takes": transport.takes(); panel.takes(); arrange.transport(); break;
     case "sessions": panel.onSessions?.(m); break;
     case "notice": toast(m.msg, m.level); break;
   }

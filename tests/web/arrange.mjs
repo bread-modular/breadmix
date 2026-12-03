@@ -203,14 +203,14 @@ try {
     await step("the waveform is the recorded signal", async () => {
       await f.click("#arrFit");
       await settled();
-      const w = await painted(1, null, "wave"), inside = w.slice(20, (await arr("w.x(s.layout.length)")) | 0).slice(0, -5);
+      const w = await painted(1, null, "wave"), inside = w.slice(20, (await arr("w.x(a.length)")) | 0).slice(0, -5);
       ok(inside.every(Boolean), "a column in every pixel of the clip");
       // the dummy card's sine peaks at half of full scale: half of the lane's half
       const rowH = await arr("a.rows[1].h"), y0 = 1 + 13, y1 = rowH - 2, mid = (y0 + y1) / 2, half = (y1 - y0) / 2;
       near(inside[50][0], mid - half / 2, 2.5, "top of the band");
       near(inside[50][1], mid + half / 2, 2.5, "bottom of the band");
       const right = await painted(1, null, "wave");
-      ok(right.slice(Math.ceil(await arr("w.x(s.layout.length)")) + 2).every((x) => x === null), "nothing after the end");
+      ok(right.slice(Math.ceil(await arr("w.x(a.length)")) + 2).every((x) => x === null), "nothing after the end");
       await shot("fit");
     });
     await step("a stereo track shows both channels", async () => {
@@ -220,7 +220,7 @@ try {
     await step("the envelope is what the fader did", async () => {
       // the last value is held to the end of the take: its height is the fader's own taper
       const id = await arr("a.order[0].id"), v = await f.eval(`breadmix.store.value("track:${id}:gain")`);
-      const e = await painted(0, 0, "env"), x = (await arr("w.x(s.layout.length)")) | 0, col = e[x - 3];
+      const e = await painted(0, 0, "env"), x = (await arr("w.x(a.length)")) | 0, col = e[x - 3];
       ok(col, "drawn to the end");
       const want = 1 + (1 - ((v + 60) / 72) ** 2) * (42 - 2 - 2);
       near(col[0], want, 2, `the height of ${v} dB`);
@@ -240,7 +240,7 @@ try {
       ok(wave.every((c) => !c || c[1] - c[0] < 30), "and not a band");
       await shot("milliseconds");
       for (let i = 0; i < 40; i++) await wheel([px, y + 80], 0, 240, "ctrl");
-      ok(await arr("w.t0 === 0 && w.span >= s.layout.length"), "all the way out");
+      ok(await arr("w.t0 === 0 && w.span >= a.length"), "all the way out");
       return `${(span * 1000).toFixed(2)} ms across the screen`;
     });
     await step("scrolling, lane height, dragging, the map", async () => {
@@ -253,8 +253,8 @@ try {
       ok(await arr("a.y") > 100, "the wheel goes down");
       const heads = await f.eval(`(() => { const a = breadmix.arrange, top = document.getElementById("arrScroll").getBoundingClientRect().top; return a.rows.map((r) => Math.abs(r.head.root.getBoundingClientRect().top - top + a.y - r.y)).reduce((m, v) => Math.max(m, v), 0); })()`);
       ok(heads < 0.6, `headers stay beside their lanes: ${heads}`);
-      await f.drag([x + 600, y + 200], -150, 0);
-      ok(await arr("w.t0") > t1, "dragging");
+      await f.cmd("input.performActions", { context: f.ctx, actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [{ type: "pointerMove", x: Math.round(x + 600), y: Math.round(y + 200) }, { type: "pointerDown", button: 1 }, { type: "pointerMove", x: Math.round(x + 450), y: Math.round(y + 200), duration: 80 }, { type: "pointerUp", button: 1 }] }] });
+      ok(await arr("w.t0") > t1, "dragging with the middle button");
       const h = await arr("a.rows[0].h");
       await f.eval("breadmix.arrange.scrollY(-1e6)");
       const g = await f.eval(`(() => { const r = document.querySelector("#arrange .agrip").getBoundingClientRect(); return [Math.round(r.x + 60), Math.round(r.y + 3)]; })()`);
@@ -270,7 +270,7 @@ try {
       await f.eval("breadmix.arrange.fit()");
       await f.eval("breadmix.arrange.setFollow(true)");
       await settled();
-      const want = await arr("Math.round(s.layout.length * 0.5)"), rx = await arr("w.x(s.layout.length * 0.5)"), [x] = await view();
+      const want = await arr("Math.round(a.length * 0.5)"), rx = await arr("w.x(a.length * 0.5)"), [x] = await view();
       const ry = await f.eval(`document.getElementById("arrRuler").getBoundingClientRect().y`);
       await f.click([Math.round(x + rx), Math.round(ry + 12)]);
       await f.until(`Math.abs(breadmix.store.transport.frame - ${want}) < ${await arr("w.fpp * 1.5")}`, "the seek");
@@ -288,22 +288,127 @@ try {
       await f.click("#stop");
       await f.until("breadmix.store.transport.state === 'stopped'", "the stop");
     });
-    await step("a second take lies behind the first; the ruler selects it", async () => {
+    // where a track's lane is: [x of a take frame, y of the middle of the clip] on the screen
+    const spot = async (row, frame) => { const [x, y] = await view(), [px, py] = await arr(`[w.x(${frame}), a.rows[${row}].y - a.y + a.rows[${row}].h / 2 + 6]`); return [Math.round(x + px), Math.round(y + py)]; };
+    const cuts = (row) => arr(`a.take.tracks.find((t) => t.id === a.rows[${row}].head.id).cuts`);
+    const sel = () => arr("({ from: Math.round(a.sel.from), to: Math.round(a.sel.to), rows: a.sel.ids().map((id) => a.rows.findIndex((r) => r.head.kind === 'track' && r.head.id === id)) })");
+    const mod = async (key, ...then) => f.cmd("input.performActions", { context: f.ctx, actions: [{ type: "key", id: "k", actions: [...key.map((k) => ({ type: "keyDown", value: k })), ...then.flatMap((k) => [{ type: "keyDown", value: k }, { type: "keyUp", value: k }]), ...key.map((k) => ({ type: "keyUp", value: k }))] }] });
+    const CTRL = "\uE009", SHIFT = "\uE008";
+    await step("a range is dragged over tracks and deleted; undo and redo", async () => {
+      await f.eval("(breadmix.arrange.allLanes(false), breadmix.arrange.scrollY(-1e6), breadmix.arrange.fit(), 1)");
+      await settled();
+      const len = await arr("a.length"), a = Math.round(len * 0.3), b = Math.round(len * 0.6), p = await spot(1, a), q = await spot(3, b);
+      await f.drag(p, q[0] - p[0], q[1] - p[1]);
+      const s = await sel(), fpp = await arr("w.fpp");
+      is(s.rows, [1, 2, 3], "tracks");
+      near(s.from, a, fpp * 1.5, "from"); near(s.to, b, fpp * 1.5, "to");
+      is(await f.eval("document.querySelectorAll('#arrSel i').length"), 3, "shown");
+      await sleep(80);
+      const box = await f.eval("(() => { const r = document.querySelector('#arrSel i').getBoundingClientRect(); return [r.left, r.right]; })()");
+      near(box[0], p[0], 2, "the box's left edge"); near(box[1], q[0], 2, "its right edge");
+      await shot("selected");
+      await f.key("Delete");
+      await f.until("breadmix.arrange.take.undo === 1", "the deletion");
+      await settled();
+      const w = await painted(1, null, "wave"), xa = await arr(`w.x(${a})`), xb = await arr(`w.x(${b})`);
+      ok(w.slice(Math.ceil(xa) + 2, Math.floor(xb) - 2).every((c) => c === null), "the gap is empty");
+      ok(w[Math.floor(xa) - 4] && w[Math.ceil(xb) + 4], "what is beside it is still there");
+      ok((await painted(0, null, "wave"))[Math.round((xa + xb) / 2)], "the track above is whole");
+      is((await cuts(1)).length, 1); is((await cuts(4)).length, 0);
+      await f.eval("(breadmix.arrange.sel.clear(), 1)");
+      await sleep(60);
+      await shot("deleted");
+      await mod([CTRL], "z");
+      await f.until("breadmix.arrange.take.undo === 0 && breadmix.arrange.take.redo === 1", "Ctrl + Z");
+      is(await cuts(1), []);
+      await mod([CTRL, SHIFT], "Z");
+      await f.until("breadmix.arrange.take.undo === 1", "Ctrl + Shift + Z");
+      ok(await f.eval("document.getElementById('arrRedo').disabled && !document.getElementById('arrUndo').disabled"), "the buttons");
+    });
+    await step("a click takes the clip, Shift extends, a header takes the track, Esc lets go", async () => {
+      const len = await arr("a.length"), [[from, to]] = await cuts(1);
+      await f.click(await spot(1, len * 0.1));
+      is(await sel(), { from: 0, to: from, rows: [1] }, "the clip before the gap");
+      await f.click(await spot(1, len * 0.8));
+      is(await sel(), { from: to, to: len, rows: [1] }, "the one behind it");
+      const p3 = await spot(3, len * 0.1);
+      await f.cmd("input.performActions", { context: f.ctx, actions: [
+        { type: "key", id: "k", actions: [{ type: "keyDown", value: SHIFT }, { type: "pause" }, { type: "pause" }, { type: "pause" }, { type: "keyUp", value: SHIFT }] },
+        { type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [{ type: "pause" }, { type: "pointerMove", x: p3[0], y: p3[1] }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }, { type: "pause" }] }] });
+      is(await sel(), { from: 0, to: len, rows: [1, 2, 3] }, "Shift + click: up to there");
+      await f.click(await spot(1, len * 0.45));
+      is((await sel()).rows, [], "a click into the gap");
+      const head = (n) => f.eval(`(() => { const r = breadmix.arrange.rows[${n}].head.name.getBoundingClientRect(); return [Math.round(r.x + 8), Math.round(r.y + r.height / 2)]; })()`);
+      await f.click(await head(4));
+      is(await sel(), { from: 0, to: len, rows: [4] }, "the header");
+      ok(await arr("a.rows[4].head.root.classList.contains('sel')"), "the header shows it");
+      await f.key("Delete");
+      await f.until("breadmix.arrange.take.undo === 2", "the whole track");
+      is(await cuts(4), [[0, len]]);
+      await settled();
+      ok((await painted(4, null, "wave")).every((c) => c === null), "no clip any more");
+      await f.click(await head(2));
+      await mod([CTRL], "a");
+      is((await sel()).rows.length, 16, "Ctrl + A");
+      await f.key("Escape");
+      is((await sel()).rows, [], "Esc");
+      await f.click(await spot(3, len * 0.1), { button: 2 });
+      await f.until("document.querySelector('.popover.menu')", "the right button's menu");
+      is((await sel()).rows, [3], "it selects what is under it");
+      await f.eval("[...document.querySelectorAll('.popover .mitem')].find((b) => b.textContent === 'Delete').click()");
+      await f.until("breadmix.arrange.take.undo === 3", "Delete in the menu");
+      for (let i = 2; i >= 0; i--) { await f.click("#arrUndo"); await f.until(`breadmix.arrange.take.undo === ${i}`, "UNDO"); }
+    });
+    await step("the view shows the selected take and nothing else; the mixer has no takes", async () => {
       await f.click("#rec");
       await f.until("breadmix.store.transport.state === 'recording'", "the recording");
+      await f.until("breadmix.arrange.take?.take === 2 && breadmix.arrange.take.live", "the take that is recorded is shown");
+      await f.click(await spot(1, 10));
+      ok(await f.eval("document.getElementById('arrDel').disabled"), "nothing can be deleted while recording");
       await sleep(1500);
       await f.click("#stop");
       await f.until("breadmix.arrange.store.layout.takes.length === 2 && breadmix.arrange.store.layout.takes[1].tracks.every((t) => t.peaks === 'ready')", "the second take", 10000);
       const [a, b] = await arr("s.layout.takes");
-      is(b.pos, a.length, "end to end");
-      await f.eval("breadmix.run('take.select', { take: 1 })");
-      await f.until("breadmix.store.transport.take === 1", "take 1");
-      await f.eval("breadmix.arrange.fit()");
+      is(b.pos, a.length, "the daemon's timeline: end to end");
+      is(await arr("[a.take.take, a.take.pos]"), [2, 0], "take 2 is shown, from 0");
+      await f.eval("(breadmix.arrange.fit(), 1)");
       await settled();
-      const px = await arr("w.x(s.layout.takes[1].pos + 24000)"), [x] = await view(), ry = await f.eval(`document.getElementById("arrRuler").getBoundingClientRect().y`);
-      await f.click([Math.round(x + px), Math.round(ry + 12)]);
-      await f.until("breadmix.store.transport.take === 2 && breadmix.store.transport.frame > 20000", "take 2 at half a second");
-      await shot("two-takes");
+      await shot("take-2");
+      const end = Math.ceil(await arr("w.x(a.length)"));
+      near(await arr("a.length"), b.length, 0, "as long as take 2");
+      ok((await painted(1, null, "wave")).slice(end + 2).every((c) => c === null), "nothing behind it");
+      await f.eval(`(() => { const s = document.getElementById("take"); s.value = "1"; s.dispatchEvent(new Event("change")); })()`);
+      await f.until("breadmix.store.transport.take === 1 && breadmix.arrange.take?.take === 1", "take 1");
+      near(await arr("a.length"), a.length, 0, "as long as take 1");
+      ok(await arr("w.t0 === 0 && w.span >= a.length && w.span < a.length * 1.1"), "all of it in sight");
+      await f.click("#viewMixer");
+      ok(await f.eval("document.getElementById('take').offsetParent === null"), "no choice of take in the mixer");
+      is(await f.eval("document.querySelectorAll('#tracks .strip').length"), 16, "the mixer is the same");
+      await f.click("#viewArrange");
+    });
+    await step("a take is deleted, after a question", async () => {
+      await f.click("#rec");
+      await f.until("breadmix.store.transport.state === 'recording'", "the recording");
+      await sleep(700);
+      await f.click("#stop");
+      await f.until("breadmix.store.transport.state === 'stopped' && breadmix.store.transport.take === 3 && breadmix.store.takes.length === 3", "take 3");
+      await f.until("breadmix.arrange.take?.tracks.every((t) => t.peaks === 'ready')", "its waveforms", 10000);
+      await f.click("#takeDel");
+      await f.until("document.querySelector('dialog[open]')", "the question");
+      await shot("delete-take");
+      await f.eval("[...document.querySelectorAll('dialog .btn')].find((b) => b.textContent === 'Cancel').click()");
+      await sleep(100);
+      is(await f.eval("breadmix.store.takes.length"), 3, "Cancel");
+      await f.click("#takeDel");
+      await f.until("document.querySelector('dialog[open]')", "the question");
+      await f.eval("[...document.querySelectorAll('dialog .btn')].find((b) => b.textContent === 'Delete take').click()");
+      await f.until("breadmix.store.takes.length === 2 && breadmix.store.transport.take === 2 && breadmix.arrange.take?.take === 2", "the one before it");
+      is((await readdir(join(sessions, "arr/takes"))).sort(), ["0001", "0002"], "its files");
+      for (let i = 0; i < 100 && (await readdir(join(sessions, "arr/cache/peaks"))).length > 2; i++) await sleep(50);
+      is((await readdir(join(sessions, "arr/cache/peaks"))).sort(), ["0001", "0002"], "its waveforms");
+      await f.eval("breadmix.run('take.select', { take: 1 })");
+      await f.until("breadmix.arrange.take?.take === 1", "take 1");
+      await f.eval("(breadmix.arrange.allLanes(true), 1)");
     });
     await step("a controller's badge is on its lane", async () => {
       const id = await arr("a.order[0].id");
@@ -346,7 +451,7 @@ try {
       await f.eval("(breadmix.arrange.scrollY(-1e6), breadmix.arrange.fit(), 1)");
       await f.until("breadmix.arrange.store.layout.takes.every((t) => t.auto === 'ready')", "the automation", 5000);
       await settled();
-      const x = Math.round(await arr("w.x(s.take(3).pos + s.take(3).length / 2)")), w = await painted(1, null, "wave");
+      const x = Math.round(await arr("w.x(a.length / 2)")), w = await painted(1, null, "wave");
       ok(w[x], "its waveform is drawn");
       await shot("after-crash");
       return `${sec.toFixed(2)} s kept`;

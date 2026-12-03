@@ -670,6 +670,10 @@ only from a full stop, play and seek are refused while recording.
   in sync again as soon as the reader has caught up; the first block after
   a gap fades in. A read error is counted (`read_errors`) and that file is
   silent for the stretch; the other tracks go on.
+- **Deleted stretches** (`bm_edits.h`, SESSION_FORMAT.md 12): the reader thread
+  silences them after the disk and before the ring, with 5 ms fades that depend
+  on the frame alone. An edit of a take that plays changes the list and then
+  seeks to where the play is, because the ring holds two seconds as they were.
 - A track file that is missing, is not a track file, belongs to another
   take or is shorter than the take plays as silence where there is nothing
   (`bm_take_info.n_unreadable`, `n_short`, `problem`). The last 10 ms of a
@@ -856,6 +860,7 @@ src/resample/    resampler, drift corrector                               [a]
 src/mixer/       mixer                                                    [b]
 src/recorder/    recorder, RF64, recovery                                 [c]
 src/json/ src/session/ src/server/                                        [d]
+                 (src/session/: also the edits of a take, deleting takes)
 src/midi/ src/automation/                                                 [f]
 src/playback/    disk streaming, automation log reader                    [g]
 src/transport/   transport states, source fades                           [g]
@@ -1054,7 +1059,12 @@ Taken in phase f (MIDI and automation):
 - **The browser** holds tiles of 1024 columns (at most 48 MB) at the one
   resolution that is being looked at, plus an overview of each take, and
   paints them into a pixel buffer itself.
-- **Later editing** (moving clips, drawing automation, overdubs) is not
+- **One take is shown** (`web/js/arrange.js`): the selected one or the one being
+  recorded, from 0. What is selected in it (`web/js/selection.js`) can be
+  deleted. The layout lists the cuts per track (`take_refresh` reads
+  `edits.json`), and the page draws the clips between them; the peak cache does
+  not know about cuts.
+- **Other editing** (moving clips, drawing automation, overdubs) is not
   built. Its places: `pos` of a take comes from one spot
   (`answer_layout` in `arrange.c`), the page gets positions only from there,
   and automation lanes are addressed by strip and parameter ids. A layout

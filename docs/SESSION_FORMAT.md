@@ -24,6 +24,7 @@ directory that contains the file.
       track-0004.wav
       automation.bmal             automation event log, append-only
       automation.mid              the same as a Standard MIDI File, written at stop
+      edits.json                  what was deleted in the take, if anything (section 12)
       RECORDING                   marker: present while the take is unfinished
       RECOVERED                   marker: present if the take was repaired after a crash
     0002/
@@ -36,11 +37,18 @@ directory that contains the file.
 ```
 
 - A directory is a session if it contains `session.json`.
-- Take numbers only grow: the next take is the highest existing number plus
-  one, also after takes were deleted by hand. Four digits are a minimum
+- The next take gets the highest existing number plus one. So the number of a
+  deleted take is used again only if it was the highest. Four digits are a minimum
   width (`10000` follows `9999`).
 - Track ids above 9999 simply use more digits (`track-12345.wav`).
-- Anything else in these directories is ignored and left alone.
+- **Deleting a take** (`take.delete`): its directory is renamed to
+  `takes/.deleted-<number>-<time>`, `takes/` is synced, and then the files in
+  it and the directory are removed. A crash in between leaves no half take.
+  What is left over is removed when the session is opened the next time. A
+  directory inside a take's directory is not BreadMix's: it is not entered, and
+  it and the `.deleted-` directory around it stay.
+- Anything else in these directories is ignored and left alone, except that
+  deleting a take deletes every file in its directory.
 
 ## 2. Durability rules
 
@@ -496,8 +504,35 @@ Rules:
   in length) is replaced by building it again from the track file. That
   happens in the background when the session is open, newest take first, not
   while a take is recorded.
+- **When a take is deleted** while its session is open its cache files go too.
 - **When it cannot be written** (or less than 256 MiB are free on its volume:
   the cache gives way long before the recorder's reserve is reached) the
   track has no waveform; the recording goes on. It is tried again when the
   take has ended, at the next change of the list of takes and when the
   session is opened the next time.
+
+## 12. `edits.json`: what was deleted in a take
+
+Written by `bm_app` (`take.cut`, `take.undo`, `take.redo`), atomically, into the
+take's directory; read by playback and the arrangement view. A take without it
+is whole. The track files are never changed by it.
+
+```json
+{
+  "format": 1,
+  "applied": 1,
+  "cuts": [
+    {"from": 480000, "to": 960000, "tracks": [3, 4]},
+    {"from": 0, "to": 13824000, "tracks": [4]}
+  ]
+}
+```
+
+- `cuts`: every deletion, oldest first, at most 4096. Take frames `from` ..
+  `to − 1` of the tracks with these ids are gone.
+- `applied`: the first `applied` cuts hold; those behind them were undone and can
+  be redone. A new cut takes their place.
+- Cuts may overlap. What is missing from a track is the union of those that hold.
+- A file that is damaged or of a newer `format` counts as no cuts: the take plays
+  as it was recorded, with a `notice`, and is not edited (`format`), so the file
+  is not overwritten.

@@ -2,7 +2,7 @@
 
 import { fmtBytes, fmtLeft, fmtRate, fmtTime } from "./levels.js";
 import { keyTarget, paramKey } from "./protocol.js";
-import { $, btn, dialog, el, fillSelect, select, setText, setTitle, toast } from "./ui.js";
+import { $, btn, dialog, el, fillSelect, icon, select, setText, setTitle, toast } from "./ui.js";
 
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
 const BLOCKS = [32, 64, 128, 256, 512, 1024, 2048, 4096];
@@ -84,7 +84,7 @@ export class Panel {
     this.takesSig = sig;
     if (!takes.length) { box.replaceChildren(el("div", "pempty", state?.session.open ? "No takes yet. Arm tracks (R) and press REC." : "Open a session to see its takes.")); return; }
     box.replaceChildren(...[...takes].reverse().map((k) => {
-      const b = btn("slotrow", "", () => this.app.run("take.select", { take: k.take }, "Take"), stopped ? "Choose this take for playback" : "Stop first, then choose another take");
+      const b = btn("slotrow", "", () => this.#showTake(k.take), stopped ? "Show this take in the arrangement view" : "Stop first, then choose another take");
       b.append(el("span", "slotname", `Take ${k.take}`), el("span", "num", k.length ? fmtTime(k.length, k.sample_rate, false) : "unreadable"),
         el("span", "slotsum", `${when(k.start_ms)} · ${k.tracks} track${k.tracks === 1 ? "" : "s"} · ${fmtRate(k.sample_rate)}`));
       if (k.recovered) b.append(el("span", "slotsum warn", "repaired after a crash: its end is missing"));
@@ -106,10 +106,21 @@ export class Panel {
           a.dataset.there = "1";
           a.click();
         };
-        row.append(a);
+        const del = btn("mini", "", () => this.app.deleteTake(k.take), stopped ? `Delete take ${k.take}` : "Stop first, then delete takes");
+        del.append(icon("close", 8));
+        del.setAttribute("aria-label", `Delete take ${k.take}`);
+        del.disabled = !stopped;
+        row.append(a, del);
       }
       return row;
     }));
+  }
+
+  // A take is chosen to be looked at, and the mixer has nothing to show of it.
+  async #showTake(take) {
+    if (!await this.app.run("take.select", { take }, "Take")) return;
+    if (document.body.classList.contains("drawer")) this.open(false);
+    this.app.views.show("arrange");
   }
 
   #newSession() {

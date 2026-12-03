@@ -76,6 +76,22 @@ typedef struct bm_take_entry {
  */
 int bm_session_list_takes(const char *session_dir, bm_take_entry *out, int max);
 
+/* The ids of the tracks a take recorded, as its take.json has them.
+ * Returns the number found (which may exceed max) or BM_ERR_FORMAT. */
+int bm_session_take_tracks(const char *take_dir, uint32_t *ids, int max);
+
+/*
+ * Deletes a take, in two steps.  _discard renames its directory to one that
+ * is not a take any more (its path goes to `trash`): that is done at once,
+ * and whole or not at all.  _remove then deletes the files in it, which for
+ * a long take can take a while.  BM_ERR_NOT_FOUND when there is no such
+ * take.  The caller has made sure that nobody records or plays it.
+ */
+int bm_session_take_discard(const char *session_dir, uint32_t number, char *trash, size_t trash_len);
+int bm_session_trash_remove(const char *trash);
+/* What a crash between the two left over. */
+void bm_session_trash_empty(const char *session_dir);
+
 #ifdef __cplusplus
 }
 #endif

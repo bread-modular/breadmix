@@ -203,7 +203,8 @@ try {
     await f.eval(`document.getElementById("seek").focus()`);
     await f.key("End");
     await f.until(`breadmix.store.transport.frame === ${length}`, "the end");
-    near(await gain(), -30, 0.01, "the fader after a seek to the end");
+    // the stop may still be fading out: the take's values come when the engine stands still
+    await f.until(`Math.abs(breadmix.store.values.get("track:${id}:gain") + 30) < 0.01`, "the fader at the take's value after a seek to the end", 1000);
   });
 
   await step("Space plays and stops; a seek beyond the end is the end", async () => {

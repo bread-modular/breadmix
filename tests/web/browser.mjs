@@ -231,7 +231,9 @@ try {
   await step("play: take list, seek line, typed position, automation on the faders, stop", async () => {
     await f.click('.tab[data-tab="session"]');
     await f.click("#takeList .take:nth-child(3) .slotrow");                        // newest first: take 2
-    await f.until("breadmix.store.transport.take === 2");
+    await f.until("breadmix.store.transport.take === 2 && !document.getElementById('arrange').hidden", "take 2, shown in the arrangement view");
+    await f.click("#viewMixer");
+    ok(await f.eval("document.getElementById('take').offsetParent === null"), "choosing a take is nothing for the mixer view");
     const len = await f.eval("breadmix.store.transport.length"), r = await f.eval(`document.getElementById("seek").getBoundingClientRect()`);
     await f.click([Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]);
     await f.until(`Math.abs(breadmix.mock.tr.frame / ${len} - 0.5) < 0.002`, "seek by click");

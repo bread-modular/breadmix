@@ -406,8 +406,7 @@ the mapping tag of 4.6 on its caption ("CC7").
 
 **Transport bar.** Left to right: record (`.bbtn`; `.active`, red, while
 recording), play, stop (icon buttons, inline SVG), the position as
-`h:mm:ss.t` in tabular 15 px, the take selector (`select` styled like a
-value box), a `.tg` "Automation" (on = replay). While recording the bar's
+`h:mm:ss.t` in tabular 15 px, a `.tg` "Automation" (on = replay). While recording the bar's
 bottom border is `--critical`.
 
 **Side panel.** Brand "BREADMIX" with the session name as subtitle. Then
@@ -452,7 +451,8 @@ Where the page in `web/` departs from or adds to the text above:
 
 ## 8. The arrangement view (phase i)
 
-The second view: takes on a timeline. It uses the tokens and controls above;
+The second view: one take on a timeline, the selected one or the one being
+recorded. It uses the tokens and controls above;
 only what is new is described here. Not a copy of another program's look:
 dark surfaces, grey sound, amber for what was set.
 
@@ -463,11 +463,13 @@ be used from the keyboard. Transport bar, side panel, recording frame, learn
 mode and the right-click menu of a control are the same in both views.
 
 **Page.** Top to bottom: a 30 px tool row (`--surface-1`, `.mini` buttons:
-FIT, zoom − +, FOLLOW, AUTO LANES, lane height − +; right: the time in view,
-11 px muted tabular); a 26 px ruler (`--surface-1`, lines of `--text-muted`
+the take `select` and DELETE TAKE…; DELETE, UNDO, REDO; FIT, zoom − +, FOLLOW,
+AUTO LANES, lane height − +; then the time in view or selected, 11 px muted
+tabular). The take `select` is here and not in the transport bar, because the
+mixer view has nothing to show of a take.; a 26 px ruler (`--surface-1`, lines of `--text-muted`
 at labels, `--line` between, 10 px labels `h:mm:ss` with the decimals the
-zoom needs); the lanes; an 18 px map of the whole session (`--track`, takes
-as grey blocks, the live one `--critical`, the window in view as an amber
+zoom needs); the lanes; an 18 px map of the whole take (`--track`, the take
+as a grey block, a live one `--critical`, the window in view as an amber
 frame), which is also the horizontal scroll bar.
 
 **Headers.** A fixed column of 204 px, `--surface-1`, one block per strip in
@@ -487,6 +489,13 @@ has a `--critical` title bar and edges. Where the waveform is not known yet a
 sparse dot pattern and a line of text ("Building the waveform… 37 %", "No
 waveform: …") stand in its place.
 
+Where something was deleted there is no clip: the lane's ground shows, and the
+pieces beside it are clips of their own, with title and edges.
+
+**Selection.** A box per track over the clip: amber at 26 %, a 1 px amber edge.
+The headers of the selected tracks are `--surface-3` with a 2 px amber bar at
+the left. The header of a track is a button for all of that track.
+
 **Automation lanes.** 42 px under the strip, ground darker than
 `--surface-0`. The envelope is amber (1.5 px) over a 13 % amber fill: it was
 set by somebody. Where it moves faster than the pixels can show, the range it
@@ -495,7 +504,7 @@ own travel: the fader taper for levels and sends, −1..1 for pan, off / on for
 mute and solo; a faint line marks 0 dB or the centre. Left of it the name of
 the parameter (10 px upper-case, with the mapping tag of 4.6 when a MIDI
 controller is bound to it) and its present value. An unfolded strip shows its
-level and everything that was moved in any take; the rest can be shown or
+level and everything that was moved in this take; the rest can be shown or
 hidden in the menu of a right click on the header.
 
 **Playhead.** A 1 px line in `--text-primary` with a small triangle, across
@@ -505,9 +514,12 @@ is an amber line.
 
 **Gestures.** Wheel: up and down. Shift + wheel or sideways: along the
 timeline. Ctrl / ⌘ + wheel, pinch, or the wheel on the ruler: zoom, at the
-pointer. Alt + wheel: lane height. Drag the lanes: move the picture. Two
-fingers: zoom. Press on the ruler: move the transport. Keys: `+` `−` `0`
-(everything) `F` (follow) `A` (automation) arrows, Home, End. Scrolling away
+pointer. Alt + wheel: lane height. Drag the lanes: select a range; beyond the
+edge the picture comes along. Click: the clip. Shift + click: up to there. Ctrl /
+⌘ + click: one track more or less. Middle button or one finger: move the
+picture. Tap: the clip. Two fingers: zoom. Press on the ruler: move the transport. Keys: `+` `−` `0`
+(everything) `F` (follow) `A` (automation) arrows, Home, End; Delete, Ctrl / ⌘
++ `Z`, Shift + that, Ctrl / ⌘ + `A`, Esc. Scrolling away
 while the transport runs switches FOLLOW off.
 
 **Cost.** One canvas, painted pixel by pixel from tiles of min/max values and
