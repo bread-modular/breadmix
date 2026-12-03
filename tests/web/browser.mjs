@@ -183,7 +183,7 @@ try {
 
   await step("MIDI learn: click, wait, bind, badge, list, clear", async () => {
     await f.click('.tab[data-tab="midi"]');
-    await f.click("#learnBtn");
+    await f.click("#learnMode");
     const sel = await ctl(3, "pan"), tag = `[data-tag="track:${await id(3)}:pan"]`;
     await f.click(sel);
     await f.until(`document.querySelector('${sel}').classList.contains("learning")`);
@@ -198,7 +198,7 @@ try {
     }
     is(await daemon("tracks[4].mute"), false, "the click on M in learn mode must not mute");
     is(await f.eval(`document.querySelectorAll("#mapList .prow").length`), 7, "mappings listed");
-    await f.click("#learnBtn");
+    await f.click("#learnMode");
     await sleep(100);
     await f.shot(join(shots, "midi-mapped.png"));
     await f.eval("breadmix.mock.autoMidi = false");
@@ -341,6 +341,39 @@ try {
     await f.until("breadmix.store.transport.take === 0");
   });
 
+  await step("AUTOMATION: a lane is muted and its control is the live one; the button takes the mutes back; off keeps controllers out of LIVE", async () => {
+    const g = `track:${await id(0)}:gain`, lane = `.alane[data-lane="${g}"] .lmute`, auto = (c) => f.eval(`document.getElementById("auto").classList.contains("${c}")`);
+    await f.eval(`breadmix.mock.change({ t: "track", id: ${await id(0)}, p: "gain" }, -10, "ui")`);
+    await f.eval("breadmix.modes.openTake(2)");
+    await f.until(`breadmix.store.transport.take === 2`, "a take");
+    await f.click("#viewArrange");
+    await f.until("breadmix.arrange.rows.length > 0", "the arrangement");
+    if (!(await f.eval(`!!document.querySelector('${lane}')`))) await f.click("#arrAuto");
+    await f.until(`!!document.querySelector('${lane}')`, "the lane's M");
+    await f.click(lane);
+    await f.until(`breadmix.mock.muted.has("${g}") && document.querySelector('${lane}').classList.contains("on")`, "the lane muted");
+    ok(await auto("some") && !(await auto("on")), "AUTOMATION shows that lanes are muted");
+    await shows(`[breadmix.store.value("${g}"), breadmix.store.wire("${g}")]`, [-10, g], "the muted lane's control is the live one");
+    await f.until(`document.querySelector('.alane[data-lane="${g}"] .aval').textContent.startsWith("−10.0") || document.querySelector('.alane[data-lane="${g}"] .aval').textContent.startsWith("-10.0")`, "the lane shows the live value");
+    await f.shot(join(shots, "lane-muted.png"));
+    await f.click("#auto");
+    await f.until(`breadmix.mock.muted.size === 0 && breadmix.mock.tr.automation && !document.querySelector('${lane}').classList.contains("on")`, "every lane heard again");
+    ok(await auto("on") && !(await auto("some")), "AUTOMATION on");
+    await f.click("#auto");
+    await f.until(`!breadmix.mock.tr.automation && breadmix.store.wire("${g}") === "${g}"`, "off: the controls are the live ones");
+    ok(await f.eval(`document.querySelector('${lane}').disabled`), "no lane to mute with AUTOMATION off");
+    await f.click("#viewMixer");
+    await f.click("#modeLive");
+    await f.until("breadmix.store.transport.take === 0");
+    await f.eval(`breadmix.mock.controller("mock:nanoKONTROL2:0", 0, 0, 127)`);
+    await sleep(300);
+    is(await f.eval(`breadmix.store.value("${g}")`), -10, "a controller moved the mixer in LIVE with AUTOMATION off");
+    await f.click("#auto");
+    await f.until("breadmix.mock.tr.automation");
+    await f.eval(`breadmix.mock.controller("mock:nanoKONTROL2:0", 0, 0, 127)`);
+    await f.until(`breadmix.store.value("${g}") === 12`, "a controller moves the mixer again");
+  });
+
   await step("audio panel: cards, clock master, rate, block; a refused change keeps the draft", async () => {
     await f.click('.tab[data-tab="audio"]');
     await sleep(150);
@@ -387,6 +420,55 @@ try {
     await f.until(`!breadmix.store.state.session.open && document.getElementById("sessionName").textContent === "No session open"`);
     await f.until(`document.querySelectorAll("#tracks .strip").length === 0 && document.querySelectorAll("#buses .strip").length === 2`, "the default mixer");
     is(await f.eval(`[breadmix.store.state.tracks.length, breadmix.store.state.buses.map((b) => b.name), breadmix.store.state.master.gain]`), [0, ["Bus 1", "Bus 2"], 0], "no tracks, the default buses");
+  });
+  await step("sessions folder: chosen on the daemon's disk, used by New and Open", async () => {
+    const pick = "dialog:last-of-type", row = (path) => `${pick} .folders .slotrow[title="${path}"]`;
+    const showing = (path) => f.until(`document.querySelector("${pick} .pathrow input")?.value === ${JSON.stringify(path)} && !document.querySelector("${pick} .folders.busy")`, `the picker at ${path}`);
+    await shows(`document.getElementById("sRootDir").textContent`, "/home/user/BreadMix", "the folder in the panel");
+    await f.click("#sRoot");
+    await showing("/home/user/BreadMix");
+    ok(await f.eval(`document.querySelector('${row("/home/user/BreadMix/Album sketches")}').classList.contains("session")`), "sessions are marked");
+    await f.click(`${pick} .pathrow .btn`);                                         // Up
+    await showing("/home/user");
+    is(await f.eval(`[...document.querySelectorAll("${pick} .folders .slotname")].map((n) => n.textContent)`), ["BreadMix", "Documents", "Music"], "hidden folders left out, by name");
+    await f.click(row("/home/user/Music"));
+    await showing("/home/user/Music");
+    await f.click(row("/home/user/Music/Stems"));
+    await showing("/home/user/Music/Stems");
+    await f.shot(join(shots, "session-folder.png"));
+    await f.click(`${pick} .btn.primary`);
+    await f.until(`breadmix.store.state.session.root === "/home/user/Music/Stems" && document.getElementById("sRootDir").textContent === "/home/user/Music/Stems" && !document.querySelector("dialog")`);
+
+    // New, in a folder typed into the picker
+    await f.click("#sNew");
+    await f.click("dialog .pathrow .mini");
+    await showing("/home/user/Music/Stems");
+    await f.eval(`document.querySelector("${pick} .pathrow input").select()`);
+    await f.type("/nowhere"); await f.key("Enter");
+    await f.until(`document.querySelector("${pick} .derr").textContent === "there is no such folder"`, "a folder that is not there");
+    await f.eval(`document.querySelector("${pick} .pathrow input").select()`);
+    await f.type("/mnt/takes"); await f.key("Enter");
+    await showing("/mnt/takes");
+    await f.click(`${pick} .btn.primary`);
+    await f.until(`document.querySelectorAll("dialog").length === 1 && document.querySelector("dialog .path").textContent === "/mnt/takes"`);
+    await f.eval(`document.querySelector("dialog input").select()`);
+    await f.type("Gig"); await f.key("Enter");
+    await f.until(`breadmix.store.state.session.dir === "/mnt/takes/Gig" && !document.querySelector("dialog")`);
+
+    // Open, from another folder: a click on a session opens it
+    await f.click("#sOpen");
+    await f.until(`document.querySelector("dialog .pempty")?.textContent === "No sessions here yet."`, "none in the new folder");
+    await f.click("dialog .dbtns .btn");
+    await showing("/home/user/Music/Stems");
+    await f.eval(`document.querySelector("${pick} .pathrow input").select()`);
+    await f.type("/home/user/BreadMix"); await f.key("Enter");
+    await showing("/home/user/BreadMix");
+    await f.click(row("/home/user/BreadMix/Album sketches"));
+    await f.until(`breadmix.store.state.session.name === "Album sketches" && !document.querySelector("dialog")`);
+    await f.eval(`breadmix.run("session.root", { dir: "/home/user/BreadMix" }, "x")`);
+    await f.until(`document.getElementById("sRootDir").textContent === "/home/user/BreadMix"`);
+    await f.click("#sClose");
+    await f.until("!breadmix.store.state.session.open");
   });
   await step("status panel", async () => {
     await f.eval("breadmix.mock.xruns = 3, breadmix.mock.dropped = 512, breadmix.mock.freeBytes = 4e8, 1");

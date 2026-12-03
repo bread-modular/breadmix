@@ -9,6 +9,8 @@
 // The selected take has a mix of its own (modes.js).  In the mode "take" value() answers from
 // it, and from the live values where the take has none.  Its keys have an "@" in front wherever
 // the two must not be taken for one another: busy, conflicts, on the wire (wire()).
+// With AUTOMATION off, and for an automation lane that is muted, the take's mix is not heard:
+// the control is the live one there, in the mode "take" too (fromTake()).
 
 import { CHOICES, isTakeKey, paramKey, stateValues } from "./protocol.js";
 import { DEFAULT_LIMITS, Taper } from "./levels.js";
@@ -23,7 +25,8 @@ export class Store {
     this.mode = "live";                // or "take", whose values the controls show: set by modes.js
     this.takeValues = new Map();       // key -> number, of the selected take
     this.edited = new Set();           // those that were changed after the recording
-    this.transport = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, sample_rate: 48000, automation: true };
+    this.transport = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, sample_rate: 48000, automation: true, loop: false, loop_start: 0, loop_end: 0 };
+    this.muted = new Set();            // keys of the automation lanes that are muted
     this.midi = { learn: null, mappings: [] };
     this.mapByKey = new Map();
     this.devices = { audio: [], midi: [] };
@@ -35,11 +38,15 @@ export class Store {
   }
 
   get rev() { return this.state ? this.state.rev : -1; }
-  value(key) { return (this.mode === "take" && isTakeKey(key) ? this.takeValues.get(key) : undefined) ?? this.values.get(key); }
-  isEdited(key) { return this.mode === "take" && this.edited.has(key); }
+  // Whether the control of a key is the take's: else it is the live mixer's.
+  fromTake(key) { return this.mode === "take" && isTakeKey(key) && this.transport.automation && !this.muted.has(key); }
+  // "off", "on", or "some": on with lanes muted.
+  get automation() { return !this.transport.automation ? "off" : this.muted.size ? "some" : "on"; }
+  value(key) { return (this.fromTake(key) ? this.takeValues.get(key) : undefined) ?? this.values.get(key); }
+  isEdited(key) { return this.fromTake(key) && this.edited.has(key); }
   // In the mode "take" only what a take has can be changed.
   canSet(key) { return this.mode === "live" || isTakeKey(key); }
-  wire(key) { return this.mode === "take" && isTakeKey(key) ? `@${key}` : key; }
+  wire(key) { return this.fromTake(key) ? `@${key}` : key; }
 
   // A change made on this page (a key of wire()).
   setLocal(key, v) {
@@ -113,7 +120,15 @@ export class Store {
         if (this.mode === "take") r.keys.push(key);
         break;
       }
-      case "transport": this.transport = m; break;
+      case "transport": {
+        const muted = new Set((m.muted_lanes ?? []).map(paramKey)), automation = this.transport.automation;
+        const keys = [...this.muted, ...muted].filter((k) => this.muted.has(k) !== muted.has(k));
+        this.transport = { ...m, muted_lanes: m.muted_lanes ?? [] };
+        this.muted = muted;
+        // whose values the controls show may have changed
+        if (this.mode === "take") r.keys.push(...(automation !== this.transport.automation ? [...this.values.keys()].filter(isTakeKey) : keys));
+        break;
+      }
       case "midi":
         this.midi = m;
         this.mapByKey = new Map(m.mappings.map((x) => [paramKey(x), x]));

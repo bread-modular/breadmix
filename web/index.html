@@ -27,20 +27,13 @@
       <input id="timeInput" hidden aria-label="Go to position" autocomplete="off">
       <b id="recTag" hidden></b>
       <button class="tg" id="auto" title="Automation: a take is heard with the fader, mute and solo moves it was recorded with; the mixer stays where you have it">AUTOMATION</button>
-      <button class="tg" id="learnBtn" title="MIDI learn: click a control, then move a knob or fader on the MIDI controller">LEARN</button>
       <button class="bbtn warn" id="soloOff" hidden>SOLO</button>
     </div>
     <div class="seg" id="modeSeg" role="group" aria-label="Mode"><button id="modeLive" title="The mixer with the live inputs (T)">LIVE</button><button id="modeTake">TAKE</button></div>
     <div class="seg" id="viewSeg" role="group" aria-label="View"><button id="viewMixer" title="Mixer view (Tab)">MIXER</button><button id="viewArrange" title="Arrangement view: one take on a timeline (Tab)">ARRANGE</button></div>
     <span class="bsp"></span>
     <span id="mockTag" hidden title="Test aid: no daemon, no audio. Everything on this page is invented.">MOCK</span>
-    <button class="stat" id="sEngine" title="Audio engine"><span>ENGINE</span><b>&ndash;</b></button>
-    <button class="stat" id="sCpu"><span>CPU</span><b>&ndash;</b></button>
-    <button class="stat" id="sXrun"><span>XRUNS</span><b>&ndash;</b></button>
-    <button class="stat" id="sDrop"><span>DROPPED</span><b>&ndash;</b></button>
-    <button class="stat" id="sDisk"><span>DISK</span><b>&ndash;</b></button>
-    <span class="badge warn" id="barLink"><span class="dot"></span></span>
-    <button class="bbtn ico" id="menu" aria-label="Side panel" aria-controls="side" title="Session, audio, MIDI, status"><svg width="14" height="12" viewBox="0 0 14 12"><path d="M1 1h12M1 6h12M1 11h12"/></svg></button>
+    <button class="bbtn ico" id="menu" aria-label="Side panel" aria-controls="side" title="Session, audio, MIDI, status (click again to close)"><svg width="14" height="12" viewBox="0 0 14 12"><path d="M1 1h12M1 6h12M1 11h12"/></svg></button>
   </header>
   <div id="seek" class="off" role="slider" tabindex="0" aria-label="Position in the take"><div id="seekFill"></div><span id="seekTip" hidden></span></div>
   <div id="banner" role="alert" hidden></div>
@@ -68,6 +61,7 @@
       <button class="mini" id="arrIn" aria-label="Zoom in" title="Zoom in (+; Ctrl + wheel)">+</button>
       <span class="arrsep"></span>
       <button class="mini tog" id="arrFollow" title="Turn the page with the playhead (F)">FOLLOW</button>
+      <button class="mini tog" id="arrLoop" title="Loop: play the brace at the top of the ruler over and over (L).  Drag there to draw it, drag it to move it, its ends to change it; Ctrl + L loops the selection">LOOP</button>
       <button class="mini tog" id="arrAuto" title="Show or hide every strip's automation lanes (A)">AUTO LANES</button>
       <span class="arrsep"></span>
       <span class="arrcap">LANES</span>
@@ -84,13 +78,6 @@
 </div>
 <div id="scrim"></div>
 <aside id="side" inert>
-  <div class="brandrow"><div class="brand">BREADMIX <small id="sessionName">&ndash;</small></div><button class="btn ico" id="sideClose" aria-label="Close the panel"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"/></svg></button></div>
-  <div class="sgroup">
-    <span class="badge warn" id="link"><span class="dot"></span><span id="linkText">Connecting&hellip;</span><small id="version"></small></span>
-    <span class="badge" id="engBadge"><span class="dot"></span><span id="engText">&ndash;</span><button class="mini" id="engToggle">Start</button></span>
-    <span class="badge warn" id="rtBadge" hidden title="The system did not give the audio thread realtime priority: dropouts are more likely"><span class="dot"></span>No realtime priority</span>
-    <span class="badge warn" id="learnBadge" hidden><span class="dot"></span><span id="learnText"></span><button class="mini" id="learnCancel">Cancel</button></span>
-  </div>
   <div class="tabs" role="tablist" id="tabList">
     <button class="tab" role="tab" data-tab="session">Session</button>
     <button class="tab" role="tab" data-tab="audio">Audio</button>
@@ -99,16 +86,22 @@
   </div>
   <div id="tabs">
     <div class="tabbody" id="tab-session" role="tabpanel">
-      <div class="sgroup">
-        <h4>Session</h4>
-        <div class="path" id="sDir"></div>
-        <div class="note" id="sHint">Recording needs an open session.</div>
-        <div class="two">
-          <button class="btn" id="sNew">New&hellip;</button><button class="btn" id="sOpen">Open&hellip;</button>
-          <button class="btn" id="sSave" title="Also saved by itself when a take starts and stops">Save</button><button class="btn" id="sClose">Close</button>
+      <div class="sesshead">
+        <button class="sessname" id="sessBtn" aria-expanded="false" aria-controls="sDir" title="Show where this session is kept"><span id="sessionName">&ndash;</span><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 2l3 3-3 3"/></svg></button>
+        <div class="sessacts">
+          <button class="btn ico" id="sNew" aria-label="New session" title="New session&hellip;"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6zM9 2v4h4M8 8v4M6 10h4"/></svg></button>
+          <button class="btn ico" id="sOpen" aria-label="Open session" title="Open a session&hellip;"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3L8 4.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12z"/></svg></button>
+          <button class="btn ico" id="sSave" aria-label="Save session" title="Save the session (also saved by itself when a take starts and stops)"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5A1.5 1.5 0 0 1 3.5 2h7L14 5.5v7a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12.5zM5 2v3.5h5V2M5 14V9.5h6V14"/></svg></button>
+          <button class="btn ico" id="sClose" aria-label="Close session" title="Close the session"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>
         </div>
       </div>
-      <div class="sgroup grow"><h4>Takes</h4><div id="takeList" class="scroll"></div></div>
+      <div class="path" id="sDir" hidden></div>
+      <div class="note" id="sHint">Recording needs an open session.</div>
+      <div class="sgroup">
+        <h4>Sessions folder <button class="mini" id="sRoot" title="Where new sessions are made and Open looks: a folder of the computer the daemon runs on">Change&hellip;</button></h4>
+        <div class="path" id="sRootDir"></div>
+      </div>
+      <div class="sgroup grow"><h4>Takes <span class="count" id="takeCount"></span></h4><div id="takeList" class="scroll"></div></div>
     </div>
     <div class="tabbody" id="tab-audio" role="tabpanel" hidden>
       <div class="sgroup"><h4>Backend</h4><div class="status"><span title="Chosen when the daemon is started (--backend)">Audio backend</span><b id="aBackend">&ndash;</b></div></div>
@@ -130,6 +123,21 @@
       <div id="log" aria-label="Log"></div>
     </div>
   </div>
+  <footer id="sideFoot">
+    <div class="stats">
+      <button class="stat" id="sEngine" title="Audio engine"><span>ENGINE</span><b>&ndash;</b></button>
+      <button class="stat" id="sCpu"><span>CPU</span><b>&ndash;</b></button>
+      <button class="stat" id="sXrun"><span>XRUNS</span><b>&ndash;</b></button>
+      <button class="stat" id="sDrop"><span>DROPPED</span><b>&ndash;</b></button>
+      <button class="stat wide" id="sDisk"><span>DISK LEFT</span><b>&ndash;</b></button>
+    </div>
+    <div class="badges">
+      <span class="badge warn" id="link"><span class="dot"></span><span id="linkText">Connecting&hellip;</span><small id="version"></small></span>
+      <span class="badge" id="engBadge"><span class="dot"></span><span id="engText">&ndash;</span><button class="mini" id="engToggle">Start</button></span>
+      <span class="badge warn" id="rtBadge" hidden title="The system did not give the audio thread realtime priority: dropouts are more likely"><span class="dot"></span>No realtime priority</span>
+      <span class="badge warn" id="learnBadge" hidden><span class="dot"></span><span id="learnText"></span><button class="mini" id="learnCancel">Cancel</button></span>
+    </div>
+  </footer>
 </aside>
 </div>
 </body>

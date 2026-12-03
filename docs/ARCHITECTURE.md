@@ -29,7 +29,8 @@ development machine).
   the outputs. Every other card's input goes through our drift-correcting
   resampler so all tracks share one sample timeline.
 - **MIDI.** Any fader or send level can be bound to a MIDI controller with
-  "learn". Mappings are saved with the session.
+  "learn". Mappings are saved with the session. With automation replay off,
+  controllers move nothing while no take is selected (LIVE).
 - **Recording.** Armed tracks only, pre-fader (the dry input), one file per
   track, 48 kHz / 24-bit by default, hours long. Fader, pan, send, mute and
   solo moves are recorded alongside, stamped with the same 64-bit sample
@@ -314,7 +315,8 @@ every block. The order is part of the contract.
    `AUTOMATION`, each handed to the mixer with the engine frame of its
    sample (section 6); report each (`BM_EVT_PARAM`). From then on the take
    holds that parameter: step 2 keeps commands for it from the mixer until
-   the play ends (11.4, "Automation replay").
+   the play ends (11.4, "Automation replay"), unless its lane is muted
+   (`BM_CTL_LANE_MUTE`): then it is reported and not applied.
 4. **Take audio.** If playing: `bm_playback_rt_read` fills one buffer per
    matched track.
 5. **Sources.** For every track slot choose live input, take buffer or
@@ -690,6 +692,25 @@ only from a full stop, play and seek are refused while recording.
 - Several takes: `bm_app` keeps the session timeline (takes end to end in
   ascending number, PROTOCOL.md 9.1) and plays one take at a time; a
   position on the timeline is a take and a frame in it.
+- **Loop** (`bm_playback_set_loop`, `bm_app_set_loop`). A play that loops is
+  counted in its **own frames**, which go on past the loop's end; the take
+  frame is `bm_loop_take_frame` of it (`bm_ctl.h`), the one rule the reader
+  and the engine share. The reader reads at the take frames, in pieces where
+  the play comes round, and stamps the ring's records and the replayed
+  automation with the play's frames; so the realtime thread, the timed
+  queue, the epoch and the late-record logic see a play that simply does not
+  end, and the seam is sample-accurate whatever the block size. The audio
+  fades out over 5 ms before the loop's end and in behind its start (in the
+  reader, like a cut). Each round of automation begins with the values the
+  loop changes (the state at the start where it differs from the state at
+  the last frame, read once per locate) and then the loop's events again,
+  from a place in the log kept at the locate (`bm_replay_log_tell` /
+  `_rewind`): no search per round. The engine gets the same loop in
+  `BM_CTL_TRANSPORT_LOOP` with the order to play (one `bm_ctlq_push_n`)
+  and reports take frames (events, stats, meter snapshots), so `bm_app`, the
+  transport state machine, the server and the page never see a play's own
+  frames. A loop that changes while it plays is a seek: the reader has read
+  two seconds ahead with the old one.
 
 **Sample accuracy and fades** (`bm_source_fade.h`, `src/engine/engine.c`).
 A play starts every take track on the same frame of the same block. A
@@ -905,7 +926,8 @@ its clock. Everything that changes state goes through `bm_app`. Besides
 `bm_app` the server uses only: the read-only listings `bm_session_list` and
 `bm_session_list_takes` (its own module; no state involved), `bm_json`, the
 platform layer, plain file reads under the web root and under the open
-session's directory (`/api/takes/<n>/automation.mid`), and `bm_arrange`
+session's directory (`/api/takes/<n>/automation.mid`), the names of folders
+for the page's folder picker (`dir.list`, `src/server/dirs.c`), and `bm_arrange`
 (section 18). It never calls the
 engine, a backend, the mixer, the recorder, playback, MIDI or automation.
 

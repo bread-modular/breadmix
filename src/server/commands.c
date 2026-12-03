@@ -19,7 +19,7 @@
 enum {
     THEN_STATE = 1u << 0, THEN_TRANSPORT = 1u << 1, THEN_MIDI = 1u << 2, THEN_STATUS = 1u << 3,
     THEN_DEVICES = 1u << 4, THEN_TAKES = 1u << 5, THEN_SESSIONS = 1u << 6, THEN_PONG = 1u << 7,
-    THEN_TAKE_MIX = 1u << 8
+    THEN_TAKE_MIX = 1u << 8, THEN_DIRS = 1u << 9
 };
 
 typedef struct cmd {
@@ -36,6 +36,8 @@ typedef struct cmd {
     bm_strip_kind  kind;
     bm_param       param;
     uint32_t       strip_id, bus_id;
+    /* cmd_dir_list */
+    bm_dirs        dirs;
 } cmd;
 
 static int explain(cmd *k, int rc, const char *fmt, ...) BM_PRINTF(3, 4);
@@ -495,12 +497,53 @@ static int cmd_transport_seek(cmd *k)
     return explain_state(k, rc, true, false);
 }
 
+/* `automation`, and the loop: `loop`, `loop_start`, `loop_end`; any of them. */
 static int cmd_transport_set(cmd *k)
 {
-    const bm_json *v = bm_json_get(k->msg, "automation");
-    if (bm_json_typeof(v) != BM_JSON_BOOL)
+    const bm_json *v = bm_json_get(k->msg, "automation"), *l = bm_json_get(k->msg, "loop");
+    const bool has_start = bm_json_get(k->msg, "loop_start") != NULL;
+    const bool has_end = bm_json_get(k->msg, "loop_end") != NULL;
+    if (!v && !l && !has_start && !has_end)
+        return explain(k, CMD_BAD_REQUEST, "give \"automation\" or the loop");
+    if (v && bm_json_typeof(v) != BM_JSON_BOOL)
         return explain(k, CMD_BAD_REQUEST, "\"automation\" must be true or false");
-    return bm_app_set_automation_replay(k->s->app, bm_json_bool(v, true));
+    if (l && bm_json_typeof(l) != BM_JSON_BOOL)
+        return explain(k, CMD_BAD_REQUEST, "\"loop\" must be true or false");
+    bm_frames_t start = BM_FRAME_NOW, end = BM_FRAME_NOW;
+    int rc = has_start ? get_frame(k, "loop_start", &start) : BM_OK;
+    if (rc == BM_OK && has_end) rc = get_frame(k, "loop_end", &end);
+    if (rc != BM_OK) return rc;
+    if (l || has_start || has_end) {
+        bm_transport_info t;
+        bm_app_get_transport(k->s->app, &t);
+        rc = bm_app_set_loop(k->s->app, l ? bm_json_bool(l, false) : t.loop, start, end);
+        if (rc == BM_ERR_INVALID)
+            return explain(k, rc, "a loop ends after it starts and lasts at least %u ms",
+                           (unsigned)BM_LOOP_MIN_MS);
+        if (rc != BM_OK) return rc;
+    }
+    return v ? bm_app_set_automation_replay(k->s->app, bm_json_bool(v, true)) : BM_OK;
+}
+
+/* One automation lane ("t", "id", "p", "bus"), muted or heard ("v"). */
+static int cmd_lane_mute(cmd *k)
+{
+    int rc = get_target(k);
+    if (rc != BM_OK) return rc;
+    const bm_json *v = bm_json_get(k->msg, "v");
+    bool muted;
+    if (bm_json_typeof(v) == BM_JSON_BOOL) muted = bm_json_bool(v, false);
+    else if (bm_json_typeof(v) == BM_JSON_NUMBER) muted = bm_json_num(v, 0.0) >= 0.5;
+    else return explain(k, CMD_BAD_REQUEST, v ? "\"v\" is of the wrong type" : "\"v\" is missing");
+    rc = bm_app_lane_mute(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, muted);
+    if (rc == BM_ERR_INVALID && bm_param_applies(k->kind, k->param))
+        return explain(k, rc, "\"%s\" has no automation lane", bm_param_name((uint8_t)k->param));
+    return explain_target(k, rc);
+}
+
+static int cmd_lanes_unmute(cmd *k)
+{
+    return bm_app_lanes_unmute(k->s->app);
 }
 
 static int cmd_take_select(cmd *k)
@@ -744,6 +787,43 @@ static int cmd_session_save(cmd *k)
     return rc == BM_ERR_STATE ? explain(k, rc, "no session is open") : rc;
 }
 
+/* The folders in "path" (default: the sessions root, or the home
+ * directory while that is not there yet), for the page's folder picker. */
+static int cmd_dir_list(cmd *k)
+{
+    char where[BM_PATH_LEN];
+    const char *path = NULL;
+    const bool given = bm_json_get(k->msg, "path") != NULL;
+    int rc = given ? get_str(k, k->msg, "path", &path) : BM_OK;
+    if (rc != BM_OK) return rc;
+    if (given && path[0] != '/') return explain(k, BM_ERR_INVALID, "\"path\" must be an absolute path");
+    if (!given) {
+        bm_app_get_sessions_root(k->s->app, where, sizeof where);
+        bm_fs_info info;
+        if ((bm_fs_stat(where, &info) != BM_OK || !info.is_dir) &&
+            bm_fs_home(where, sizeof where) != BM_OK)
+            bm_strlcpy(where, "/", sizeof where);
+        path = where;
+    }
+    rc = bm_dirs_read(path, &k->dirs);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no such folder");
+    if (rc == BM_ERR_INVALID) return explain(k, rc, "this is not a folder");
+    if (rc == BM_ERR_ACCESS) return explain(k, rc, "the daemon may not look into this folder");
+    if (rc == BM_OK) k->then = THEN_DIRS;
+    return rc;
+}
+
+static int cmd_session_root(cmd *k)
+{
+    const char *dir;
+    int rc = get_dir(k, &dir);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_set_sessions_root(k->s->app, dir);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no such folder");
+    if (rc == BM_ERR_INVALID) return explain(k, rc, "this cannot be the sessions folder");
+    return rc;
+}
+
 static int cmd_session_close(cmd *k)
 {
     return explain_state(k, bm_app_session_close(k->s->app), false, false);
@@ -791,6 +871,8 @@ static const struct {
     { "transport.stop", cmd_transport_stop },
     { "transport.seek", cmd_transport_seek },
     { "transport.set", cmd_transport_set },
+    { "lane.mute", cmd_lane_mute },
+    { "lanes.unmute", cmd_lanes_unmute },
     { "take.select", cmd_take_select },
     { "take.param", cmd_take_param },
     { "take.reset", cmd_take_reset },
@@ -804,6 +886,8 @@ static const struct {
     { "midi.learn.cancel", cmd_midi_learn_cancel },
     { "midi.unmap", cmd_midi_unmap },
     { "session.list", cmd_session_list },
+    { "session.root", cmd_session_root },
+    { "dir.list", cmd_dir_list },
     { "session.new", cmd_session_new },
     { "session.open", cmd_session_open },
     { "session.save", cmd_session_save },
@@ -941,7 +1025,10 @@ void bm_server_command(bm_server *s, bm_conn *c, const char *text, size_t len)
             } else {
                 if (seq) send_ack(&k, seq);
                 if (k.clamped) after_clamped_param(&k);
-                if (k.then & THEN_PONG) {
+                if (k.then & THEN_DIRS) {
+                    bm_msg_dirs(s, &k.dirs);
+                    bm_conn_send_json(s, c, no_topic);
+                } else if (k.then & THEN_PONG) {
                     bm_json_out *o = s->json;
                     bm_json_out_clear(o);
                     bm_json_begin_object(o);
@@ -956,6 +1043,7 @@ void bm_server_command(bm_server *s, bm_conn *c, const char *text, size_t len)
                     send_then(s, c, k.then);
                 }
             }
+            bm_dirs_free(&k.dirs);
         }
     }
     bm_json_free(msg);

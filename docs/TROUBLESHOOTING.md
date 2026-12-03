@@ -101,7 +101,10 @@ when you want. Details: [SOUND_CARDS.md, section 9](SOUND_CARDS.md#9-a-card-that
 
 You moved a MIDI controller while a take plays with AUTOMATION on: you hear the take's own
 mix, and your live one in LIVE. To change the take itself, use the controls on the page. To
-hear the take through the live mix, switch AUTOMATION off and press play again.
+hear the take through the live mix, switch AUTOMATION off and press play again; for one
+parameter only, mute its automation lane (the M in the arrangement view).
+
+In LIVE with AUTOMATION off, MIDI controllers move nothing at all: switch it on.
 
 In TAKE with the transport stopped the tracks are silent: changes to the take are heard
 when it plays.

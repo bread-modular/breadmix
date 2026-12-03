@@ -39,8 +39,9 @@ bm_server *bm_server_create(const bm_server_config *cfg)
     s->json = bm_json_out_create();
     s->model = calloc(1, sizeof *s->model);
     s->take = calloc(1, sizeof *s->take);
+    s->lanes = calloc(BM_LANES_MAX, sizeof *s->lanes);
     atomic_init(&s->stop, false);
-    if (!s->json || !s->model || !s->take ||
+    if (!s->json || !s->model || !s->take || !s->lanes ||
         !bm_strlcpy(s->web_root, cfg->web_root && *cfg->web_root ? cfg->web_root : "web",
                     sizeof s->web_root)) {
         bm_server_destroy(s);
@@ -101,6 +102,7 @@ void bm_server_destroy(bm_server *s)
     bm_json_out_destroy(s->json);
     free(s->model);
     free(s->take);
+    free(s->lanes);
     free(s->state_text);
     free(s);
 }
@@ -133,7 +135,9 @@ static bool same_transport(const bm_transport_info *a, const bm_transport_info *
 {
     return a->state == b->state && a->take == b->take && a->take_length == b->take_length &&
            a->recording_take == b->recording_take && a->sample_rate == b->sample_rate &&
-           a->automation_replay == b->automation_replay && a->take_start == b->take_start &&
+           a->automation_replay == b->automation_replay && a->lanes_muted == b->lanes_muted &&
+           a->lanes_rev == b->lanes_rev && a->take_start == b->take_start &&
+           a->loop == b->loop && a->loop_start == b->loop_start && a->loop_end == b->loop_end &&
            /* while recording the timeline grows with the take: not news */
            (a->state == BM_TRANSPORT_RECORDING || a->timeline_end == b->timeline_end) &&
            /* the running position is in the meter frames */

@@ -379,6 +379,58 @@ try {
       await f.until("breadmix.arrange.take.undo === 3", "Delete in the menu");
       for (let i = 2; i >= 0; i--) { await f.click("#arrUndo"); await f.until(`breadmix.arrange.take.undo === ${i}`, "UNDO"); }
     });
+    await step("the loop brace: drawn, switched, changed, Ctrl + L; a play goes round it", async () => {
+      await f.eval("(breadmix.arrange.sel.clear(), breadmix.arrange.fit(), 1)");
+      await settled();
+      const len = await arr("a.length"), fpp = await arr("w.fpp"), [x] = await view();
+      const ry = Math.round(await f.eval(`document.getElementById("arrRuler").getBoundingClientRect().y`) + 4);
+      const at = async (fr) => Math.round(x + await arr(`w.x(${fr})`));
+      const loop = () => arr("[t.loop, t.loop_start, t.loop_end]");
+      is(await loop(), [false, 0, 0], "none to begin with");
+      // drawn in the strip at the top of the ruler: on at once
+      const a = await at(len * 0.3), b = await at(len * 0.5);
+      await f.drag([a, ry], b - a, 0);
+      await f.until("breadmix.store.transport.loop === true", "the loop");
+      near(await arr("t.loop_start"), len * 0.3, fpp * 1.5, "its start");
+      near(await arr("t.loop_end"), len * 0.5, fpp * 1.5, "its end");
+      ok(await arr("document.getElementById('arrLoop').classList.contains('on')"), "the LOOP button shows it");
+      await settled();
+      ok(await arr(`(() => { const X = Math.round(w.x(${len * 0.4}) * a.dpr), r = a.raster; let n = 0; for (let y = 0; y < r.h; y++) if (r.px[y * r.w + X] === a.c.loopBg) n++; return n > 10; })()`), "the lanes are lighter under it");
+      await shot("loop");
+      // a play from before it reaches its end and comes round to its start, again and again
+      await f.eval("window.loopMax = 0, window.loopRounds = 0, window.loopLast = 0, 1");
+      await f.eval(`breadmix.client.call("transport.play", { from: ${Math.round(len * 0.2)} })`);
+      await f.until(`(() => { const p = breadmix.transport.frame; if (breadmix.store.transport.state === "playing" && p > 0) { if (p < window.loopLast - ${len * 0.1}) window.loopRounds++; window.loopMax = Math.max(window.loopMax, p); window.loopLast = p; } return window.loopRounds >= 2; })()`, "two rounds", 20000);
+      ok(await f.eval("window.loopMax") < len * 0.5, "never past its end");
+      ok(await f.eval("window.loopLast") >= len * 0.3 - fpp, "after a round it is in the loop");
+      // a click on the brace switches it off: the play goes on past its end
+      await f.click([Math.round((a + b) / 2), ry]);
+      await f.until("breadmix.store.transport.loop === false", "the switch off");
+      ok(!(await arr("document.getElementById('arrLoop').classList.contains('on')")), "the LOOP button");
+      await f.until(`breadmix.transport.frame > ${len * 0.55}`, "the play past the brace", 10000);
+      await f.click("#stop");
+      await f.until("breadmix.store.transport.state === 'stopped'", "the stop");
+      // L switches it on again; its end is dragged further, then the whole brace moved
+      await f.key("l");
+      await f.until("breadmix.store.transport.loop === true", "L");
+      await f.drag([b, ry], (await at(len * 0.7)) - b, 0);
+      await f.until(`Math.abs(breadmix.store.transport.loop_end - ${len * 0.7}) < ${fpp * 1.5}`, "the end dragged");
+      near(await arr("t.loop_start"), len * 0.3, fpp * 1.5, "the start stays");
+      const m = await at(len * 0.5), long = await arr("t.loop_end - t.loop_start");
+      await f.drag([m, ry], (await at(len * 0.6)) - m, 0);
+      await f.until(`Math.abs(breadmix.store.transport.loop_start - ${len * 0.4}) < ${fpp * 1.5}`, "the brace moved");
+      near(await arr("t.loop_end - t.loop_start"), long, 1, "as long as before");
+      ok(await arr("t.loop"), "still on");
+      // Ctrl + L: what is selected becomes the loop
+      const p = await spot(1, len * 0.1), q = await spot(2, len * 0.25);
+      await f.drag(p, q[0] - p[0], q[1] - p[1]);
+      await mod([CTRL], "l");
+      await f.until(`Math.abs(breadmix.store.transport.loop_end - ${len * 0.25}) < ${fpp * 1.5}`, "Ctrl + L");
+      near(await arr("t.loop_start"), len * 0.1, fpp * 1.5, "the selection's start");
+      await f.eval("(breadmix.arrange.sel.clear(), 1)");
+      await f.eval(`breadmix.client.call("transport.set", { loop: false })`);
+      await f.until("breadmix.store.transport.loop === false", "off for what follows");
+    });
     await step("the view shows the selected take and nothing else; the mixer has no takes", async () => {
       await f.click("#rec");
       await f.until("breadmix.store.transport.state === 'recording'", "the recording");

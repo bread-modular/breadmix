@@ -38,7 +38,7 @@ static bool setup(fixture *f, uint32_t ping_ms, uint32_t silence_ms, uint32_t re
     d.in_channels[0] = TRACKS;
     f->audio = bm_audio_dummy_create(&d);
     f->midi = bm_midi_backend_create("dummy");
-    bm_app_config ac = { f->audio, f->midi, f->dir };
+    bm_app_config ac = { f->audio, f->midi, f->dir, NULL };
     f->app = bm_app_create(&ac);
     if (!f->app) return false;
     for (int i = 0; i < TRACKS; i++) {
@@ -639,8 +639,100 @@ BM_TEST(abrupt_disconnects)
     teardown(&f);
 }
 
+/* The folder picker's listing and the sessions folder it chooses. */
+BM_TEST(folders_and_the_sessions_root)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f, 0, 0, 0));
+    tc_ws *a = tc_client(f.port), *b = tc_client(f.port);
+    BM_REQUIRE(a && b);
+    char path[BM_PATH_LEN], msg[BM_PATH_LEN + 64];
+    static const char *const made[] = { "sessions", "Zeta", "alpha", ".hidden", "Beta/session.json" };
+    for (size_t i = 0; i < BM_ARRAY_LEN(made); i++) {
+        BM_REQUIRE(bm_path_join(path, sizeof path, f.dir, made[i]));
+        BM_REQUIRE(bm_fs_mkdir_p(path) == BM_OK);
+    }
+    /* Beta holds a session.json that is a file, as a session does. */
+    BM_REQUIRE(bm_path_join(path, sizeof path, f.dir, "Beta/session.json"));
+    BM_REQUIRE(bm_fs_remove(path) == BM_OK && bm_fs_write_atomic(path, "{}", 2) == BM_OK);
+    BM_REQUIRE(bm_path_join(path, sizeof path, f.dir, "file.txt"));
+    BM_REQUIRE(bm_fs_write_atomic(path, "x", 1) == BM_OK);
+
+    /* Without "path": the sessions root, here the test's directory.  Only
+     * the visible folders, by name. */
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"dir.list\""), "ack");
+    bm_json *m = tc_wait(a, "dirs", 2000);
+    BM_CHECK_STR(tc_str(m, "path"), f.dir);
+    BM_CHECK_STR(tc_str(m, "root"), f.dir);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(m, "dirs")), 4);
+    BM_CHECK_STR(tc_str(m, "dirs.0.name"), "alpha");
+    BM_CHECK_STR(tc_str(m, "dirs.1.name"), "Beta");
+    BM_CHECK(bm_json_bool(tc_path(m, "dirs.1.session"), false));
+    BM_CHECK(!bm_json_bool(tc_path(m, "dirs.0.session"), true));
+    BM_CHECK_STR(tc_str(m, "dirs.2.name"), "sessions");
+    BM_CHECK_STR(tc_str(m, "dirs.3.name"), "Zeta");
+    BM_CHECK(!bm_json_bool(tc_path(m, "more"), true));
+    char parent[BM_PATH_LEN];
+    bm_strlcpy(parent, f.dir, sizeof parent);
+    *strrchr(parent, '/') = '\0';
+    BM_CHECK_STR(tc_str(m, "parent"), parent[0] ? parent : "/");
+    bm_json_free(m);
+
+    /* Up and down by the text of the path; the top has no parent. */
+    snprintf(msg, sizeof msg, "{\"op\":\"dir.list\",\"path\":\"%s/./alpha/../sessions/\"", f.dir);
+    BM_CHECK_STR(tc_result(a, msg), "ack");
+    m = tc_wait(a, "dirs", 2000);
+    BM_REQUIRE(bm_path_join(path, sizeof path, f.dir, "sessions"));
+    BM_CHECK_STR(tc_str(m, "path"), path);
+    BM_CHECK_STR(tc_str(m, "parent"), f.dir);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(m, "dirs")), 0);
+    bm_json_free(m);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"dir.list\",\"path\":\"/../..\""), "ack");
+    m = tc_wait(a, "dirs", 2000);
+    BM_CHECK_STR(tc_str(m, "path"), "/");
+    BM_CHECK(bm_json_typeof(tc_path(m, "parent")) == BM_JSON_NULL);
+    bm_json_free(m);
+
+    snprintf(msg, sizeof msg, "{\"op\":\"dir.list\",\"path\":\"%s/nothing\"", f.dir);
+    BM_CHECK_STR(tc_result(a, msg), "not_found");
+    snprintf(msg, sizeof msg, "{\"op\":\"dir.list\",\"path\":\"%s/file.txt\"", f.dir);
+    BM_CHECK_STR(tc_result(a, msg), "invalid");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"dir.list\",\"path\":\"tmp\""), "invalid");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"dir.list\",\"path\":7"), "bad_request");
+
+    /* Another sessions folder: everybody's state says so, and the lists and
+     * session.new by name go there. */
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"session.root\",\"dir\":\"tmp\""), "invalid");
+    snprintf(msg, sizeof msg, "{\"op\":\"session.root\",\"dir\":\"%s/nothing\"", f.dir);
+    BM_CHECK_STR(tc_result(a, msg), "not_found");
+    snprintf(msg, sizeof msg, "{\"op\":\"session.root\",\"dir\":\"%s\"", path);
+    BM_CHECK_STR(tc_result(a, msg), "ack");
+    tc_ws *both[2] = { a, b };
+    for (int i = 0; i < 2; i++) {
+        m = tc_wait(both[i], "state", 2000);
+        BM_CHECK_STR(tc_str(m, "session.root"), path);
+        bm_json_free(m);
+    }
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"session.new\",\"name\":\"here\""), "ack");
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"session.list\""), "ack");
+    m = tc_wait(b, "sessions", 2000);
+    BM_CHECK_STR(tc_str(m, "root"), path);
+    BM_CHECK_STR(tc_str(m, "sessions.0.name"), "here");
+    bm_json_free(m);
+    tc_ws *c = tc_ws_open(f.port, NULL);
+    BM_REQUIRE(c);
+    m = tc_wait(c, "hello", 2000);
+    BM_CHECK_STR(tc_str(m, "sessions_root"), path);
+    bm_json_free(m);
+
+    tc_ws_free(c);
+    tc_ws_free(a);
+    tc_ws_free(b);
+    teardown(&f);
+}
+
 BM_TEST_MAIN("server", BM_CASE(create_start_stop), BM_CASE(who_may_connect), BM_CASE(open_to_the_network),
-             BM_CASE(changes_reach_the_others), BM_CASE(pages_converge_under_load),
+             BM_CASE(changes_reach_the_others), BM_CASE(folders_and_the_sessions_root), BM_CASE(pages_converge_under_load),
              BM_CASE(lost_events_are_made_good), BM_CASE(silent_clients_are_dropped),
              BM_CASE(a_stuck_client_holds_up_nobody),
              BM_CASE(protocol_violations_close_the_connection), BM_CASE(half_open_connections),

@@ -18,10 +18,15 @@ const CARDS = [
   { id: "mock:PCH:0", name: "HDA Intel PCH: ALC287 Analog", in: 2, out: 2, rates: [44100, 48000, 96000, 192000], default: false, busy: true },
 ];
 const PORTS = [{ id: "mock:nanoKONTROL2:0", name: "nanoKONTROL2" }, { id: "mock:LaunchControl:0", name: "Launch Control XL" }];
+// The folders of the pretend disk, besides those of the sessions (and their parents).
+const FOLDERS = ["/home/user/Music/Stems", "/home/user/Documents", "/home/user/.cache", "/mnt/takes", "/tmp"];
 const NAMES = ["Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room", "Bass DI", "Bass amp", "Gtr L", "Gtr R", "Keys", "Lead vox", "Vox 2", "Talkback"];
 
 class Fail extends Error { constructor(code, msg) { super(msg); this.code = code; } }
 const copy = (x) => JSON.parse(JSON.stringify(x));
+// "/a/./b/../c/" -> "/a/c", by the text alone (as the daemon does)
+const normalise = (p) => "/" + p.split("/").reduce((a, s) => (s === ".." ? a.slice(0, -1) : s && s !== "." ? [...a, s] : a), []).join("/");
+const parentOf = (p) => (p === "/" ? null : p.slice(0, p.lastIndexOf("/")) || "/");
 
 export class MockServer {
   constructor({ tracks = 8, buses = 2, session = true, engine = true } = {}) {
@@ -42,9 +47,11 @@ export class MockServer {
     this.learn = null;
     this.t0 = performance.now();
     this.last = this.t0;
+    this.root = ROOT;                       // the sessions folder (session.root)
+    this.folders = new Set(FOLDERS);
     this.state = {
       op: "state", rev: 1,
-      session: session ? { open: true, name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal` } : { open: false, name: "", dir: "" },
+      session: session ? { open: true, name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, root: ROOT } : { open: false, name: "", dir: "", root: ROOT },
       engine: {
         running: false, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
         master: { device: "", in_channels: 0 }, extra: [{ device: CARDS[1].id, in_channels: 0 }], out: [0, 1], inputs: [], outputs: 0,
@@ -68,7 +75,9 @@ export class MockServer {
       { take: 2, start_ms: Date.now() - 25 * 3600e3, length: 48000 * (11 * 3600 + 1834), sample_rate: 48000, tracks: 8, recording: false, recovered: true },
       { take: 3, start_ms: Date.now() - 3 * 3600e3, length: 44100 * 61, sample_rate: 44100, tracks: 2, recording: false, recovered: false },
     ] : [];
-    this.tr = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, automation: true };
+    this.tr = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, automation: true, loop: false, loop_start: 0, loop_end: 0 };
+    this.muted = new Map();                 // key -> target: automation lanes that are not heard
+    this.looping = false;                   // the play that runs goes round the loop
     this.edits = new Map();                 // take -> Map(key -> value): changes to its mix
     this.sessions = [
       { name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, mtime_ms: Date.now() - 3 * 3600e3 },
@@ -97,7 +106,7 @@ export class MockServer {
       this.clients.add(sock);
       sock.onopen?.({});
       this.#send(sock, {
-        op: "hello", proto: PROTO, version: "mock", client: sock.id, limits: { ...DEFAULT_LIMITS }, sessions_root: ROOT,
+        op: "hello", proto: PROTO, version: "mock", client: sock.id, limits: { ...DEFAULT_LIMITS }, sessions_root: this.root,
       });
       this.#sendAll(sock);
     }, 20);
@@ -150,9 +159,12 @@ export class MockServer {
 
   // ---- messages
 
+  // A play loops when it is (now) before the loop's end.
+  #loopFrom() { this.looping = this.tr.loop && this.tr.frame < Math.min(this.tr.loop_end, this.tr.length); }
+
   #transport() {
     for (const t of this.state.tracks) t.source = this.tr.take && this.tr.state !== "recording" ? "take" : "live";
-    return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate };
+    return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate, muted_lanes: [...this.muted.values()] };
   }
   // The mix of the selected take: an invented recording (#recorded) and the edits.
   #takeMix() {
@@ -182,6 +194,13 @@ export class MockServer {
   }
   #midi() { return { op: "midi", learn: this.learn, mappings: this.mappings }; }
   #changed() { this.state.rev++; this.#broadcast(copy(this.state)); }
+  // Every folder of the pretend disk: those above, the sessions and the sessions folder, with their parents.
+  #allFolders() {
+    const all = new Set(["/"]);
+    for (let f of [...this.folders, this.root, ...this.sessions.map((s) => s.dir)]) for (; f && !all.has(f); f = parentOf(f)) all.add(f);
+    return all;
+  }
+  #isFolder(p) { return this.#allFolders().has(p); }
   #notice(level, msg) { this.#broadcast({ op: "notice", level, msg }); }
 
   #status() {
@@ -209,6 +228,8 @@ export class MockServer {
     this.engineFrame += dt * e.sample_rate;
     this.load = 0.07 + 0.01 * Math.sin(t / 3);
     if (this.tr.state !== "stopped") this.tr.frame += dt * e.sample_rate;
+    const end = Math.min(this.tr.loop_end, this.tr.length);
+    if (this.tr.state === "playing" && this.looping && end > this.tr.loop_start && this.tr.frame >= end) this.tr.frame = this.tr.loop_start + ((this.tr.frame - end) % (end - this.tr.loop_start));
     if (this.tr.state === "playing") {
       if (this.tr.frame >= this.tr.length) { this.#stop(); return; }
       if (this.tr.automation) this.#replay();
@@ -250,7 +271,7 @@ export class MockServer {
   // strip itself stays the user's.
   #heard(x) {
     if (this.tr.state !== "playing" || !this.tr.automation) return x;
-    const of = (p) => this.#takeValue(`track:${x.id}:${p}`).v;
+    const of = (p) => { const key = `track:${x.id}:${p}`; return this.muted.has(key) ? x[p] : this.#takeValue(key).v; };
     return { ...x, gain: of("gain"), pan: of("pan") ?? x.pan, mute: !!of("mute"), solo: !!of("solo") };
   }
 
@@ -290,6 +311,7 @@ export class MockServer {
     }
     const m = this.mappings.find((x) => x.cc === cc && x.channel === channel && (x.port === port || x.port === ""));
     if (!m) return;
+    if (!this.tr.automation && !this.tr.take && this.tr.state === "stopped") return;       // AUTOMATION off in LIVE: controllers do nothing
     const v = m.p === "gain" || m.p === "send" ? this.taper.toDb(value / 127) : m.p === "pan" ? clamp((value - 64) / 63, -1, 1) : value >= 64 ? 1 : 0;
     this.change(keyTarget(paramKey(m)), v, "midi");
   }
@@ -426,6 +448,7 @@ export class MockServer {
       if (t.sample_rate !== this.state.engine.sample_rate) throw new Fail("unsupported", `take ${t.take} was recorded at ${t.sample_rate} Hz`);
       if (m.from !== undefined) this.tr.frame = m.from;
       this.tr.state = "playing";
+      this.#loopFrom();
       this.#broadcast(this.#transport());
     },
     "transport.stop": () => { this.#stop(); },
@@ -433,10 +456,28 @@ export class MockServer {
       if (this.tr.state === "recording") throw new Fail("state", "not while recording");
       if (!this.tr.take) throw new Fail("not_found", "no take is selected");
       this.tr.frame = clamp(m.frame, 0, this.tr.length);
+      this.#loopFrom();
       this.#broadcast(this.#transport());
       this.#broadcast(this.#takeMix());
     },
-    "transport.set": (m) => { this.tr.automation = !!m.automation; this.#broadcast(this.#transport()); },
+    "transport.set": (m) => {
+      const loop = m.loop ?? this.tr.loop, a = m.loop_start ?? this.tr.loop_start, b = m.loop_end ?? this.tr.loop_end;
+      if (m.automation === undefined && m.loop === undefined && m.loop_start === undefined && m.loop_end === undefined) throw new Fail("bad_request", "give \"automation\" or the loop");
+      if ((loop || m.loop_start !== undefined || m.loop_end !== undefined) && !(b - a >= this.state.engine.sample_rate / 100)) throw new Fail("invalid", "a loop ends after it starts and lasts at least 10 ms");
+      if (m.automation !== undefined) this.tr.automation = !!m.automation;
+      Object.assign(this.tr, { loop, loop_start: a, loop_end: b });
+      this.#loopFrom();
+      this.#broadcast(this.#transport());
+    },
+    "lane.mute": (m) => {
+      const key = paramKey(m), x = keyTarget(key);
+      if (!isTakeKey(key)) throw new Fail("invalid", `"${m.p}" has no automation lane`);
+      if (!stateValues(this.state).has(key)) throw new Fail("not_found", `no ${m.t} with id ${m.id}`);
+      if (m.v ? this.muted.has(key) : !this.muted.has(key)) return;
+      if (m.v) this.muted.set(key, x); else this.muted.delete(key);
+      this.#broadcast(this.#transport());
+    },
+    "lanes.unmute": () => { if (!this.muted.size) return; this.muted.clear(); this.#broadcast(this.#transport()); },
     "take.select": (m) => {
       this.#stopped();
       const t = this.takes.find((x) => x.take === m.take);
@@ -496,20 +537,41 @@ export class MockServer {
       this.#broadcast(this.#midi());
     },
 
-    "session.list": (m, c) => { this.#send(c, { op: "sessions", root: ROOT, sessions: this.sessions }); },
+    "session.list": (m, c) => { this.#send(c, { op: "sessions", root: this.root, sessions: this.sessions.filter((s) => parentOf(s.dir) === this.root) }); },
+    "session.root": (m) => {
+      if (typeof m.dir !== "string") throw new Fail("bad_request", "\"dir\" is missing");
+      if (!m.dir.startsWith("/")) throw new Fail("invalid", "\"dir\" must be an absolute path");
+      const dir = normalise(m.dir);
+      if (!this.#isFolder(dir)) throw new Fail("not_found", "there is no such folder");
+      this.root = dir;
+      this.state.session.root = dir;
+      this.#changed();
+    },
+    "dir.list": (m, c) => {
+      if (m.path !== undefined && typeof m.path !== "string") throw new Fail("bad_request", "\"path\" must be a string");
+      if (m.path !== undefined && !m.path.startsWith("/")) throw new Fail("invalid", "\"path\" must be an absolute path");
+      const path = m.path === undefined ? this.root : normalise(m.path);
+      if (!this.#isFolder(path)) throw new Fail("not_found", "there is no such folder");
+      const sessions = new Set(this.sessions.map((s) => s.dir)), names = new Set();
+      for (const f of this.#allFolders()) if (parentOf(f) === path && f !== "/") names.add(f.slice(path.length + (path === "/" ? 0 : 1)));
+      const dirs = [...names].filter((n) => !n.startsWith(".")).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+        .map((name) => ({ name, session: sessions.has(path === "/" ? `/${name}` : `${path}/${name}`) }));
+      setTimeout(() => this.#send(c, { op: "dirs", path, parent: parentOf(path), home: "/home/user", root: this.root, dirs, more: false }), 0);
+    },
     "session.new": (m) => {
       this.#stopped();
       if (!m.name && !m.dir) throw new Fail("bad_request", "name or dir is needed");
       if (m.name?.includes("/") || (m.dir && !m.dir.startsWith("/"))) throw new Fail("invalid", "a name cannot contain a slash");
-      const dir = m.dir || `${ROOT}/${m.name}`, name = dir.split("/").pop();
+      const dir = m.dir ? normalise(m.dir) : `${this.root}/${m.name}`, name = dir.split("/").pop();
       if (this.sessions.some((s) => s.dir === dir)) throw new Fail("exists", `${dir} already holds something`);
       this.sessions.unshift({ name, dir, mtime_ms: Date.now() });
-      this.state.session = { open: true, name, dir };
+      this.state.session = { open: true, name, dir, root: this.root };
       if (m.sample_rate) this.state.engine.sample_rate = m.sample_rate;
       if (m.bit_depth) this.state.engine.bit_depth = m.bit_depth;
       this.takes = [];
-      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });
       this.edits.clear();
+      this.muted.clear();
       this.#changed();
       this.#broadcast({ op: "takes", takes: this.takes });
       this.#broadcast(this.#transport());
@@ -519,10 +581,11 @@ export class MockServer {
       this.#stopped();
       const s = this.sessions.find((x) => x.dir === m.dir);
       if (!s) throw new Fail("not_found", `${m.dir} is not a session`);
-      this.state.session = { open: true, name: s.name, dir: s.dir };
+      this.state.session = { open: true, name: s.name, dir: s.dir, root: this.root };
       this.takes = [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
-      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });
       this.edits.clear();
+      this.muted.clear();
       this.#changed();
       this.#broadcast(this.#midi());
       this.#broadcast(this.#transport());
@@ -533,7 +596,7 @@ export class MockServer {
     "session.save": () => { if (!this.state.session.open) throw new Fail("state", "no session is open"); },
     "session.close": () => {
       this.#stopped();
-      this.state.session = { open: false, name: "", dir: "" };
+      this.state.session = { open: false, name: "", dir: "", root: this.root };
       // The session's strips and bindings go with it: the default mixer, as the daemon's.
       Object.assign(this.state, { tracks: [], buses: [], master: { gain: 0, mute: false } });
       this.nextId = 1;
@@ -541,8 +604,9 @@ export class MockServer {
       this.mappings = [];
       this.learn = null;
       this.takes = [];
-      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });
       this.edits.clear();
+      this.muted.clear();
       this.#changed();
       this.#broadcast(this.#midi());
       this.#broadcast({ op: "takes", takes: [] });

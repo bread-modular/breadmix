@@ -48,7 +48,11 @@ typedef struct bm_app_config {
     bm_audio_backend *audio;         /* required; not owned */
     bm_midi_backend  *midi;          /* may be NULL; not owned */
     const char       *sessions_root; /* where sessions live by default; */
-                                     /* NULL = "<home>/BreadMix" */
+                                     /* NULL = the one in root_file, or */
+                                     /* else "<home>/BreadMix" */
+    const char       *root_file;     /* remembers the sessions root chosen */
+                                     /* with bm_app_set_sessions_root     */
+                                     /* across restarts; NULL = nowhere   */
 } bm_app_config;
 
 /* Creates the controller with an empty default model (bm_model_init) and
@@ -159,6 +163,9 @@ typedef struct bm_transport_info {
     uint32_t    recording_take; /* number of the take being recorded, or 0 */
     uint32_t    sample_rate;
     bool        automation_replay;
+    uint32_t    lanes_muted;    /* how many automation lanes are muted     */
+                                /* (bm_app_get_muted_lanes)                */
+    uint32_t    lanes_rev;      /* changes whenever they change            */
     /* Added by phase (g): the session timeline (bm_transport.h).  `frame`
      * counts within a take; `take_start + frame` is the same position on
      * the timeline. */
@@ -166,6 +173,9 @@ typedef struct bm_transport_info {
                                 /* transport is on: the one being recorded    */
                                 /* while recording, else the selected one     */
     bm_frames_t timeline_end;   /* end of the last take on the timeline       */
+    /* The loop (bm_app_set_loop), in frames of the selected take. */
+    bool        loop;
+    bm_frames_t loop_start, loop_end;
 } bm_transport_info;
 
 void bm_app_get_transport(bm_app *app, bm_transport_info *out);
@@ -256,8 +266,59 @@ int bm_app_take_undo(bm_app *app, uint32_t take_number);
 int bm_app_take_redo(bm_app *app, uint32_t take_number);
 
 /* Whether a take is heard with its automation (default on), from the next
- * play or seek.  The model's values never follow the automation. */
+ * play or seek.  The model's values never follow the automation.  Off, it
+ * also keeps MIDI controllers away from the mixer while the page is LIVE:
+ * no take selected, transport stopped.  While recording and in a take they
+ * move it as always. */
 int bm_app_set_automation_replay(bm_app *app, bool on);
+
+/* ---- muted automation lanes ------------------------------------------------
+ *
+ * A muted lane is a parameter whose automation is not heard while a take
+ * plays with its automation: neither its recorded values nor its edit.  It
+ * follows its control instead, as if the take had none for it.  Heard at
+ * once while a take plays.  The mutes are the same for every take; they
+ * last until they are taken back (bm_app_lanes_unmute) or the session is
+ * closed, and are not saved.  Each change queues a BM_APP_EVT_TRANSPORT.
+ */
+typedef struct bm_lane {
+    uint8_t  strip_kind;       /* bm_strip_kind */
+    uint8_t  param;            /* bm_param, one that is automatable */
+    uint32_t strip_id;         /* 0 for the master */
+    uint32_t bus_id;           /* BM_PARAM_SEND: the bus; else 0 */
+} bm_lane;
+
+#define BM_LANES_MAX BM_TAKE_VALUES_MAX
+
+/* BM_ERR_NOT_FOUND for an unknown strip or bus, BM_ERR_INVALID for a
+ * parameter that has no lane (not automatable, or not on this strip). */
+int bm_app_lane_mute(bm_app *app, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                     uint32_t bus_id, bool muted);
+/* Every lane is heard again. */
+int bm_app_lanes_unmute(bm_app *app);
+/* The muted lanes of strips that exist, at most `max`; returns how many. */
+int bm_app_get_muted_lanes(bm_app *app, bm_lane *out, int max);
+
+/*
+ * Loop playback, as in a DAW's arrangement: with the loop on, a play that
+ * begins before `end` goes back to `start` whenever it reaches `end`, until
+ * it is stopped; it never stops by itself.  One that begins at or after
+ * `end` plays on to the end of the take.  Frames of the selected take; an
+ * `end` beyond the take is its end.  BM_FRAME_NOW for `start` or `end`
+ * keeps the one there is (to switch the loop on or off alone).  The loop
+ * is kept when another take is selected and forgotten with the session.
+ *
+ * A play that runs goes on from where it is with the change, as after a
+ * seek, when it loops or would loop from there; otherwise the change counts
+ * from the next play.  At the loop's end the take fades out over
+ * BM_PLAYBACK_CUT_FADE_MS and in again at its start, and every parameter
+ * the loop's automation changes goes back to its value at the start.
+ *
+ * BM_ERR_INVALID when a new loop, or one that is switched on, is shorter
+ * than BM_LOOP_MIN_MS (end <= start included).
+ */
+#define BM_LOOP_MIN_MS 10u
+int bm_app_set_loop(bm_app *app, bool on, bm_frames_t start, bm_frames_t end);
 
 /* ---- the mix of the selected take -----------------------------------------
  *
@@ -315,8 +376,16 @@ int bm_app_take_reset(bm_app *app);
  * Transport must be stopped.  Each success queues a BM_APP_EVT_STATE.
  */
 
-/* The default directory for sessions (config or "<home>/BreadMix"). */
-const char *bm_app_sessions_root(bm_app *app);
+/* The default directory for sessions (config, root_file or
+ * "<home>/BreadMix"), copied into `out` (BM_PATH_LEN is enough). */
+void bm_app_get_sessions_root(bm_app *app, char *out, size_t outlen);
+
+/* Makes `dir`, an absolute path of an existing directory, the sessions
+ * root, and writes it to the config's root_file (a failure there is a
+ * notice, not an error).  Allowed at any time: it only changes where
+ * sessions are made by name and listed.  Queues BM_APP_EVT_STATE.
+ * BM_ERR_INVALID (relative, too long, not a directory), BM_ERR_NOT_FOUND. */
+int bm_app_set_sessions_root(bm_app *app, const char *dir);
 
 /* Creates a session directory from the current model with the given format
  * and makes it the open session.  `dir` absolute, or a bare name that is

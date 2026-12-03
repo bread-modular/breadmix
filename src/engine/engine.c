@@ -50,6 +50,7 @@ typedef struct rt_auto {
     uint16_t skip;                /* the replay does not reach it        */
     uint16_t edited;              /* the take's value is edit[], always  */
     uint16_t replayed;            /* take[] is from this play            */
+    uint16_t muted;               /* BM_CTL_LANE_MUTE: never held        */
     float    user[AUTO_PARAMS];   /* where the control stands: the mixer */
                                   /* has this one unless it is held      */
     float    edit[AUTO_PARAMS];   /* BM_CTL_TAKE_PARAM                   */
@@ -78,6 +79,11 @@ struct bm_engine {
     uint32_t     state;                    /* bm_transport_state */
     bm_frames_t  pos;                      /* take frame of the next block */
     uint32_t     epoch;                    /* of the current / last play */
+    /* The loop (BM_CTL_TRANSPORT_LOOP): the one for the next play, and the
+     * one of the play that runs (end 0 = none).  While a play loops, `pos`
+     * counts the play's frames on; rt_take_frame is the take frame. */
+    bm_frames_t  loop_next_start, loop_next_end;
+    bm_frames_t  loop_start, loop_end;
     bool         stopping;                 /* playing out the fade before a stop */
     uint32_t     stop_left;                /* frames of it left */
     bool         stop_keep;                /* ... and a play follows it */
@@ -220,6 +226,8 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
     e->out_right = 1;
     e->state = BM_TRANSPORT_STOPPED;
     e->pos = 0;
+    e->loop_next_start = e->loop_next_end = 0;
+    e->loop_start = e->loop_end = 0;
     e->rec_n = 0;
     e->meter_count = 0;
     e->load_avg = 0.0f;
@@ -287,6 +295,13 @@ void bm_engine_reset_load_peak(bm_engine *e)
 /* ------------------------------------------------------------------------
  * Realtime thread
  * --------------------------------------------------------------------- */
+
+/* Where in the take the transport is: what is reported, as opposed to
+ * `pos`, which a looping play counts on with. */
+static bm_frames_t rt_take_frame(const bm_engine *e)
+{
+    return bm_loop_take_frame(e->pos, e->loop_start, e->loop_end);
+}
 
 /* An event the control side can do without (a replayed parameter change):
  * dropped and counted when the event queue is full. */
@@ -357,6 +372,10 @@ static void rt_transport_event(bm_engine *e, bm_frames_t engine_frame,
  * with its own value; the replay of that parameter goes on unheard, so that
  * an edit that is taken back leads to where the automation is by then.
  *
+ * A muted lane (BM_CTL_LANE_MUTE) is never held: its parameter follows the
+ * hand as if the take had no automation for it.  Its replay goes on unheard,
+ * so that a lane that is heard again goes to where the automation is.
+ *
  * A strip that appears in a slot during a play has no part in the take:
  * what is still queued for the slot is skipped until the next play.
  */
@@ -415,7 +434,7 @@ static void rt_auto_begin(bm_engine *e, bm_strip_kind kind, uint16_t slot, rt_au
     a->skip = 0;
     a->replayed = 0;
     for (int i = 0; a->edited && i < AUTO_PARAMS; i++) {
-        if (!(a->edited & (1u << i))) continue;
+        if (!(a->edited & (1u << i)) || (a->muted & (1u << i))) continue;
         a->held |= (uint16_t)(1u << i);
         rt_auto_put(e, kind, slot, i, a->edit[i]);
     }
@@ -431,15 +450,43 @@ static void rt_take_param(bm_engine *e, const bm_ctl_msg *m)
     if (m->aux) {
         a->edited |= bit;
         a->edit[i] = m->value.f;
-        if (!playing) return;
+        if (!playing || (a->muted & bit)) return;
         a->held |= bit;
         rt_auto_put(e, (bm_strip_kind)m->strip_kind, m->strip, i, a->edit[i]);
     } else if (a->edited & bit) {
         a->edited &= (uint16_t)~bit;
-        if (!playing) return;
+        if (!playing || (a->muted & bit)) return;
         const bool take = (a->replayed & bit) != 0;
         if (!take) a->held &= (uint16_t)~bit;
         rt_auto_put(e, (bm_strip_kind)m->strip_kind, m->strip, i, take ? a->take[i] : a->user[i]);
+    }
+}
+
+static void rt_lane_mute(bm_engine *e, const bm_ctl_msg *m)
+{
+    const int i = rt_auto_index(m);
+    rt_auto *a = i >= 0 ? rt_auto_of(e, m) : NULL;
+    if (!a) return;
+    const uint16_t bit = (uint16_t)(1u << i);
+    const bool playing = e->state == BM_TRANSPORT_PLAYING;
+    const bm_strip_kind kind = (bm_strip_kind)m->strip_kind;
+    if (m->aux) {
+        if (a->muted & bit) return;
+        a->muted |= bit;
+        if (!(a->held & bit)) return;
+        a->held &= (uint16_t)~bit;
+        rt_auto_put(e, kind, m->strip, i, a->user[i]);
+    } else {
+        if (!(a->muted & bit)) return;
+        a->muted &= (uint16_t)~bit;
+        if (!playing || (a->skip & bit)) return;
+        if (a->edited & bit) {
+            a->held |= bit;
+            rt_auto_put(e, kind, m->strip, i, a->edit[i]);
+        } else if (a->replayed & bit) {
+            a->held |= bit;
+            rt_auto_put(e, kind, m->strip, i, a->take[i]);
+        }
     }
 }
 
@@ -452,7 +499,7 @@ static void rt_stop(bm_engine *e, bm_frames_t engine_frame, bool by_itself)
     e->stopping = false;
     e->stop_left = 0;
     e->stop_keep = false;
-    rt_transport_event(e, engine_frame, e->pos, by_itself);
+    rt_transport_event(e, engine_frame, rt_take_frame(e), by_itself);
 }
 
 /* The track in a slot is no more: its routing and its fades go. */
@@ -481,12 +528,13 @@ static void rt_report_replayed(bm_engine *e, const bm_ctl_msg *m)
 {
     bm_ctl_msg ev = *m;
     ev.type = BM_EVT_PARAM;
-    ev.frame = e->pos;
+    ev.frame = rt_take_frame(e);
     rt_event(e, &ev);
 }
 
 /* Applies one message before a block is processed.  `engine_frame` is the
- * frame of that block's first sample, e->pos its take frame. */
+ * frame of that block's first sample, e->pos its take frame (in a play
+ * that loops: the play's own count, which the timed queue is stamped with). */
 static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame)
 {
     switch (m->type) {
@@ -633,6 +681,7 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         }
         e->state = BM_TRANSPORT_RECORDING;
         e->pos = 0;
+        e->loop_start = e->loop_end = 0;
         rt_transport_event(e, engine_frame, 0, false);
         break;
 
@@ -643,6 +692,12 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         e->stop_keep = false;
         e->pos = m->data.u64;
         e->epoch = m->aux;
+        /* The loop counts when the play begins before its end. */
+        e->loop_start = e->loop_end = 0;
+        if (e->loop_next_end > e->loop_next_start && e->pos < e->loop_next_end) {
+            e->loop_start = e->loop_next_start;
+            e->loop_end = e->loop_next_end;
+        }
         /* What the play before this one held is the user's again, unless
          * this one has it too: the take's values of the new place come from
          * the timed queue in this same block, before a sample is mixed. */
@@ -679,10 +734,20 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         rt_take_param(e, m);
         break;
 
+    case BM_CTL_TRANSPORT_LOOP:
+        /* For the next play; the one that runs keeps its own. */
+        e->loop_next_start = m->data.u64;
+        e->loop_next_end = ((bm_frames_t)m->value.u << 32) | m->aux;
+        break;
+
     case BM_CTL_TAKE_CLEAR:
-        for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) e->auto_track[s].edited = 0;
-        for (uint32_t k = 0; k < BM_MAX_BUSES; k++) e->auto_bus[k].edited = 0;
-        e->auto_master.edited = 0;
+        for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) e->auto_track[s].edited = e->auto_track[s].muted = 0;
+        for (uint32_t k = 0; k < BM_MAX_BUSES; k++) e->auto_bus[k].edited = e->auto_bus[k].muted = 0;
+        e->auto_master.edited = e->auto_master.muted = 0;
+        break;
+
+    case BM_CTL_LANE_MUTE:
+        rt_lane_mute(e, m);
         break;
 
     default:
@@ -724,10 +789,11 @@ static void rt_drain_timed(bm_engine *e, bm_frames_t engine_frame, uint32_t nfra
         const int i = rt_auto_index(&m);
         rt_auto *a = i >= 0 ? rt_auto_of(e, &m) : NULL;
         if (!a || (a->skip & (1u << i))) continue;   /* not the take's */
-        a->held |= (uint16_t)(1u << i);
         a->replayed |= (uint16_t)(1u << i);
         a->take[i] = m.value.f;
         m.origin = BM_ORIGIN_AUTOMATION;
+        if (a->muted & (1u << i)) { rt_report_replayed(e, &m); continue; }
+        a->held |= (uint16_t)(1u << i);
         if (a->edited & (1u << i)) rt_report_replayed(e, &m);
         else rt_apply(e, &m, engine_frame);
     }
@@ -868,7 +934,7 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
         }
         sn->frame = blk->frame + n;
         sn->transport_state = e->state;
-        sn->transport_frame = e->state == BM_TRANSPORT_STOPPED ? 0 : e->pos;
+        sn->transport_frame = e->state == BM_TRANSPORT_STOPPED ? 0 : rt_take_frame(e);
         sn->reserved = 0;
         /* Full ring = nobody is watching: drop the snapshot. */
         (void)bm_ring_write(e->meter_ring, sn, sizeof *sn);
@@ -878,7 +944,7 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
     atomic_store_explicit(&e->st_frames, blk->frame + n, memory_order_relaxed);
     atomic_fetch_add_explicit(&e->st_blocks, 1, memory_order_relaxed);
     atomic_store_explicit(&e->st_transport_state, e->state, memory_order_relaxed);
-    atomic_store_explicit(&e->st_transport_frame, e->pos, memory_order_relaxed);
+    atomic_store_explicit(&e->st_transport_frame, rt_take_frame(e), memory_order_relaxed);
 
     const float load = e->period_ns ? (float)(bm_time_ns() - t0) / (float)e->period_ns : 0.0f;
     e->load_avg += 0.05f * (load - e->load_avg);

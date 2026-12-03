@@ -133,7 +133,8 @@ reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
 
 ```json
 {"op":"state","rev":17,
- "session":{"open":true,"name":"Friday rehearsal","dir":"/home/user/BreadMix/Friday rehearsal"},
+ "session":{"open":true,"name":"Friday rehearsal","dir":"/home/user/BreadMix/Friday rehearsal",
+            "root":"/home/user/BreadMix"},
  "engine":{"running":true,"backend":"alsa",
            "sample_rate":48000,"bit_depth":24,"block_frames":256,
            "master":{"device":"alsa:Scarlett18i20:0","in_channels":0},
@@ -156,6 +157,8 @@ reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
 
 - `rev`: the model's revision. It changes with every `state`; meter frames
   carry it (section 6).
+- `session.root`: the sessions folder (`hello.sessions_root` is the one at
+  connect time); `session.root` changes it.
 - `tracks` and `buses` are in display order, left to right.
 - `engine.master`, `extra`, `out`, `sample_rate`, `bit_depth`,
   `block_frames` are the settings (`bm_settings`); `device` `""` means the
@@ -202,8 +205,13 @@ solos are heard, and the values of `state` and `param` stay the user's. A parame
 controller moves meanwhile is stored and sent to the other clients as
 always, but if the take has automation for it the change is not heard until
 the play ends; then the mixer goes to the values the controls have. A
-parameter the take has no automation for is heard at once. A seek or
+parameter the take has no automation for is heard at once, and so is one
+whose lane is muted (4.4). A seek or
 `take.select` with the transport stopped changes no parameter.
+
+With `automation` off (4.4), no take selected and the transport stopped
+(LIVE), MIDI controllers change no parameter: no `param` with `src`
+`"midi"` comes. Learn (5.5) works as always.
 
 The server does **not** send a `param` back to the connection that caused it
 (a fader being dragged must not be fought by its own echo), with one
@@ -220,7 +228,9 @@ every meter frame.
 {"op":"transport","state":"playing","frame":480000,
  "take":4,"length":13824000,"recording_take":0,
  "sample_rate":48000,"automation":true,
- "take_start":41472000,"timeline_end":55296000}
+ "muted_lanes":[{"t":"track","id":3,"p":"gain"}],
+ "take_start":41472000,"timeline_end":55296000,
+ "loop":true,"loop_start":96000,"loop_end":480000}
 ```
 
 - `state`: `"stopped"`, `"recording"`, `"playing"`. It is what the transport
@@ -231,13 +241,25 @@ every meter frame.
   `transport_frame` of the meter frames, section 6).
 - `take`: the selected take's number, `0` = none (LIVE); `length` its frames.
 - `recording_take`: the number of the take being recorded, else `0`.
-- `automation`: whether a take is heard with its automation (4.3).
+- `automation`: whether a take is heard with its automation (4.3). Off, it
+  also keeps MIDI controllers from moving the mixer in LIVE (4.3).
+- `muted_lanes`: the automation lanes that are muted (`lane.mute`, 5.4),
+  addressed as in 4.3: while a take plays with `automation` on, neither the
+  recorded values of such a parameter nor its edit (4.11) are heard, but its
+  live value, as if the take had no automation for it. The same for every
+  take; empty after a session is opened or closed. Lanes of strips that no
+  longer exist are not listed. (Added later; a client that does not know it
+  takes every lane as heard.)
 - `take_start`: where frame 0 of `take` (while recording: of
   `recording_take`) lies on the session timeline; `take_start` + the take
   frame is the position on the timeline. `timeline_end`: where the last
   take ends. The timeline is the one of 9.1: takes end to end in ascending
   number, in frames of the session's sample rate. (Added in phase g; a
   client that does not know them loses nothing.)
+- `loop`, `loop_start`, `loop_end`: the loop (`transport.set`, 5.4): whether
+  it is on, and its frames in the selected take (`loop_end` not included).
+  `0`, `0` while there has been none in this session. A `loop_end` beyond the
+  take stands for its end. (Added with loop playback.)
 
 ### 4.5 `midi`
 
@@ -350,7 +372,23 @@ be read.
 `pos`: where the take starts on the session timeline (as `pos` in 9.1;
 added in phase g).
 
-`sessions` is newest first, `takes` in ascending number. `recovered`: the
+`sessions` is newest first, `takes` in ascending number.
+
+`dirs` answers `dir.list`, to the asking client only: the folders in `path`,
+for the page's folder picker.
+
+```json
+{"op":"dirs","path":"/home/user","parent":"/home","home":"/home/user","root":"/home/user/BreadMix",
+ "dirs":[{"name":"BreadMix","session":false},{"name":"Gig","session":true}],"more":false}
+```
+
+`path` is absolute, without `.`, `..` and doubled slashes (taken out by the
+text, as a page walks); `parent` is `null` at `/`. `dirs` are by name, upper
+and lower case alike; folders whose name begins with a dot, is not UTF-8 or
+holds control characters are left out, and files are never listed.
+`session`: the folder holds a `session.json`. At most 2000 folders; `more` is
+`true` when there were more. `home` and `root` are the daemon's home and
+sessions folder, for shortcuts. `recovered`: the
 take was cut short by a crash and repaired (its end is missing).
 `recording`: unfinished and not yet repaired, or being recorded now.
 
@@ -466,7 +504,9 @@ settings fails, the old settings are restored and the engine runs on.
 | `transport.play` | `from`? (frame; default: where it stopped) | `bm_app_play` | `transport` (playing) |
 | `transport.stop` | — | `bm_app_stop` | `transport` (stopped), after a recording also `takes` |
 | `transport.seek` | `frame` (of the selected take), or `timeline` (a frame of the session timeline; selects the take that lies there) | `bm_app_seek`, `bm_app_seek_timeline` | `transport`, `take_mix` |
-| `transport.set` | `automation` (boolean) | `bm_app_set_automation_replay` | `transport` |
+| `transport.set` | any of: `automation` (boolean); `loop` (boolean), `loop_start`, `loop_end` (frames of the selected take) | `bm_app_set_automation_replay`, `bm_app_set_loop` | `transport` |
+| `lane.mute` | `t`, `id`, `p`, `bus`? (as `param`; `p` one of `gain`, `pan`, `mute`, `solo`, `send`), `v` (boolean, or 0 / 1) | `bm_app_lane_mute` | `transport` |
+| `lanes.unmute` | — | `bm_app_lanes_unmute` | `transport` |
 | `take.select` | `take` | `bm_app_take_select` | `transport`, `take_mix` |
 | `take.param` | `t`, `id`, `p`, `bus`?, `v` (as `param`) | `bm_app_take_set_param` | `take_param` (to the others) |
 | `take.reset` | `t`, `id`, `p`, `bus`? of one edit; nothing = all of them | `bm_app_take_reset_param`, `bm_app_take_reset` | `take_param` / `take_mix` |
@@ -478,10 +518,12 @@ settings fails, the old settings are restored and the engine runs on.
 
 Errors: `state` (engine not running; recording while playing or playing
 while recording: there is no overdubbing; no session open for `record`),
-`invalid` (`record` with no armed track), `not_found` (no such take, or no
+`invalid` (`record` with no armed track; a loop shorter than 10 ms, or
+`loop` true with no loop set), `not_found` (no such take, or no
 take selected), `no_space`, `unsupported` (take of another sample rate than
 the engine runs at: it is refused, not converted), `bad_request` (`seek`
-with both or neither of `frame` and `timeline`).
+with both or neither of `frame` and `timeline`; `set` with none of its
+members, or one that is not a boolean).
 
 `take.param` edits the mix of the selected take (4.11), at any time but
 while recording (`state`). It never touches the live mixer, and no MIDI
@@ -556,6 +598,20 @@ that follows a command shows the wanted state at once.
   silence for the gap (`status.play`), never a blocked audio thread.
 - What was deleted (`take.cut`) plays as silence; what is left fades out over
   5 ms before it and in over 5 ms behind it.
+- **The loop** (`transport.set` with `loop`, `loop_start`, `loop_end`; a
+  member left out stays as it is). With `loop` true, a play that starts
+  before `loop_end` goes back to `loop_start` every time it reaches
+  `loop_end` and never stops by itself; one that starts at or after
+  `loop_end` plays to the end of the take. The position in the meter frames
+  is the take frame, so it goes back too. At the seam the take fades out
+  over 5 ms and in over 5 ms, and every parameter the loop's automation
+  moves goes back to its value at `loop_start` (a `param` with `src`
+  `"auto"`, as any replayed move). A change while the take plays is a seek to
+  where it is when the play loops, or would loop from there; else it counts
+  from the next play. A stop leaves the position where the play was. The loop
+  is one for the session (the same frames whichever take is selected), is not
+  saved, and is forgotten when another session is opened, made or closed. A
+  recording never loops.
 
 ### 5.5 MIDI
 
@@ -600,11 +656,18 @@ server accepts any parameter of section 4.3 except `source` and `arm`.
 | `session.open` | `dir` | `bm_app_session_open` | `state`, `midi`, `transport`, `takes`; a `notice` if takes were repaired |
 | `session.save` | — | `bm_app_session_save` | — |
 | `session.close` | — | `bm_app_session_close` | `state`, `midi`, `takes` |
+| `session.root` | `dir` (absolute path of an existing folder) | `bm_app_set_sessions_root` | `state` (to everyone) |
+| `dir.list` | `path`? (absolute; default the sessions folder, or home while that does not exist) | — (the server reads the folder) | `dirs` (to the asking client) |
 
 Errors: `state` (transport not stopped; `save` with no session open),
 `exists` (`new`: the directory already holds something), `not_found`,
 `access`, `invalid` (a `name` with a slash, a relative `dir`),
-`bad_request` (neither `name` nor `dir`).
+`bad_request` (neither `name` nor `dir`). `session.root` and `dir.list`:
+`not_found` (no such folder), `invalid` (not a folder, a relative path),
+`access` (`dir.list`: the daemon may not read it). `session.root` is
+allowed at any time, also while recording: it only changes where `new` by
+`name` and `session.list` look. The daemon remembers it across restarts
+(`~/.config/breadmix/sessions-root`) unless started with `--sessions`.
 
 The session is also saved without being asked: when a take starts, when it
 stops, when the session is closed, when another one is opened or made, and when
@@ -731,7 +794,7 @@ does where the text above leaves room, so that a client can rely on it.
 - What waits for a slow client: a newer `state`, `transport`, `midi`,
   `devices`, `status`, `takes` or `param` (of the same parameter) replaces an
   older one that has not been started, and takes the place at the end.
-  `ack`, `error`, `notice`, `sessions` and `pong` are never dropped. A client
+  `ack`, `error`, `notice`, `sessions`, `dirs` and `pong` are never dropped. A client
   with more than 2 MiB waiting, or that takes nothing for 30 s, is
   disconnected.
 - Meter frames that are not sent one for one (more than 30 a second) are

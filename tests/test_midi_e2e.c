@@ -43,7 +43,7 @@ static bool setup(fixture *f)
     d.in_channels[0] = TRACKS;
     f->audio = bm_audio_dummy_create(&d);
     f->midi = bm_midi_dummy_create();
-    bm_app_config ac = { f->audio, f->midi, f->dir };
+    bm_app_config ac = { f->audio, f->midi, f->dir, NULL };
     f->app = bm_app_create(&ac);
     if (!f->app) return false;
     for (int i = 0; i < TRACKS; i++) {
@@ -616,10 +616,77 @@ BM_TEST(a_catch_does_not_cross_into_another_session)
     bm_fs_set_fault_hook(NULL, NULL);
 }
 
+/* ---- AUTOMATION and the lanes -------------------------------------------- */
+
+/* AUTOMATION off while LIVE: a controller moves nothing (learn still
+ * works).  On again, it does.  The muted lanes are in `transport`. */
+BM_TEST(automation_off_keeps_controllers_out_of_live)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    char t[200];
+    snprintf(t, sizeof t, "\"t\":\"track\",\"id\":%u,\"p\":\"gain\"", (unsigned)f.track[0]);
+    bm_json_free(learn(&f, t, 0, 7));
+
+    BM_CHECK_STR(tc_result(f.w, "{\"op\":\"transport.set\",\"automation\":false"), "ack");
+    bm_json *m = tc_wait(f.w, "transport", 5000);
+    BM_REQUIRE(m);
+    BM_CHECK(bm_json_typeof(bm_json_get(m, "automation")) == BM_JSON_BOOL &&
+             !bm_json_bool(bm_json_get(m, "automation"), true));
+    bm_json_free(m);
+    cc(&f, 0, 7, 127);
+    m = tc_wait(f.w, "param", 300);
+    BM_CHECK(m == NULL);
+    bm_json_free(m);
+    bm_model *model = malloc(sizeof *model);
+    BM_REQUIRE(model);
+    bm_app_get_model(f.app, model);
+    BM_CHECK_NEAR(model->tracks[0].gain_db, 0.0, 0);
+
+    /* Learn is not a move: it works. */
+    snprintf(t, sizeof t, "\"t\":\"track\",\"id\":%u,\"p\":\"gain\"", (unsigned)f.track[1]);
+    m = learn(&f, t, 0, 8);
+    BM_CHECK_EQ_U(n_mappings(m), 2);
+    bm_json_free(m);
+
+    BM_CHECK_STR(tc_result(f.w, "{\"op\":\"transport.set\",\"automation\":true"), "ack");
+    cc(&f, 0, 7, 127);
+    m = tc_wait(f.w, "param", 5000);
+    BM_REQUIRE(m);
+    BM_CHECK_STR(tc_str(m, "src"), "midi");
+    BM_CHECK_NEAR(tc_num(m, "v"), 12.0, 1e-3);
+    bm_json_free(m);
+
+    /* Muted lanes. */
+    snprintf(t, sizeof t, "{\"op\":\"lane.mute\",\"t\":\"track\",\"id\":%u,\"p\":\"send\",\"bus\":%u,\"v\":true",
+             (unsigned)f.track[2], (unsigned)f.bus[1]);
+    BM_CHECK_STR(tc_result(f.w, t), "ack");
+    m = tc_wait(f.w, "transport", 5000);
+    BM_REQUIRE(m);
+    BM_CHECK_EQ_U(bm_json_len(bm_json_get(m, "muted_lanes")), 1);
+    BM_CHECK_STR(tc_str(m, "muted_lanes.0.p"), "send");
+    BM_CHECK_EQ_I(tc_num(m, "muted_lanes.0.id"), f.track[2]);
+    BM_CHECK_EQ_I(tc_num(m, "muted_lanes.0.bus"), f.bus[1]);
+    bm_json_free(m);
+    snprintf(t, sizeof t, "{\"op\":\"lane.mute\",\"t\":\"track\",\"id\":%u,\"p\":\"arm\",\"v\":true", (unsigned)f.track[2]);
+    BM_CHECK_STR(tc_result(f.w, t), "invalid");
+    BM_CHECK_STR(tc_result(f.w, "{\"op\":\"lane.mute\",\"t\":\"track\",\"id\":9999,\"p\":\"gain\",\"v\":true"), "not_found");
+    snprintf(t, sizeof t, "{\"op\":\"lane.mute\",\"t\":\"track\",\"id\":%u,\"p\":\"gain\"", (unsigned)f.track[2]);
+    BM_CHECK_STR(tc_result(f.w, t), "bad_request");
+    BM_CHECK_STR(tc_result(f.w, "{\"op\":\"lanes.unmute\""), "ack");
+    m = tc_wait(f.w, "transport", 5000);
+    BM_REQUIRE(m);
+    BM_CHECK_EQ_U(bm_json_len(bm_json_get(m, "muted_lanes")), 0);
+    bm_json_free(m);
+    free(model);
+    teardown(&f);
+}
+
 BM_TEST_MAIN("midi e2e",
              BM_CASE(learn_over_the_protocol),
              BM_CASE(edge_cases),
              BM_CASE(a_take_logs_every_move),
              BM_CASE(a_move_waits_for_nothing),
              BM_CASE(moves_do_not_push_out_other_events),
-             BM_CASE(a_catch_does_not_cross_into_another_session))
+             BM_CASE(a_catch_does_not_cross_into_another_session),
+             BM_CASE(automation_off_keeps_controllers_out_of_live))

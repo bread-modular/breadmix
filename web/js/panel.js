@@ -2,6 +2,7 @@
 
 import { fmtBytes, fmtLeft, fmtRate, fmtTime } from "./levels.js";
 import { keyTarget, paramKey } from "./protocol.js";
+import { pickFolder } from "./folders.js";
 import { $, btn, dialog, el, fillSelect, icon, select, setText, setTitle, toast } from "./ui.js";
 
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
@@ -14,13 +15,14 @@ export class Panel {
     this.draft = null;                           // audio settings being edited, or null
     this.asked = false;
     for (const t of document.querySelectorAll(".tab")) t.onclick = () => this.show(t.dataset.tab);
-    $("sideClose").onclick = () => this.open(false);
+    $("sessBtn").onclick = () => this.#showPath(!this.pathShown);
     $("scrim").onclick = () => this.open(false);
     $("menu").onclick = () => this.open(!this.isOpen);
     $("sNew").onclick = () => this.#newSession();
     $("sOpen").onclick = () => this.#openSession();
     $("sSave").onclick = () => app.run("session.save", {}, "Save session").then((ok) => ok && toast("Session saved"));
     $("sClose").onclick = () => app.run("session.close", {}, "Close session");
+    $("sRoot").onclick = () => this.#chooseRoot();
     $("engToggle").onclick = () => {
       const on = app.store.state?.engine.running;
       app.run(on ? "engine.stop" : "engine.start", {}, on ? "Stop engine" : "Start engine");
@@ -29,7 +31,8 @@ export class Panel {
     $("aRevert").onclick = () => { this.draft = null; this.audio(); };
     $("aScan").onclick = () => app.run("devices.get", {}, "Look for devices");
     $("learnCancel").onclick = () => app.learn.cancel();
-    $("learnMode").onclick = () => app.learn.setMode(!app.learn.mode);
+    // on a small window the drawer would lie over the controls that are to be clicked
+    $("learnMode").onclick = () => { app.learn.setMode(!app.learn.mode); if (app.learn.mode && document.body.classList.contains("drawer")) this.open(false); };
     this.#audioForm();
     document.addEventListener("bm-log", (e) => this.log(e.detail.text, e.detail.level));
     const wide = matchMedia("(min-width: 1101px)"), fit = () => {
@@ -66,15 +69,25 @@ export class Panel {
   // ---- session and takes
 
   session() {
-    const { state, hello, transport } = this.app.store, s = state.session, busy = transport.state !== "stopped";
+    const { state, transport } = this.app.store, s = state.session, busy = transport.state !== "stopped";
     setText($("sessionName"), s.open ? s.name : "No session open");
-    setText($("sDir"), s.open ? s.dir : `Sessions are kept in ${hello?.sessions_root ?? "–"}`);
+    $("sessBtn").classList.toggle("none", !s.open);
+    setText($("sDir"), s.open ? s.dir : `Sessions are kept in ${this.root || "–"}`);
+    setText($("sRootDir"), this.root || "–");
     setTitle($("sDir"), s.open ? "The folder of this session" : "");
+    setTitle($("sessBtn"), s.open ? `${s.name}: click to show or hide its folder` : "Click to show where sessions are kept");
     $("sNew").disabled = $("sOpen").disabled = busy;
     $("sSave").disabled = !s.open;
     $("sClose").disabled = !s.open || busy;
     $("sNew").classList.toggle("primary", !s.open);
     $("sHint").hidden = s.open;
+  }
+
+  // The session's folder is shown on request: the name is what matters.
+  #showPath(on) {
+    this.pathShown = on;
+    $("sDir").hidden = !on;
+    $("sessBtn").setAttribute("aria-expanded", on);
   }
 
   takes() {
@@ -84,6 +97,7 @@ export class Panel {
     this.takesSig = sig;
     // the one that is being recorded is not always in the list yet
     const list = t.state === "recording" ? [...takes.filter((k) => k.take !== chosen), { take: chosen, now: true, recording: true }] : takes;
+    setText($("takeCount"), takes.length ? String(takes.length) : "");
     if (!list.length) { box.replaceChildren(el("div", "pempty", state?.session.open ? "No takes yet. Arm tracks (R) and press REC." : "Open a session to see its takes.")); return; }
     box.replaceChildren(...[...list].reverse().map((k) => {
       const b = btn("slotrow", "", () => this.#showTake(k.take), stopped ? "Show this take in the arrangement view, with its mix" : "Stop first, then choose another take");
@@ -127,23 +141,39 @@ export class Panel {
     this.app.views.show("arrange");
   }
 
+  // The sessions folder: where new sessions go and Open looks (state.session.root, newer daemons).
+  get root() { const { state, hello } = this.app.store; return state?.session.root ?? hello?.sessions_root ?? ""; }
+
+  async #chooseRoot() {
+    const dir = await pickFolder(this.app, {
+      title: "Sessions folder", start: this.root || undefined, ok: "Use this folder",
+      hint: "New sessions are made in this folder and Open lists the sessions in it. Folders of the computer the daemon runs on.",
+    });
+    if (dir && dir !== this.root && await this.app.run("session.root", { dir }, "Sessions folder")) toast(`Sessions are kept in ${dir}`);
+  }
+
   #newSession() {
-    const { hello, state } = this.app.store, e = state.engine;
+    const { state } = this.app.store, e = state.engine;
     dialog("New session", (body, close, form) => {
-      const name = el("input"), dir = el("input"), err = el("div", "derr");
+      const name = el("input"), err = el("div", "derr"), where = el("div", "path");
+      let folder = this.root;
       name.value = new Date().toLocaleDateString("sv");
       name.autofocus = true;
       name.maxLength = 47;
-      dir.placeholder = "/absolute/path (instead of a name)";
+      setText(where, folder);
+      const change = btn("mini", "Change…", async () => {
+        const d = await pickFolder(this.app, { title: "Make the session in", start: folder || undefined, ok: "Make it here" });
+        if (d) { folder = d; setText(where, d); }
+      }, "Another folder on the daemon's computer, for this session only");
       const rate = select(RATES.map((r) => [r, fmtRate(r)]), e.sample_rate, null), depth = select([[16, "16 bit"], [24, "24 bit"]], e.bit_depth, null);
-      const custom = el("details", "", el("summary", "", "Another folder"), el("label", "fld wide", "Folder", dir));
-      body.append(el("label", "fld wide", "Name", name), el("div", "hint", `A folder of this name is made in ${hello.sessions_root}`), custom,
+      body.append(el("label", "fld wide", "Name", name), el("div", "fld wide", el("div", "pathrow", el("span", "", "In the folder"), change), where),
         el("div", "two", el("label", "fld wide", "Sample rate", rate), el("label", "fld wide", "Bit depth", depth)),
-        el("div", "hint", "The new session starts with the mixer as it is now."), err);
+        el("div", "hint", "A folder of this name is made there. The new session starts with the mixer as it is now."), err);
       const go = async () => {
-        const m = { sample_rate: Number(rate.value), bit_depth: Number(depth.value) };
-        if (dir.value.trim()) m.dir = dir.value.trim(); else m.name = name.value.trim();
-        if (!m.dir && !m.name) { setText(err, "A name is needed."); return; }
+        const m = { sample_rate: Number(rate.value), bit_depth: Number(depth.value) }, n = name.value.trim();
+        if (!n) { setText(err, "A name is needed."); return; }
+        if (n.includes("/")) { setText(err, "A name cannot contain a slash."); return; }
+        if (folder === this.root) m.name = n; else m.dir = folder === "/" ? `/${n}` : `${folder}/${n}`;
         try { await this.app.client.call("session.new", m); close(); } catch (x) { setText(err, x.message); }
       };
       form.addEventListener("submit", go);
@@ -158,12 +188,11 @@ export class Panel {
     const { app } = this;
     app.store.sessions = null;
     dialog("Open session", (body, close, form) => {
-      const list = el("div", "sesslist", el("div", "pempty", "Looking…")), dir = el("input"), err = el("div", "derr"), root = el("div", "hint", "");
+      const list = el("div", "sesslist", el("div", "pempty", "Looking…")), err = el("div", "derr"), root = el("div", "hint", "");
       const open = async (d) => {
         setText(err, "Opening (an interrupted take is repaired first)…");
         try { await app.client.call("session.open", { dir: d }); close(); } catch (x) { setText(err, x.message); }
       };
-      dir.placeholder = "/absolute/path/of/the/session";
       this.onSessions = (m) => {
         setText(root, `Sessions in ${m.root}`);
         const cur = app.store.state.session.dir;
@@ -173,11 +202,12 @@ export class Panel {
           return b;
         }) : [el("div", "pempty", "No sessions here yet.")]));
       };
-      body.append(root, list, el("label", "fld wide", "Or a folder elsewhere", dir), err);
-      form.addEventListener("submit", () => { if (dir.value.trim()) open(dir.value.trim()); });
-      const ok = btn("btn primary", "Open folder");
-      ok.type = "submit";
-      form.append(el("div", "dbtns", btn("btn", "Cancel", () => close()), ok));
+      const browse = btn("btn", "Another folder…", async () => {
+        const d = await pickFolder(app, { title: "Open a session", start: this.root || undefined, ok: "Open this folder", pick: true, hint: "A session is a folder with a session.json; those are marked." });
+        if (d) open(d);
+      }, "A session somewhere else on the daemon's computer");
+      body.append(root, list, err);
+      form.append(el("div", "dbtns", browse, el("span", "grow"), btn("btn", "Cancel", () => close())));
       app.client.call("session.list").catch((x) => setText(err, x.message));
     }).then(() => { this.onSessions = null; });
   }

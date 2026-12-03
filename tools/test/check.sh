@@ -267,8 +267,8 @@ route_path() {
         page "$p" browser.mjs transport.mjs arrange.mjs ;;    # seek line, ruler, lanes
     web/js/arrange.js|web/js/raster.js|web/js/tiles.js|web/js/timeline.js|web/js/selection.js)
         page "$p" browser.mjs arrange.mjs ;;
-    web/js/strips.js|web/js/panel.js)
-        page "$p" browser.mjs acceptance.mjs ;;               # the mixer view
+    web/js/strips.js|web/js/panel.js|web/js/folders.js)
+        page "$p" browser.mjs acceptance.mjs ;;               # the mixer view, the side panel
     web/js/controls.js|web/js/meters.js)
         page "$p" browser.mjs arrange.mjs acceptance.mjs ;;   # mixer and arrangement
     web/*)  # index.html, style.css, main.js, client.js, protocol.js, store.js,

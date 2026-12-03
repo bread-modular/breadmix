@@ -443,8 +443,13 @@ Where the page in `web/` departs from or adds to the text above:
   adds a bus, and its send appears on every track. A bus strip's subtitle
   is its letter ("send C"). **MST** right of the pan knob is `to_master` (outlined in amber
   when on, because it is on for almost every track).
-- **MIDI learn** also has a mode (LEARN in the bar): a click on a control
-  arms it. Pan, mute and solo can be learned too.
+- **MIDI learn** also has a mode (Start MIDI learn on the MIDI tab of the side panel,
+  not in the bar): a click on a control arms it. Pan, mute and solo can be
+  learned too.
+- **AUTOMATION** in the bar is a `.tg` with three looks: off (plain), on
+  (`--accent`), on with lanes muted (outlined in `--warning`). Each
+  automation lane's header has a small M, filled `--warning` when the lane
+  is muted; a lane that is not heard is drawn in `--text-muted`.
 - **Recording** tints the whole bar, frames the mixer in `--critical`, shows
   "RECORDING TAKE n" and changes the window title and icon.
 - **LIVE / TAKE** is a `.seg` in the bar, before MIXER / ARRANGE. In TAKE an
@@ -452,9 +457,17 @@ Where the page in `web/` departs from or adds to the text above:
   mark, and what a take does not have is disabled. LIVE is the mixer only
   (ARRANGE is disabled) with no take selected in the list; LIVE is disabled,
   with a tooltip that says why, while playing and recording.
-- **Side panel** has four tabs (Session, Audio, MIDI, Status) and can be
-  closed; below 1101 px it is the drawer of section 2. The numbers that
-  matter during a take are also at the right end of the bar.
+- **Side panel**: the four tabs (Session, Audio, MIDI, Status) are its top
+  row, at the bar's height; no brand and no close button (the menu button
+  toggles it; below 1101 px it is the drawer of section 2, closed also by Esc
+  and the scrim). The Session tab is the session's name (click: its folder)
+  with New, Open, Save and Close as 26 px icon buttons, then the takes, which
+  take the rest of the height. At the bottom, on every tab, a footer with the
+  status tiles (ENGINE, CPU, XRUNS, DROPPED, DISK LEFT: `--surface-0` wells,
+  `--warning` when they should be looked at; click = their tab) and the
+  connection, engine and realtime badges. The bar has no status numbers; a
+  closed panel puts a `--warning` dot on the menu button for no connection,
+  a stopped engine or less than 10 min of disk.
 - **Meters** are elements moved by transforms, not canvases: cheaper in a
   browser without a GPU.
 

@@ -15,7 +15,9 @@
  *   control queue   bm_app (under its lock) -> RT      commands, "now"
  *   timed queue     automation reader       -> RT      replayed parameter
  *                                                      changes stamped with
- *                                                      take frames
+ *                                                      take frames (a
+ *                                                      looping play's own
+ *                                                      frames)
  *   event queue     RT -> bm_app                       BM_EVT_* messages
  */
 #ifndef BREADMIX_BM_CTL_H
@@ -93,7 +95,8 @@ typedef enum bm_ctl_type {
 
     /*
      * Start playing at the next block.
-     *   data.u64   take frame to start from
+     *   data.u64   take frame to start from (with a loop: also the first
+     *              frame of the play's own count, see BM_CTL_TRANSPORT_LOOP)
      *   aux        play epoch: a number the control side increases on every
      *              play / seek.  Timed-queue messages carry the epoch they
      *              were read for; the RT thread drops those of another
@@ -121,9 +124,34 @@ typedef enum bm_ctl_type {
      */
     BM_CTL_TAKE_PARAM = 19,
 
-    /* Forget every edit.  Sent with the transport not playing, before the
-     * edits of the take that is to play next. */
+    /* Forget every edit and every muted lane.  Sent with the transport not
+     * playing, before the edits and mutes of the take that is to play next. */
     BM_CTL_TAKE_CLEAR = 20,
+
+    /*
+     * An automation lane is muted, or no more: while a take plays with its
+     * automation, a muted parameter is neither the take's recorded value
+     * nor its edit but follows its control, as if the take had no
+     * automation for it.  Same fields as BM_CTL_PARAM (value unused), for a
+     * parameter that is automatable.
+     *   aux        1 = muted, 0 = heard again: at once while a take plays
+     * BM_CTL_TAKE_CLEAR unmutes every lane as well.
+     */
+    BM_CTL_LANE_MUTE = 21,
+
+    /*
+     * The loop of the next play (added with loop playback): the take frames
+     * from `start` to `end` - 1 repeat once the play reaches `end`.
+     *   data.u64   start
+     *   value.u    end, high 32 bits;  aux  end, low 32 bits
+     * end <= start = no loop.  Taken up by the next BM_CTL_TRANSPORT_PLAY
+     * (bm_app sends it right before it, with the loop bm_playback was given
+     * for that play); a loop only counts for a play that starts before its
+     * end.  The engine keeps counting the play's frames on: replayed
+     * automation and the playback ring are stamped with those, and only
+     * what it reports (events, stats, meter snapshots) is the take frame.
+     */
+    BM_CTL_TRANSPORT_LOOP = 22,
 
     /* ---- events: RT -> control side ----------------------------------- */
 
@@ -188,6 +216,31 @@ static inline bm_ctl_msg bm_ctl_param(bm_strip_kind kind, uint16_t slot,
     m.origin = (uint8_t)origin;
     m.value.f = value;
     return m;
+}
+
+/* Builds a BM_CTL_TRANSPORT_LOOP message (end <= start: no loop). */
+static inline bm_ctl_msg bm_ctl_loop(bm_frames_t start, bm_frames_t end)
+{
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_TRANSPORT_LOOP;
+    m.data.u64 = start;
+    m.value.u = (uint32_t)(end >> 32);
+    m.aux = (uint32_t)end;
+    return m;
+}
+
+/*
+ * The take frame of frame `p` of a play's own count, for a play with the
+ * loop `start` .. `end` (end <= start: none) that began before `end`: the
+ * same frame up to the loop's end, and then round and round the loop.  The
+ * one rule the engine (what it reports) and bm_playback (what it reads)
+ * share.
+ */
+static inline bm_frames_t bm_loop_take_frame(bm_frames_t p, bm_frames_t start, bm_frames_t end)
+{
+    if (end <= start || p < end) return p;
+    return start + (p - end) % (end - start);
 }
 
 /* ------------------------------------------------------------------------

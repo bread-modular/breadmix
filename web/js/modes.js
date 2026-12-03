@@ -74,8 +74,11 @@ export class Modes {
     $("takeBar").hidden = !on;
     if (!on) return;
     setText($("takeBarText"), n ? `Take ${t.take}: ${n} change${n === 1 ? "" : "s"} to the recorded mix` : `Take ${t.take}: the recorded mix`);
-    setText($("takeBarHint"), t.automation ? "Changes here are kept with the take and heard when it plays" : "AUTOMATION is off: the take plays through the live mix, not this one");
-    $("takeBarHint").classList.toggle("warn", !t.automation);
+    const muted = store.muted.size;
+    setText($("takeBarHint"), !t.automation ? "AUTOMATION is off: the take plays through the live mix, and the controls are the live ones"
+      : muted ? `${muted} automation lane${muted === 1 ? " is" : "s are"} muted: ${muted === 1 ? "its control is" : "their controls are"} the live one${muted === 1 ? "" : "s"}`
+      : "Changes here are kept with the take and heard when it plays");
+    $("takeBarHint").classList.toggle("warn", !t.automation || muted > 0);
     $("takeReset").disabled = n === 0;
   }
 }

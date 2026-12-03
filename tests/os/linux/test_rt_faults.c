@@ -82,7 +82,7 @@ BM_TEST(audio_thread_takes_no_page_fault_in_the_first_trip_round_the_recorder_ri
     o.in_channels[0] = TRACKS;
     bm_audio_backend *audio = bm_audio_dummy_create(&o);
     bm_midi_backend *midi = bm_midi_dummy_create();
-    bm_app_config ac = { audio, midi, dir };
+    bm_app_config ac = { audio, midi, dir, NULL };
     bm_app *app = bm_app_create(&ac);
     BM_REQUIRE(app != NULL);
     uint32_t id[TRACKS];

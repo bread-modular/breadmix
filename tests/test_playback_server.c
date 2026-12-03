@@ -34,7 +34,7 @@ static bool setup(fixture *f)
     memset(&d, 0, sizeof d);
     d.signal = BM_DUMMY_SIG_SILENCE;
     f->audio = bm_audio_dummy_create(&d);
-    bm_app_config ac = { f->audio, NULL, f->root };
+    bm_app_config ac = { f->audio, NULL, f->root, NULL };
     f->app = bm_app_create(&ac);
     if (!f->audio || !f->app) return false;
     if (bm_app_session_new(f->app, "s", RATE, 24) != BM_OK) return false;
@@ -218,6 +218,73 @@ BM_TEST(two_pages_drive_the_transport)
     teardown(&f);
 }
 
+/* The loop through the protocol: one page sets it, both are told, and the
+ * position in the meter frames goes round in it. */
+BM_TEST(two_pages_and_a_loop)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *a = tc_client(f.port), *b = tc_client(f.port);
+    BM_REQUIRE(a && b);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.select\",\"take\":1"), "ack");
+    bm_json *m = wait_transport(b, "stopped", 1);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK(!bm_json_bool(bm_json_get(m, "loop"), true));
+    BM_CHECK_NEAR(tc_num(m, "loop_start"), 0, 0);
+    BM_CHECK_NEAR(tc_num(m, "loop_end"), 0, 0);
+    bm_json_free(m);
+
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.set\""), "bad_request");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.set\",\"loop\":1"), "bad_request");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.set\",\"loop\":true"), "invalid");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.set\",\"loop_start\":-5,\"loop_end\":9"),
+                 "invalid");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.set\",\"loop_start\":900,\"loop_end\":800"),
+                 "invalid");
+    char cmd[160];
+    snprintf(cmd, sizeof cmd, "{\"op\":\"transport.set\",\"loop\":true,\"loop_start\":%u,\"loop_end\":%u",
+             RATE / 2, RATE);
+    BM_CHECK_STR(tc_result(a, cmd), "ack");
+    m = wait_transport(b, "stopped", 1);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK(bm_json_bool(bm_json_get(m, "loop"), false));
+    BM_CHECK_NEAR(tc_num(m, "loop_start"), RATE / 2, 0);
+    BM_CHECK_NEAR(tc_num(m, "loop_end"), RATE, 0);
+    bm_json_free(m);
+    /* `automation` alone leaves the loop as it is */
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.set\",\"automation\":true"), "ack");
+
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"transport.play\",\"from\":0"), "ack");
+    meter cur;
+    bool round = false;
+    uint64_t prev = 0;
+    for (int i = 0; i < 400 && !round; i++) {
+        BM_REQUIRE(next_meter(a, &cur));
+        if (cur.state != 2) continue;
+        BM_CHECK(cur.transport_frame < RATE);
+        if (prev > RATE * 3 / 4 && cur.transport_frame < prev) {
+            BM_CHECK(cur.transport_frame >= RATE / 2);    /* came round to the loop's start */
+            round = true;
+        }
+        prev = cur.transport_frame;
+    }
+    BM_CHECK(round);
+
+    /* Switched off by the other page: both are told, the start and end stay. */
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"transport.set\",\"loop\":false"), "ack");
+    m = wait_transport(a, "playing", 1);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK(!bm_json_bool(bm_json_get(m, "loop"), true));
+    BM_CHECK_NEAR(tc_num(m, "loop_start"), RATE / 2, 0);
+    bm_json_free(m);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.stop\""), "ack");
+
+    BM_CHECK(!a->bad && !b->bad);
+    tc_ws_free(a);
+    tc_ws_free(b);
+    teardown(&f);
+}
+
 /* The layout of the arrangement view, once `undo` of take 1 is this. */
 static bm_json *layout_with(uint16_t port, double undo)
 {
@@ -394,5 +461,5 @@ BM_TEST(two_pages_edit_the_take)
     teardown(&f);
 }
 
-BM_TEST_MAIN("pb-server", BM_CASE(two_pages_drive_the_transport), BM_CASE(deleting),
+BM_TEST_MAIN("pb-server", BM_CASE(two_pages_drive_the_transport), BM_CASE(two_pages_and_a_loop), BM_CASE(deleting),
              BM_CASE(two_pages_edit_the_take))

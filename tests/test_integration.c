@@ -435,7 +435,7 @@ BM_TEST(a_muted_track_stays_silent_when_it_is_changed)
     o.n_devices = 1;
     o.in_channels[0] = 2;
     bm_audio_backend *audio = bm_audio_dummy_create(&o);
-    bm_app_config ac = { audio, NULL, "/nonexistent/breadmix-sessions" };
+    bm_app_config ac = { audio, NULL, "/nonexistent/breadmix-sessions", NULL };
     bm_app *app = bm_app_create(&ac);
     BM_REQUIRE(audio && app);
     uint32_t id = 0;

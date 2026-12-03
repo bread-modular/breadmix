@@ -72,7 +72,8 @@ static void usage(FILE *f)
         "                     machines can open the page, WITHOUT a password  (default: 127.0.0.1)\n"
         "  --no-server        do not start the web server\n"
         "  --web DIR          directory with the web UI          (default: web)\n"
-        "  --sessions DIR     where sessions are kept            (default: ~/BreadMix)\n"
+        "  --sessions DIR     where sessions are kept            (default: the folder chosen\n"
+        "                     in the page, else ~/BreadMix)\n"
         "  --exercise         keep moving faders while running (soak tests)\n"
         "  --midi-file FILE   dummy backend: bytes appended to FILE arrive as MIDI input\n"
         "                     on port dummy-midi:0 (tests drive learn and controllers so)\n"
@@ -282,7 +283,16 @@ int main(int argc, char **argv)
     }
 
     /* ---- the controller ---- */
-    bm_app_config app_cfg = { audio, midi, o.sessions_root };
+    /* The sessions folder chosen in the page; --sessions wins over it. */
+    char root_file[BM_PATH_LEN] = "", config[BM_PATH_LEN] = "", home[BM_PATH_LEN];
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0] == '/') bm_strlcpy(config, xdg, sizeof config);
+    else if (bm_fs_home(home, sizeof home) != BM_OK ||
+             !bm_path_join(config, sizeof config, home, ".config"))
+        config[0] = '\0';
+    if (config[0] && !bm_path_join(root_file, sizeof root_file, config, "breadmix/sessions-root"))
+        root_file[0] = '\0';
+    bm_app_config app_cfg = { audio, midi, o.sessions_root, root_file[0] ? root_file : NULL };
     bm_app *app = bm_app_create(&app_cfg);
     if (!app) {
         bm_log(BM_LOG_ERROR, "out of memory");

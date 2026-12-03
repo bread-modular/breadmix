@@ -190,3 +190,40 @@ export function snapTo(frame, edges, within) {
   for (const e of edges) if (Math.abs(e - frame) <= d) { d = Math.abs(e - frame); best = e; }
   return best;
 }
+
+// ---- the loop brace (on the ruler, as in Ableton Live's arrangement)
+
+// What a press at x (CSS pixels) on the brace's strip takes hold of: "start" or "end" (an edge),
+// "move" (the brace), or null (outside it: a new brace is drawn there).  loop: [from, to] in
+// timeline frames, or null.  An edge is caught within `edge` pixels, but never more than a third of
+// a short brace, so that a short one can still be moved.
+export function loopHit(win, loop, x, edge = 5) {
+  if (!loop || !(loop[1] > loop[0])) return null;
+  const a = win.x(loop[0]), b = win.x(loop[1]), near = Math.min(edge, (b - a) / 3);
+  if (x >= a - edge && x <= a + near) return "start";
+  if (x >= b - near && x <= b + edge) return "end";
+  return x > a && x < b ? "move" : null;
+}
+
+// The brace while it is dragged: [from, to], from < to, inside 0 .. total and at least `min`
+// frames long when the total allows it.  kind: what loopHit said ("new" for null); was: the brace
+// when the drag began; from: the frame it began on; at: the frame it is on now.
+export function loopDragged(kind, was, from, at, total, min) {
+  const fit = (a, b) => [clamp(a, 0, total), clamp(b, 0, total)];
+  min = Math.min(min, total);
+  switch (kind) {
+    case "start": return fit(Math.min(at, was[1] - min), was[1]);
+    case "end": return fit(was[0], Math.max(at, was[0] + min));
+    case "move": {
+      const len = was[1] - was[0], a = clamp(was[0] + at - from, 0, Math.max(0, total - len));
+      return [a, Math.min(a + len, total)];
+    }
+    default: {
+      let [a, b] = at < from ? [at, from] : [from, at];
+      if (b - a < min) { if (at < from) a = b - min; else b = a + min; }
+      if (a < 0) { b -= a; a = 0; }
+      if (b > total) { a -= b - total; b = total; }
+      return fit(a, b);
+    }
+  }
+}

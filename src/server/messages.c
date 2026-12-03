@@ -77,7 +77,9 @@ void bm_msg_hello(bm_server *s, const bm_conn *c)
     key_uint(o, "meter_hz", BM_METER_RATE_HZ);
     key_int(o, "meter_floor_db", -120);
     bm_json_end_object(o);
-    key_str(o, "sessions_root", bm_app_sessions_root(s->app));
+    char root[BM_PATH_LEN];
+    bm_app_get_sessions_root(s->app, root, sizeof root);
+    key_str(o, "sessions_root", root);
     bm_json_end_object(o);
 }
 
@@ -130,6 +132,9 @@ void bm_msg_state(bm_server *s)
     key_bool(o, "open", m->session_dir[0] != '\0');
     key_str(o, "name", m->session_name);
     key_str(o, "dir", m->session_dir);
+    char root[BM_PATH_LEN];
+    bm_app_get_sessions_root(s->app, root, sizeof root);
+    key_str(o, "root", root);
     bm_json_end_object(o);
 
     const bm_settings *set = &m->settings;
@@ -207,8 +212,21 @@ void bm_msg_transport(bm_server *s, const bm_transport_info *t)
     key_uint(o, "recording_take", t->recording_take);
     key_uint(o, "sample_rate", t->sample_rate);
     key_bool(o, "automation", t->automation_replay);
+    bm_json_key(o, "muted_lanes");
+    bm_json_begin_array(o);
+    const int n = t->lanes_muted ? bm_app_get_muted_lanes(s->app, s->lanes, BM_LANES_MAX) : 0;
+    for (int i = 0; i < n; i++) {
+        bm_json_begin_object(o);
+        bm_json_put_target(o, s->lanes[i].strip_kind, s->lanes[i].strip_id, s->lanes[i].param,
+                           s->lanes[i].bus_id);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
     key_uint(o, "take_start", t->take_start);
     key_uint(o, "timeline_end", t->timeline_end);
+    key_bool(o, "loop", t->loop);
+    key_uint(o, "loop_start", t->loop_start);
+    key_uint(o, "loop_end", t->loop_end);
     bm_json_end_object(o);
 }
 
@@ -410,7 +428,8 @@ void bm_msg_status(bm_server *s, const bm_status *st)
 
 void bm_msg_sessions(bm_server *s)
 {
-    const char *root = bm_app_sessions_root(s->app);
+    char root[BM_PATH_LEN];
+    bm_app_get_sessions_root(s->app, root, sizeof root);
     int n = bm_session_list(root, NULL, 0);
     bm_session_entry *list = n > 0 ? calloc((size_t)n, sizeof *list) : NULL;
     int got = list ? bm_session_list(root, list, n) : 0;
@@ -430,6 +449,37 @@ void bm_msg_sessions(bm_server *s)
     bm_json_end_array(o);
     bm_json_end_object(o);
     free(list);
+}
+
+void bm_msg_dirs(bm_server *s, const bm_dirs *d)
+{
+    char home[BM_PATH_LEN], root[BM_PATH_LEN], parent[BM_PATH_LEN];
+    if (bm_fs_home(home, sizeof home) != BM_OK) home[0] = '\0';
+    bm_app_get_sessions_root(s->app, root, sizeof root);
+    /* d->path is normalised: the parent is all before its last slash. */
+    bm_strlcpy(parent, d->path, sizeof parent);
+    char *slash = strrchr(parent, '/');
+    const bool top = !strcmp(d->path, "/") || !slash;
+    if (slash) slash[slash == parent] = '\0';   /* "/home" -> "/" */
+
+    bm_json_out *o = begin(s, "dirs");
+    key_str(o, "path", d->path);
+    bm_json_key(o, "parent");
+    if (top) bm_json_put_null(o);
+    else bm_json_put_str(o, parent);
+    key_str(o, "home", home);
+    key_str(o, "root", root);
+    bm_json_key(o, "dirs");
+    bm_json_begin_array(o);
+    for (size_t i = 0; i < d->n; i++) {
+        bm_json_begin_object(o);
+        key_str(o, "name", d->e[i].name);
+        key_bool(o, "session", d->e[i].session);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+    key_bool(o, "more", d->more);
+    bm_json_end_object(o);
 }
 
 void bm_msg_takes(bm_server *s)

@@ -7,9 +7,9 @@ import { Meter, StripMeters, METER_NO_DATA_MS } from "./meters.js";
 import { clamp, fmtTime } from "./levels.js";
 import { spec } from "./controls.js";
 import { drag } from "./drag.js";
-import { paramKey } from "./protocol.js";
+import { keyTarget, paramKey } from "./protocol.js";
 import { PEAK_STATE, TileStore } from "./tiles.js";
-import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, clipsOf, levelFor, sampleLine, ticks, waveColumns } from "./timeline.js";
+import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, clipsOf, levelFor, loopDragged, loopHit, sampleLine, snapTo, ticks, waveColumns } from "./timeline.js";
 import { Raster, mix, pixel } from "./raster.js";
 import { Selection } from "./selection.js";
 import { $, btn, el, menu, setText, setTitle, toast } from "./ui.js";
@@ -19,6 +19,9 @@ const AUTO_H = 42;                                   // of an automation lane
 const TITLE_H = 13;                                  // of a clip's title
 const LOW = 50;                                      // below this a header has one row
 const LIVE_DRAW_MS = 100;
+const LOOP_H = 10;                                   // the loop brace's strip at the top of the ruler
+const LOOP_MIN_MS = 10;                              // the shortest loop the daemon takes (BM_LOOP_MIN_MS)
+const DRAG_PX = 3;
 const PARAM_LABEL = { gain: "Level", pan: "Pan", mute: "Mute", solo: "Solo", send: "Send" };
 
 // ---- Mixer / Arrangement
@@ -129,19 +132,35 @@ class Head {
     for (const l of lanes) {
       let x = this.lanes.get(l.key);
       if (!x) {
-        const label = el("span", "alabel", l.label), value = el("span", "aval"), node = el("div", "alane", label, value);
+        const key = l.key, mute = btn("lmute", "M", () => this.app.run("lane.mute", { ...keyTarget(key), v: !this.app.store.muted.has(key) }, "Mute the lane"));
+        const label = el("span", "alabel", l.label), value = el("span", "aval"), node = el("div", "alane", mute, label, value);
         label.dataset.tag = l.key;
         node.dataset.lane = l.key;
         node.style.height = `${AUTO_H}px`;
         const s = l.p === "mute" || l.p === "solo" ? null : spec(l.p, this.app.store.taper);
         const view = { plain: true, show: (v) => setText(value, s ? s.text(v) : v ? "on" : "off") };
         this.app.controls.bind(l.key, value, view);
-        this.lanes.set(l.key, x = { node, label, view });
+        this.lanes.set(l.key, x = { node, label, view, mute });
       }
       setText(x.label, l.label);
     }
+    this.laneMutes();
     const nodes = lanes.map((l) => this.lanes.get(l.key).node);
     if (nodes.some((n, i) => this.box.children[i] !== n)) this.box.append(...nodes);
+  }
+  // The lanes' M: whether the take's automation of the parameter is heard.
+  laneMutes() {
+    const { store } = this.app, t = store.transport, rec = t.state === "recording";
+    for (const [key, x] of this.lanes) {
+      const muted = store.muted.has(key);
+      x.mute.classList.toggle("on", muted);
+      x.mute.setAttribute("aria-pressed", muted);
+      x.mute.disabled = rec || !t.automation;
+      x.node.classList.toggle("muted", muted || !t.automation);
+      setTitle(x.mute, rec ? "Not while recording" : !t.automation ? "AUTOMATION is off: no lane is heard"
+        : muted ? "Muted: the take's moves of this parameter are not heard; its control is the live one. Click to hear them again"
+        : "Mute the lane: the take plays without these moves, and the control is the live one");
+    }
   }
   destroy() {
     for (const c of this.parts) this.app.controls.unbind(c.view);
@@ -221,8 +240,10 @@ export class Arrange {
       clip: c("--surface-2"), title: c("--surface-3"), edge: c("--text-muted"), wave: level, mutedWave: mix(level, c("--surface-2"), 0.62),
       live: mix(c("--surface-3"), crit, 0.55), liveEdge: crit, hatch: c("--text-muted"), mid: mix(c("--surface-2"), level, 0.22),
       env: accent, under: mix(bg, accent, 0.13), band: mix(bg, accent, 0.48), zero: mix(bg, c("--text-muted"), 0.5),
+      envOff: c("--text-muted"), underOff: mix(bg, c("--text-muted"), 0.08), bandOff: mix(bg, c("--text-muted"), 0.35),
       text: css.getPropertyValue("--text-secondary"), muted: css.getPropertyValue("--text-muted"), font: getComputedStyle(document.body).fontFamily,
       surface: css.getPropertyValue("--surface-1"), lineCss: css.getPropertyValue("--line"), primary: css.getPropertyValue("--text-primary"),
+      loopBg: mix(bg, accent, 0.07), autoLoop: mix(mix(bg, 0xff000000, 0.25), accent, 0.07), loopEdge: mix(bg, accent, 0.6), accentCss: css.getPropertyValue("--accent"),
     };
     new ResizeObserver(() => this.resize()).observe(this.scroll);
     this.scroll.addEventListener("scroll", () => { if (this.scroll.scrollTop !== this.y) { this.y = this.scroll.scrollTop; this.dirty = true; this.#saveSoon(); } });
@@ -267,10 +288,14 @@ export class Arrange {
     this.#rows();
   }
   message(m) { if (m.op === "arrange") this.refresh(); }
+  // AUTOMATION or a lane's mute changed.
+  lanes() { for (const h of this.heads.values()) h.laneMutes(); this.dirty = true; }
 
   // The transport: another take may be selected now, or one is being recorded.
   transport() {
     this.dirty = true;
+    if (this.loopDrag?.sent) this.loopDrag = null;      // the daemon has the brace now
+    this.#loopButton();
     if (!this.visible) return;
     this.#place();
     if (this.number !== this.rowsOf) this.#rows(); else this.sel.changed();
@@ -327,6 +352,60 @@ export class Arrange {
     if (!this.number) return null;
     const frame = this.app.transport.frame * (this.take?.scale ?? 1);
     return { frame, end: this.app.store.transport.state === "recording" ? Math.max(this.length, frame) : this.length };
+  }
+
+  // ---- the loop (PROTOCOL.md 5.4, transport.set): a brace on the ruler, in take frames at the daemon
+
+  // The brace in timeline frames, [from, to], as it is being dragged or as the daemon has it; null
+  // when there is none (or it lies beyond the take).
+  loop() {
+    if (this.loopDrag?.range) return this.loopDrag.range;
+    const t = this.app.store.transport, k = this.take?.scale ?? 1;
+    if (!this.take || !(t.loop_end > t.loop_start)) return null;
+    const from = t.loop_start * k, to = Math.min(t.loop_end * k, this.length);
+    return to > from ? [from, to] : null;
+  }
+  get loopOn() { return !!this.app.store.transport.loop && !!this.loop(); }
+  // Whether the brace may be changed: a finished take is shown and nothing is recorded.
+  get loopFree() { const t = this.take; return !!t && !t.live && !t.unfinished && this.app.store.transport.state !== "recording"; }
+  #loopMin() { return (LOOP_MIN_MS / 1000) * this.store.layout.rate * 1.01; }
+
+  // Sends a brace (timeline frames); on: the switch, or undefined to leave it.
+  async setLoop(range, on) {
+    const t = this.take;
+    if (!t || !this.loopFree) return false;
+    const m = { loop_start: Math.round(range[0] / t.scale), loop_end: Math.round(Math.min(range[1], this.length) / t.scale) };
+    if (on !== undefined) m.loop = on;
+    this.loopDrag = { range, sent: true };
+    this.dirty = true;
+    const ok = await this.app.run("transport.set", m, "Loop");
+    if (!ok && this.loopDrag?.sent) { this.loopDrag = null; this.dirty = true; }
+    return !!ok;
+  }
+  // The switch.  With no brace yet: the selection, or what is in sight, or the whole take.
+  toggleLoop() {
+    if (!this.loopFree) return;
+    if (this.loop()) { this.app.run("transport.set", { loop: !this.app.store.transport.loop }, "Loop"); return; }
+    this.setLoop(this.#loopDefault(), true);
+  }
+  // Ctrl + L: the selection becomes the loop, switched on (without one: the switch).
+  loopSelection() {
+    const { sel } = this;
+    if (sel.to - sel.from >= this.#loopMin() && sel.ids().length) this.setLoop([sel.from, sel.to], true);
+    else this.toggleLoop();
+  }
+  #loopDefault() {
+    const { sel, win } = this, len = this.length;
+    if (sel.ids().length && sel.to - sel.from >= this.#loopMin()) return [sel.from, sel.to];
+    const a = clamp(win.t0, 0, len), b = clamp(win.t0 + win.span, 0, len);
+    return this.visible && b - a >= this.#loopMin() && b - a < len * 0.98 ? [a, b] : [0, len];
+  }
+  #loopButton() {
+    const b = $("arrLoop");
+    if (!b) return;
+    b.classList.toggle("on", this.loopOn);
+    b.setAttribute("aria-pressed", this.loopOn);
+    b.disabled = !this.loopFree;
   }
 
   // ---- strips
@@ -442,6 +521,7 @@ export class Arrange {
     $("arrIn").onclick = () => this.zoomAt(this.center(), 0.5);
     $("arrOut").onclick = () => this.zoomAt(this.center(), 2);
     $("arrFollow").onclick = () => this.setFollow(!this.saved.follow);
+    $("arrLoop").onclick = () => this.toggleLoop();
     $("arrAuto").onclick = () => this.allLanes(this.saved.open.length < this.heads.size);
     $("arrLess").onclick = () => this.setLaneDefault(this.saved.lane * 0.8);
     $("arrMore").onclick = () => this.setLaneDefault(this.saved.lane * 1.25);
@@ -518,16 +598,72 @@ export class Arrange {
     v.addEventListener("contextmenu", (e) => { e.preventDefault(); if (e.pointerType !== "touch") this.sel.context(...at(e), { x: e.clientX, y: e.clientY }); });
   }
 
-  // The ruler: a press asks the transport to move there (PROTOCOL.md 5.4, 9.6)
+  // The ruler: a press asks the transport to move there (PROTOCOL.md 5.4, 9.6).  Its top strip holds the
+  // loop brace, as in Ableton Live: drag in it to draw a loop, drag the brace to move it, its ends to
+  // change it; a click on the brace switches the loop on and off.
   #ruler() {
-    const r = this.ruler, frame = (e) => clamp(this.win.frame(e.clientX - r.getBoundingClientRect().left), 0, Math.max(0, this.total() - 1));
-    let to = 0;
-    const move = (e) => { to = frame(e); this.#showMark(to); };
+    const r = this.ruler, xOf = (e) => e.clientX - r.getBoundingClientRect().left;
+    const frame = (e) => clamp(this.win.frame(xOf(e)), 0, Math.max(0, this.total() - 1));
+    const inStrip = (e) => e.clientY - r.getBoundingClientRect().top < LOOP_H && this.loopFree;
+    let to = 0, g = null;
+    const move = (e) => {
+      if (g) { this.#loopMove(g, xOf(e)); return; }
+      to = frame(e);
+      this.#showMark(to);
+    };
     drag(r, {
-      start: (e) => { r.focus?.({ preventScroll: true }); move(e); },
+      start: (e) => {
+        r.focus?.({ preventScroll: true });
+        const x = xOf(e), kind = inStrip(e) ? loopHit(this.win, this.loop(), x) ?? "new" : null;
+        g = kind && { kind, x, at: kind === "new" ? this.#loopSnap(this.win.frame(x)) : this.win.frame(x), was: this.loop(), moved: false };
+        if (!g) move(e);
+      },
       move,
-      end: (done) => { this.#showMark(null); if (done) this.goTo(to); },
+      end: (done) => {
+        const d = g;
+        g = null;
+        if (d) { this.#loopEnd(d, done); return; }
+        this.#showMark(null);
+        if (done) this.goTo(to);
+      },
     });
+    r.addEventListener("pointermove", (e) => {
+      if (g) return;
+      const hit = inStrip(e) ? loopHit(this.win, this.loop(), xOf(e)) : null;
+      r.style.cursor = !inStrip(e) ? "" : hit === "start" || hit === "end" ? "ew-resize" : hit === "move" ? "grab" : "crosshair";
+    });
+  }
+  // A frame snapped to what a brace likes to meet: the take's ends, the playhead, the selection.
+  #loopSnap(frame) {
+    const len = this.length, edges = [0, len], p = this.playhead(), { sel } = this;
+    if (p) edges.push(p.frame);
+    if (sel.ids().length) edges.push(sel.from, sel.to);
+    return clamp(snapTo(frame, edges, 6 * this.win.fpp), 0, len);
+  }
+  #loopMove(g, x) {
+    if (!g.moved && Math.abs(x - g.x) < DRAG_PX) return;
+    g.moved = true;
+    let at = this.#loopSnap(this.win.frame(x));
+    if (g.kind === "move") {
+      // the brace snaps by whichever of its ends is nearer to something
+      const d = this.win.frame(x) - g.at, a = this.#loopSnap(g.was[0] + d) - g.was[0], b = this.#loopSnap(g.was[1] + d) - g.was[1];
+      at = g.at + (Math.abs(a - d) <= Math.abs(b - d) ? a : b);
+    }
+    this.loopDrag = { range: loopDragged(g.kind, g.was, g.at, at, this.length, this.#loopMin()) };
+    this.dirty = true;
+  }
+  #loopEnd(g, done) {
+    const d = this.loopDrag;
+    if (!d?.sent) this.loopDrag = null;
+    this.dirty = true;
+    if (!done) return;
+    if (!g.moved) {
+      // a click: on the brace the switch; beside it, as on the rest of the ruler, a seek
+      if (g.kind === "move") this.toggleLoop();
+      else if (g.kind === "new") this.goTo(this.win.frame(g.x));
+      return;
+    }
+    if (d?.range && d.range[1] - d.range[0] >= this.#loopMin() * 0.99) this.setLoop(d.range, g.kind === "new" ? true : undefined);
   }
   #showMark(f) { this.mark.hidden = f === null; if (f !== null) this.mark.style.transform = `translateX(${this.win.x(f).toFixed(1)}px)`; }
 
@@ -583,6 +719,7 @@ export class Arrange {
       case "-": case "_": this.zoomAt(this.center(), 2); break;
       case "0": this.fit(); break;
       case "f": case "F": this.setFollow(!this.saved.follow); break;
+      case "l": case "L": this.toggleLoop(); break;
       case "a": case "A": $("arrAuto").click(); break;
       case "ArrowLeft": this.scrollX(-this.win.w * step); break;
       case "ArrowRight": this.scrollX(this.win.w * step); break;
@@ -645,10 +782,17 @@ export class Arrange {
     const { rate } = store.layout, per = win.fpp / dpr, S = (v) => Math.round(v * dpr);
     const texts = [];
 
-    // the lanes' ground, then the time grid, then what is recorded
+    // the lanes' ground (lighter under the loop), then the time grid, then what is recorded
     const inSight = (y, h) => y + h > this.y && y < this.y + H / dpr;
+    const loop = this.loop(), on = this.loopOn || !!this.loopDrag;
+    const lx0 = loop && on ? clamp(Math.round(win.x(loop[0]) * dpr), 0, W) : 0, lx1 = loop && on ? clamp(Math.round(win.x(loop[1]) * dpr), 0, W) : 0;
+    if (lx1 > lx0) r.rect(lx0, 0, lx1, H, c.loopBg);
     for (const row of this.rows) {
-      for (const l of row.lanes) if (inSight(l.y, AUTO_H)) r.rect(0, S(l.y - this.y), W, S(l.y - this.y + AUTO_H), c.auto);
+      for (const l of row.lanes) {
+        if (!inSight(l.y, AUTO_H)) continue;
+        r.rect(0, S(l.y - this.y), W, S(l.y - this.y + AUTO_H), c.auto);
+        if (lx1 > lx0) r.rect(lx0, S(l.y - this.y), lx1, S(l.y - this.y + AUTO_H), c.autoLoop);
+      }
     }
     const grid = ticks(win, rate);
     for (const g of grid) r.vline(Math.round(g.x * dpr), 0, H, g.label ? c.major : c.grid);
@@ -673,6 +817,7 @@ export class Arrange {
         r.rect(0, y1 - 1, W, y1, c.row);
       }
     }
+    if (loop && on) for (const f of loop) { const x = Math.round(win.x(f) * dpr); if (x >= 0 && x < W) r.vline(Math.min(x, W - 1), 0, H, c.loopEdge); }
     this.ctx.putImageData(this.image, 0, 0);
 
     const g2 = this.ctx;
@@ -689,6 +834,7 @@ export class Arrange {
     }
     this.#drawRuler(grid);
     this.#drawOverview();
+    this.#loopButton();
     this.sel.draw();
     store.endFrame();
     setText($("arrSpan"), this.#spanText());
@@ -784,11 +930,12 @@ export class Arrange {
     };
     autoColumns(get, kk, s.from, s.per, s.count, this.lo, this.hi, ups);
     for (let i = 0; i < s.count; i++) if (!Number.isNaN(this.lo[i])) { this.lo[i] = this.#norm(l.p, this.lo[i]); this.hi[i] = this.#norm(l.p, this.hi[i]); }
-    r.envelope(s.a, y0, y1, this.lo, this.hi, s.count, c.env, c.under, Math.max(1, Math.round(1.5 * dpr)), c.band);
+    const tr = this.app.store.transport, off = !t.live && (!tr.automation || this.app.store.muted.has(l.key));       // not heard
+    r.envelope(s.a, y0, y1, this.lo, this.hi, s.count, off ? c.envOff : c.env, off ? c.underOff : c.under, Math.max(1, Math.round(1.5 * dpr)), off ? c.bandOff : c.band);
   }
 
   #drawRuler(grid) {
-    const g = this.rctx, { c, dpr } = this, W = this.ruler.width, H = this.ruler.height;
+    const g = this.rctx, { c, dpr } = this, W = this.ruler.width, H = this.ruler.height, top = Math.round(LOOP_H * dpr);
     g.fillStyle = c.surface;
     g.fillRect(0, 0, W, H);
     g.fillStyle = c.lineCss;
@@ -798,8 +945,19 @@ export class Arrange {
     for (const t of grid) {
       const x = Math.round(t.x * dpr);
       g.fillStyle = t.label ? c.muted : c.lineCss;
-      g.fillRect(x, t.label ? H * 0.45 : H * 0.72, 1, H);
-      if (t.label) { g.fillStyle = c.text; g.fillText(t.label, x + 4 * dpr, 4 * dpr); }
+      g.fillRect(x, t.label ? top + (H - top) * 0.4 : top + (H - top) * 0.7, 1, H);
+      if (t.label) { g.fillStyle = c.text; g.fillText(t.label, x + 4 * dpr, top + 2 * dpr); }
     }
+    // the loop brace: bright when the loop is on, grey when it is off
+    const loop = this.loop();
+    if (!loop) return;
+    const a = Math.round(this.win.x(loop[0]) * dpr), b = Math.round(this.win.x(loop[1]) * dpr), on = this.loopOn || !!this.loopDrag;
+    if (b < 0 || a > W) return;
+    g.fillStyle = on ? c.accentCss : c.muted;
+    g.globalAlpha = on ? 1 : 0.55;
+    g.fillRect(a, Math.round(1 * dpr), Math.max(1, b - a), top - Math.round(2 * dpr));
+    g.globalAlpha = 1;
+    g.fillStyle = c.surface;
+    for (const x of [a + Math.round(2 * dpr), b - Math.round(3 * dpr)]) if (b - a > 10 * dpr) g.fillRect(x, Math.round(3 * dpr), Math.max(1, Math.round(dpr)), top - Math.round(6 * dpr));
   }
 }

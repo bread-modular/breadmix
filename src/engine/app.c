@@ -34,6 +34,7 @@
 #include "breadmix/bm_util.h"
 
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,7 +65,8 @@ typedef struct take_strip {
 
 struct bm_app {
     bm_app_config cfg;
-    char          sessions_root[BM_PATH_LEN];
+    char          sessions_root[BM_PATH_LEN];   /* written under lock and vlock */
+    char          root_file[BM_PATH_LEN];       /* "" = none */
     bm_mutex     *lock, *vlock, *evlock;
     bm_model      model;
 
@@ -108,6 +110,19 @@ struct bm_app {
                                     /* the take's values until it plays again or  */
                                     /* is told that it will not (give_back_locked) */
     bool         automation_replay;
+    /* Muted automation lanes (bm_app_lane_mute), under `lock`. */
+    bm_lane      lane_muted[BM_LANES_MAX];
+    uint32_t     lane_muted_n;
+    uint32_t     lane_rev;
+    /* AUTOMATION off while LIVE: controllers leave the mixer alone.  Kept
+     * by midi_gate_locked for the MIDI thread, which holds vlock only. */
+    atomic_bool  midi_off;
+    /* The loop (bm_app_set_loop), in frames of the selected take, and what
+     * bm_playback made of it for the play that was located last: the
+     * engine is given exactly that with the order to play. */
+    bool         loop_on;
+    bm_frames_t  loop_start, loop_end;
+    bm_frames_t  play_loop_start, play_loop_end;
 
     /* The mix of the selected take ("The mix of the take" below). */
     char         mix_dir[BM_PATH_LEN];   /* the take it was read from; "" = none */
@@ -164,8 +179,12 @@ static void emit_locked(bm_app *a, const bm_app_event *ev)
     bm_mutex_unlock(a->evlock);
 }
 
+static void midi_gate_locked(bm_app *a);
+static uint32_t lanes_count_locked(const bm_app *a, bm_lane *out, int max);
+
 static void emit_type_locked(bm_app *a, bm_app_event_type type)
 {
+    if (type == BM_APP_EVT_TRANSPORT) midi_gate_locked(a);
     bm_app_event ev;
     memset(&ev, 0, sizeof ev);
     ev.type = type;
@@ -446,6 +465,9 @@ static void tp_reset_locked(bm_app *a)
     const uint32_t epoch = a->tp.epoch;
     bm_tp_init(&a->tp);
     a->tp.epoch = epoch;
+    /* Another session: its takes have nothing to do with the loop. */
+    a->loop_on = false;
+    a->loop_start = a->loop_end = 0;
 }
 
 /* Lists the session's takes again and lays them out.  When the selected
@@ -935,6 +957,22 @@ static void push_edit_v(bm_app *a, const bm_mix_edit *e, bool on)
     push_v(a, &m);
 }
 
+/* A lane muted for the engine, or heard again. */
+static void push_lane_v(bm_app *a, const bm_lane *l, bool muted)
+{
+    uint32_t index;
+    uint16_t slot;
+    uint8_t send;
+    if (locate_strip(a, (bm_strip_kind)l->strip_kind, l->strip_id, &index, &slot) != BM_OK ||
+        locate_send(a, (bm_param)l->param, l->bus_id, &send) != BM_OK)
+        return;                             /* the strip has been removed */
+    bm_ctl_msg m = bm_ctl_param((bm_strip_kind)l->strip_kind, slot, (bm_param)l->param, send,
+                                0.0f, BM_ORIGIN_INTERNAL);
+    m.type = BM_CTL_LANE_MUTE;
+    m.aux = muted;
+    push_v(a, &m);
+}
+
 /* Right before the order to play. */
 static void edits_to_engine_locked(bm_app *a)
 {
@@ -946,6 +984,7 @@ static void edits_to_engine_locked(bm_app *a)
     bm_mutex_lock(a->vlock);
     push_v(a, &m);
     for (uint32_t i = 0; a->mix_played && i < a->mix.n; i++) push_edit_v(a, &a->mix.edit[i], true);
+    for (uint32_t i = 0; a->mix_played && i < a->lane_muted_n; i++) push_lane_v(a, &a->lane_muted[i], true);
     bm_mutex_unlock(a->vlock);
 }
 
@@ -1026,7 +1065,17 @@ static void transport_do_locked(bm_app *a)
                 m.aux = a->tp.want == BM_TRANSPORT_PLAYING;    /* a seek */
             }
             bool ok;
-            if (st.what == BM_TP_RECORD) {
+            if (st.what == BM_TP_PLAY) {
+                /* The loop of this play, as bm_playback reads it, and the
+                 * order to play: in one block, the one with the other. */
+                const bm_ctl_msg two[2] = { bm_ctl_loop(a->play_loop_start, a->play_loop_end), m };
+                bm_mutex_lock(a->vlock);
+                bm_ctlq *q = bm_engine_ctl_queue(a->engine);
+                for (int i = 0; i < 500 && bm_ctlq_capacity(q) - bm_ctlq_count(q) < 2; i++)
+                    bm_sleep_ns(1000 * 1000);
+                ok = bm_ctlq_push_n(q, two, 2);
+                bm_mutex_unlock(a->vlock);
+            } else if (st.what == BM_TP_RECORD) {
                 /* The take's files took their time, and a controller may
                  * have moved since the model was copied for the log.  With
                  * vlock held nothing can come between the values the log
@@ -1060,6 +1109,9 @@ static void transport_do_locked(bm_app *a)
                 a->play_underruns = ps.underruns;
                 a->play_read_errors = ps.read_errors;
                 a->mix_played = a->automation_replay;
+                bm_playback_set_loop(a->playback, a->loop_on ? a->loop_start : 0,
+                                     a->loop_on ? a->loop_end : 0, &a->play_loop_start,
+                                     &a->play_loop_end);
                 rc = bm_playback_locate_begin(a->playback, st.frame, st.epoch, a->automation_replay);
             }
             bm_tp_located(&a->tp, &st, rc);
@@ -1406,6 +1458,7 @@ static void midi_set_param(void *user, const bm_midi_mapping *mp, float value)
 {
     bm_app *a = user;
     if (!midi_may_set((bm_param)mp->param)) return;
+    if (atomic_load_explicit(&a->midi_off, memory_order_relaxed)) return;
     bm_mutex_lock(a->vlock);
     (void)set_param_v(a, (bm_strip_kind)mp->strip_kind, mp->strip_id, (bm_param)mp->param,
                       bus_id_of_slot_v(a, mp->index), value, BM_ORIGIN_MIDI, 0);
@@ -1511,6 +1564,23 @@ static void destroy_locks(bm_app *a)
         if (m[i]) bm_mutex_destroy(m[i]);
 }
 
+/* The sessions root remembered in `file`: its first line, an absolute
+ * path.  false when there is none. */
+static bool read_root_file(const char *file, char *out, size_t outlen)
+{
+    char *text = NULL;
+    size_t len = 0;
+    if (!file || !*file || bm_fs_read_all(file, &text, &len, BM_PATH_LEN) != BM_OK) return false;
+    const size_t n = strcspn(text, "\r\n");
+    bool ok = n > 0 && text[0] == '/' && n < outlen;
+    if (ok) {
+        memcpy(out, text, n);
+        out[n] = '\0';
+    }
+    free(text);
+    return ok;
+}
+
 bm_app *bm_app_create(const bm_app_config *cfg)
 {
     if (!cfg || !cfg->audio) return NULL;
@@ -1528,10 +1598,15 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     bm_model_init(&a->model);
     bm_tp_init(&a->tp);
     a->automation_replay = true;
+    atomic_init(&a->midi_off, false);
     a->group = malloc(GROUP_MAX * sizeof *a->group);    /* without it: one by one */
 
+    if (cfg->root_file) bm_strlcpy(a->root_file, cfg->root_file, sizeof a->root_file);
+    a->cfg.root_file = a->root_file;
     if (cfg->sessions_root && *cfg->sessions_root) {
         bm_strlcpy(a->sessions_root, cfg->sessions_root, sizeof a->sessions_root);
+    } else if (read_root_file(a->root_file, a->sessions_root, sizeof a->sessions_root)) {
+        /* chosen before, in the page */
     } else {
         char home[BM_PATH_LEN];
         if (bm_fs_home(home, sizeof home) != BM_OK ||
@@ -2008,6 +2083,11 @@ void bm_app_get_transport(bm_app *a, bm_transport_info *out)
     out->recording_take = a->rec_take;
     out->sample_rate = engine_rate_locked(a);
     out->automation_replay = a->automation_replay;
+    out->lanes_muted = lanes_count_locked(a, NULL, 0);
+    out->lanes_rev = a->lane_rev;
+    out->loop = a->loop_on;
+    out->loop_start = a->loop_start;
+    out->loop_end = a->loop_end;
     bm_mutex_unlock(a->lock);
 }
 
@@ -2097,6 +2177,19 @@ static int seek_locked(bm_app *a, uint32_t take, bm_frames_t frame)
     transport_step_locked(a);
     if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     return rc;
+}
+
+/* Where the play that runs is in its take: the engine's position, or where
+ * it is about to start. */
+static bm_frames_t play_position_locked(bm_app *a)
+{
+    bm_frames_t frame = a->tp.frame;
+    if (bm_tp_engine_has_position(&a->tp)) {
+        bm_engine_stats st;
+        bm_engine_get_stats(a->engine, &st);
+        if (st.transport_state == BM_TRANSPORT_PLAYING) frame = st.transport_frame;
+    }
+    return frame;
 }
 
 int bm_app_seek(bm_app *a, bm_frames_t frame)
@@ -2297,15 +2390,8 @@ static int take_edit(bm_app *a, uint32_t number, edit_what what, bm_span span, c
         if (a->open_take == number) {
             bm_playback_set_edits(a->playback, &e);
             /* Two seconds are read ahead as they were: read them again. */
-            if (bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING && a->tp.take == number) {
-                bm_frames_t frame = a->tp.frame;
-                if (bm_tp_engine_has_position(&a->tp)) {
-                    bm_engine_stats st;
-                    bm_engine_get_stats(a->engine, &st);
-                    if (st.transport_state == BM_TRANSPORT_PLAYING) frame = st.transport_frame;
-                }
-                seek_locked(a, number, frame);
-            }
+            if (bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING && a->tp.take == number)
+                seek_locked(a, number, play_position_locked(a));
         }
         emit_type_locked(a, BM_APP_EVT_TAKES);
     }
@@ -2339,6 +2425,148 @@ int bm_app_set_automation_replay(bm_app *a, bool on)
     }
     bm_mutex_unlock(a->lock);
     return BM_OK;
+}
+
+/* MIDI controllers move the mixer unless AUTOMATION is off while LIVE. */
+static void midi_gate_locked(bm_app *a)
+{
+    const bool off = !a->automation_replay && a->tp.take == 0 &&
+                     bm_tp_shown(&a->tp) == BM_TRANSPORT_STOPPED;
+    atomic_store_explicit(&a->midi_off, off, memory_order_relaxed);
+}
+
+static bool lane_is(const bm_lane *l, uint8_t kind, uint32_t id, uint8_t param, uint32_t bus_id)
+{
+    return l->strip_kind == kind && l->strip_id == id && l->param == param && l->bus_id == bus_id;
+}
+
+/* A mute or unmute is heard at once while a take plays with its automation;
+ * otherwise the next play has it (edits_to_engine_locked). */
+static void lane_now_locked(bm_app *a, const bm_lane *l, bool muted)
+{
+    if (!a->running || !a->mix_played || bm_tp_idle(&a->tp)) return;
+    bm_mutex_lock(a->vlock);
+    push_lane_v(a, l, muted);
+    bm_mutex_unlock(a->vlock);
+}
+
+int bm_app_lane_mute(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                     uint32_t bus_id, bool muted)
+{
+    bm_mutex_lock(a->lock);
+    uint32_t index;
+    uint16_t slot;
+    uint8_t send;
+    int rc = locate_strip(a, kind, strip_id, &index, &slot);
+    if (rc == BM_OK && (!bm_param_is_automatable(param) || !bm_param_applies(kind, param)))
+        rc = BM_ERR_INVALID;
+    if (rc == BM_OK) rc = locate_send(a, param, bus_id, &send);
+    if (kind == BM_STRIP_MASTER) strip_id = 0;
+    if (param != BM_PARAM_SEND) bus_id = 0;
+    if (rc == BM_OK) {
+        const bm_lane l = { (uint8_t)kind, (uint8_t)param, strip_id, bus_id };
+        uint32_t i = 0;
+        while (i < a->lane_muted_n && !lane_is(&a->lane_muted[i], l.strip_kind, strip_id, l.param, bus_id)) i++;
+        const bool was = i < a->lane_muted_n;
+        if (muted && !was) {
+            if (a->lane_muted_n >= BM_LANES_MAX) {
+                rc = BM_ERR_FULL;
+            } else {
+                a->lane_muted[a->lane_muted_n++] = l;
+                a->lane_rev++;
+                lane_now_locked(a, &l, true);
+                emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+            }
+        } else if (!muted && was) {
+            a->lane_muted[i] = a->lane_muted[--a->lane_muted_n];
+            a->lane_rev++;
+            lane_now_locked(a, &l, false);
+            emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+        }
+    }
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
+int bm_app_set_loop(bm_app *a, bool on, bm_frames_t start, bm_frames_t end)
+{
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    const bm_frames_t ls = start == BM_FRAME_NOW ? a->loop_start : start;
+    const bm_frames_t le = end == BM_FRAME_NOW ? a->loop_end : end;
+    uint32_t rate = engine_rate_locked(a);
+    if (rate == 0) rate = 48000;
+    int rc = BM_OK;
+    /* Off, a loop may be anything that was there; on, it has to be one. */
+    if ((start != BM_FRAME_NOW || end != BM_FRAME_NOW || on) &&
+        (le <= ls || le - ls < rate / 1000u * BM_LOOP_MIN_MS))
+        rc = BM_ERR_INVALID;
+    if (rc == BM_OK && (on != a->loop_on || ls != a->loop_start || le != a->loop_end)) {
+        a->loop_on = on;
+        a->loop_start = ls;
+        a->loop_end = le;
+        /* A play that loops, or would loop from where it is now, goes on
+         * from there with the new loop: the reader has read ahead with the
+         * old one.  (A seek: 10 ms out, 10 ms in.) */
+        if (a->running && a->playback && a->tp.take &&
+            bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING) {
+            const bm_frames_t frame = play_position_locked(a);
+            bm_frames_t ns = 0, ne = 0;
+            if (a->open_take == a->tp.take)
+                bm_playback_set_loop(a->playback, on ? ls : 0, on ? le : 0, &ns, &ne);
+            const bool was = a->play_loop_end > a->play_loop_start && a->tp.frame < a->play_loop_end;
+            const bool will = ne > ns && frame < ne;
+            if ((was || will) && !(was && will && ns == a->play_loop_start && ne == a->play_loop_end))
+                seek_locked(a, a->tp.take, frame);
+        }
+        emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+    }
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
+static void lanes_unmute_locked(bm_app *a)
+{
+    if (a->lane_muted_n == 0) return;
+    for (uint32_t i = 0; i < a->lane_muted_n; i++) lane_now_locked(a, &a->lane_muted[i], false);
+    a->lane_muted_n = 0;
+    a->lane_rev++;
+    emit_type_locked(a, BM_APP_EVT_TRANSPORT);
+}
+
+int bm_app_lanes_unmute(bm_app *a)
+{
+    bm_mutex_lock(a->lock);
+    lanes_unmute_locked(a);
+    bm_mutex_unlock(a->lock);
+    return BM_OK;
+}
+
+/* The muted lanes whose strips are there (a removed strip's stay muted
+ * until the session goes, but are of no interest). */
+static uint32_t lanes_count_locked(const bm_app *a, bm_lane *out, int max)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < a->lane_muted_n; i++) {
+        const bm_lane *l = &a->lane_muted[i];
+        uint32_t index;
+        uint16_t slot;
+        uint8_t send;
+        if (locate_strip(a, (bm_strip_kind)l->strip_kind, l->strip_id, &index, &slot) != BM_OK ||
+            locate_send(a, (bm_param)l->param, l->bus_id, &send) != BM_OK)
+            continue;
+        if (out && (int)n < max) out[n] = *l;
+        n++;
+    }
+    return n;
+}
+
+int bm_app_get_muted_lanes(bm_app *a, bm_lane *out, int max)
+{
+    bm_mutex_lock(a->lock);
+    const uint32_t n = lanes_count_locked(a, out, max);
+    bm_mutex_unlock(a->lock);
+    return (int)(max < 0 ? 0 : n < (uint32_t)max ? n : (uint32_t)max);
 }
 
 void bm_app_get_take_mix(bm_app *a, bm_take_values *out)
@@ -2463,9 +2691,47 @@ int bm_app_take_reset(bm_app *a)
  * Sessions
  * --------------------------------------------------------------------- */
 
-const char *bm_app_sessions_root(bm_app *a)
+void bm_app_get_sessions_root(bm_app *a, char *out, size_t outlen)
 {
-    return a->sessions_root;   /* constant after create */
+    if (!out || outlen == 0) return;
+    bm_mutex_lock(a->vlock);
+    bm_strlcpy(out, a->sessions_root, outlen);
+    bm_mutex_unlock(a->vlock);
+}
+
+int bm_app_set_sessions_root(bm_app *a, const char *dir)
+{
+    char root[BM_PATH_LEN];
+    if (!dir || dir[0] != '/' || !bm_strlcpy(root, dir, sizeof root)) return BM_ERR_INVALID;
+    for (size_t n = strlen(root); n > 1 && root[n - 1] == '/'; n--) root[n - 1] = '\0';
+    for (const char *p = root; *p; p++)
+        if ((unsigned char)*p < 0x20) return BM_ERR_INVALID;   /* one line in root_file */
+    bm_fs_info info;
+    int rc = bm_fs_stat(root, &info);
+    if (rc != BM_OK) return rc;
+    if (!info.is_dir) return BM_ERR_INVALID;
+
+    bm_mutex_lock(a->lock);
+    bm_mutex_lock(a->vlock);
+    bm_strlcpy(a->sessions_root, root, sizeof a->sessions_root);
+    a->model.revision++;   /* every `state` has a revision of its own */
+    bm_mutex_unlock(a->vlock);
+    if (a->root_file[0]) {
+        char parent[BM_PATH_LEN], line[BM_PATH_LEN + 1];
+        bm_strlcpy(parent, a->root_file, sizeof parent);
+        char *slash = strrchr(parent, '/');
+        if (slash && slash != parent) *slash = '\0';
+        const int n = snprintf(line, sizeof line, "%s\n", root);
+        int wrc = slash && slash != parent ? bm_fs_mkdir_p(parent) : BM_OK;
+        if (wrc == BM_OK) wrc = bm_fs_write_atomic(a->root_file, line, (size_t)n);
+        if (wrc != BM_OK)
+            notice_locked(a, BM_LOG_WARN, "The sessions folder could not be remembered in %s (%s); "
+                          "it is back to the old one when the daemon starts again",
+                          a->root_file, bm_strerror(wrc));
+    }
+    emit_type_locked(a, BM_APP_EVT_STATE);
+    bm_mutex_unlock(a->lock);
+    return BM_OK;
 }
 
 static void session_name_from_dir(const char *dir, char *name, size_t namelen)
@@ -2528,6 +2794,7 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
                                  next.settings.sample_rate != a->model.settings.sample_rate;
             if (restart) engine_stop_locked(a);
             mix_forget_locked(a);
+            lanes_unmute_locked(a);
             /* The previous session's take must not stay open for Play. */
             if (a->playback) bm_playback_close(a->playback);
             /* Not the strips: a controller may have moved one meanwhile. */
@@ -2586,6 +2853,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
             const bool was_running = a->running;
             if (was_running) engine_stop_locked(a);
             mix_forget_locked(a);
+            lanes_unmute_locked(a);
             loaded->revision = a->model.revision + 1;
             if (a->playback) bm_playback_close(a->playback);
             a->open_take = 0;
@@ -2649,6 +2917,7 @@ int bm_app_session_close(bm_app *a)
         const bool was_running = a->running;
         if (was_running) engine_stop_locked(a);
         mix_forget_locked(a);
+        lanes_unmute_locked(a);
         if (a->playback) bm_playback_close(a->playback);
         a->open_take = 0;
         bm_mutex_lock(a->vlock);
@@ -2766,6 +3035,7 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     mix_follow_locked(a);
+    midi_gate_locked(a);            /* also after a change that told nobody */
     if (a->mix_unsaved && bm_time_ns() >= a->mix_save_ns) mix_save_locked(a);
 
     int n = 0;
