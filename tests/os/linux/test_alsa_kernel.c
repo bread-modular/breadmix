@@ -27,9 +27,12 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "bm_test.h"
+#include "bm_test_util.h"
+#include "test_recorder_util.h"
 
 #include "../../../src/os/linux/audio/alsa_io.h"
 
+#include "breadmix/bm_app.h"
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_util.h"
 
@@ -1339,6 +1342,276 @@ BM_TEST(kernel_setup_errors)
     b->vt->destroy(b);
 }
 
+/* ------------------------------------------------------------------------
+ * The whole daemon side on the fake kernel: bm_app, the engine, the recorder
+ * --------------------------------------------------------------------- */
+
+typedef struct take_rig {
+    fk_card cards[2];
+    char    root[BM_PATH_LEN], session[BM_PATH_LEN];
+    bm_audio_backend *audio;
+    bm_app *app;
+    uint32_t id[4];
+    int  n_lost, n_back, n_error;
+    char lost_text[2][200];
+} take_rig;
+
+static void take_poll(take_rig *r)
+{
+    bm_app_event ev[32];
+    int n;
+    while ((n = bm_app_poll(r->app, ev, 32)) > 0)
+        for (int i = 0; i < n; i++) {
+            if (ev[i].type != BM_APP_EVT_NOTICE) continue;
+            if (strstr(ev[i].text, "stopped responding")) {
+                if (r->n_lost < 2) bm_strlcpy(r->lost_text[r->n_lost], ev[i].text, sizeof r->lost_text[0]);
+                r->n_lost++;
+            } else if (strstr(ev[i].text, "is back")) {
+                r->n_back++;
+            } else if (ev[i].level == BM_LOG_ERROR) {
+                r->n_error++;
+            }
+        }
+    bm_meter_snapshot snap;
+    while (bm_app_read_meters(r->app, &snap)) {
+    }
+}
+
+/* Lets the daemon run for a while, as its server thread would. */
+static void take_run(take_rig *r, uint32_t ms)
+{
+    const uint64_t until = bm_time_ns() + (uint64_t)ms * 1000000ull;
+    while (bm_time_ns() < until) {
+        take_poll(r);
+        run_ms(10);
+    }
+}
+
+/* Two cards (the second on a clock of its own), two tracks on each, armed,
+ * the engine running and a take being recorded. */
+static bool take_start(take_rig *r)
+{
+    memset(r, 0, sizeof *r);
+    fk_card_init(&r->cards[0], "M", "Fake Main", 2, 2, FMT(S32_LE));
+    fk_card_init(&r->cards[1], "S", "Fake Second", 2, 0, FMT(S24_3LE));
+    r->cards[1].ppm = 200.0;
+    fk_boot(r->cards, 2);
+    bm_log_set_level((bm_log_level)-1);
+    if (!bm_test_tmpdir(r->root, sizeof r->root, "alsatake")) return false;
+    r->audio = bm_audio_alsa_create();
+    bm_app_config cfg = { r->audio, NULL, r->root };
+    r->app = bm_app_create(&cfg);
+    if (!r->audio || !r->app) return false;
+    if (bm_app_session_new(r->app, "s", 48000, 24) != BM_OK) return false;
+    if (!bm_path_join(r->session, sizeof r->session, r->root, "s")) return false;
+
+    bm_model *m = malloc(sizeof *m);
+    if (!m) return false;
+    bm_app_get_model(r->app, m);
+    bm_settings set = m->settings;
+    free(m);
+    set.sample_rate = 48000;
+    set.block_frames = 256;
+    memset(&set.master, 0, sizeof set.master);
+    bm_strlcpy(set.master.id, "alsa:M:0", sizeof set.master.id);
+    set.n_extra = 1;
+    memset(&set.extra[0], 0, sizeof set.extra[0]);
+    bm_strlcpy(set.extra[0].id, "alsa:S:0", sizeof set.extra[0].id);
+    if (bm_app_set_settings(r->app, &set) != BM_OK) return false;
+    for (int i = 0; i < 4; i++) {
+        bm_input_ref in;
+        memset(&in, 0, sizeof in);
+        bm_strlcpy(in.device, i < 2 ? "alsa:M:0" : "alsa:S:0", sizeof in.device);
+        in.channel = (uint16_t)(i % 2);
+        if (bm_app_track_add(r->app, NULL, 1, &in, &r->id[i]) != BM_OK) return false;
+        bm_app_set_param(r->app, BM_STRIP_TRACK, r->id[i], BM_PARAM_REC_ARM, 0, 1.0f, BM_ORIGIN_UI, 0);
+    }
+    if (bm_app_engine_start(r->app) != BM_OK) return false;
+    take_run(r, 300);
+    if (bm_app_record(r->app) != BM_OK) return false;
+    take_run(r, 100);
+    bm_transport_info ti;
+    bm_app_get_transport(r->app, &ti);
+    return ti.state == BM_TRANSPORT_RECORDING && ti.recording_take == 1;
+}
+
+static bool file_exists(const char *dir, const char *name)
+{
+    char path[BM_PATH_LEN];
+    if (!bm_path_join(path, sizeof path, dir, name)) return false;
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+/* The take's files after it ended: all there, well-formed, of one length;
+ * returns that length.  `silent_tail[i]`: track i must end in silence (its
+ * card was away at the end). */
+static uint64_t take_check(take_rig *r, const bool silent_tail[4])
+{
+    char dir[BM_PATH_LEN];
+    take_path(dir, sizeof dir, r->session, 1);
+    BM_CHECK(!file_exists(dir, "RECORDING"));           /* finished, not left for recovery */
+    BM_CHECK(file_exists(dir, "take.json"));
+    uint64_t frames = 0;
+    for (int i = 0; i < 4; i++) {
+        char path[BM_PATH_LEN];
+        track_path(path, sizeof path, dir, r->id[i]);
+        wavchk w;
+        if (!wavchk_open(&w, path)) {
+            BM_FAIL_("track %d: %s", i, w.err);
+            continue;
+        }
+        BM_CHECK_EQ_U(w.rate, 48000);
+        BM_CHECK_EQ_U(w.bits, 24);
+        if (i == 0) frames = w.frames;
+        BM_CHECK_EQ_U(w.frames, frames);
+        /* the first tenth of a second is the card, the last is what the
+         * caller says */
+        uint8_t raw[4800 * 3];
+        uint64_t nonzero_head = 0, nonzero_tail = 0;
+        if (w.frames >= 9600 && wavchk_read_raw(&w, 0, raw, 4800))
+            for (int k = 0; k < 4800; k++) nonzero_head += wavchk_sample(&w, raw + 3 * k, 0) != 0;
+        if (w.frames >= 9600 && wavchk_read_raw(&w, w.frames - 4800, raw, 4800))
+            for (int k = 0; k < 4800; k++) nonzero_tail += wavchk_sample(&w, raw + 3 * k, 0) != 0;
+        if (nonzero_head < 4000) BM_FAIL_("track %d: nothing recorded at its start", i);
+        if (silent_tail[i] && nonzero_tail != 0) BM_FAIL_("track %d: not silent at its end", i);
+        if (!silent_tail[i] && nonzero_tail < 4000) BM_FAIL_("track %d: silent at its end", i);
+
+        /* a master track is the card's count: in order wherever it is not
+         * silence, but for the places where the stream broke */
+        if (i < 2 && w.frames) {
+            uint8_t *all = malloc((size_t)w.frames * 3);
+            uint64_t breaks = 0, runs = 0;
+            if (all && wavchk_read_raw(&w, 0, all, (size_t)w.frames)) {
+                int32_t prev = 0;
+                for (uint64_t k = 0; k < w.frames; k++) {
+                    const int32_t v = wavchk_sample(&w, all + 3 * k, 0);
+                    if (k && v != 0 && prev != 0 && v != prev + 1 && !(prev == 0x7FFFFF && v == -0x800000))
+                        breaks++;
+                    if (v != 0 && (k == 0 || prev == 0)) runs++;
+                    prev = v;
+                }
+            }
+            free(all);
+            if (breaks > 4) BM_FAIL_("track %d: the count breaks in %llu places", i, (unsigned long long)breaks);
+            (void)runs;
+        }
+        wavchk_close(&w);
+    }
+    return frames;
+}
+
+static void take_end(take_rig *r)
+{
+    const uint64_t t0 = bm_time_ns();
+    bm_app_destroy(r->app);
+    r->audio->vt->destroy(r->audio);
+    const double ms = (double)(bm_time_ns() - t0) / 1e6;
+    if (ms > 1500.0) printf("   shutting down took %.0f ms\n", ms);
+    BM_CHECK(ms < (SLOW_BUILD ? 8000.0 : 3000.0));
+    BM_CHECK_EQ_I(fk_open_files(&r->cards[0]), 0);
+    BM_CHECK_EQ_I(fk_open_files(&r->cards[1]), 0);
+    bm_test_rmtree(r->root);
+    bm_log_set_level(BM_LOG_ERROR);
+}
+
+/*
+ * Cards are unplugged while a take is recorded: first the further card (it
+ * comes back), then the clock master (it stays away).  The user is told
+ * each time, the take goes on over both, it is stopped with the master
+ * still away, and its files are complete, of one length, with silence
+ * where a card was missing.
+ */
+BM_TEST(kernel_take_while_cards_go)
+{
+    take_rig r;
+    BM_REQUIRE(take_start(&r));
+    const uint64_t t0 = bm_time_ns();
+    take_run(&r, 800);
+
+    /* the second card goes ... */
+    atomic_store(&r.cards[1].gone, true);
+    take_run(&r, 800);
+    BM_CHECK_EQ_I(r.n_lost, 1);
+    BM_CHECK(strstr(r.lost_text[0], "alsa:S:0") != NULL);
+    BM_CHECK(strstr(r.lost_text[0], "the take goes on") != NULL);
+    bm_status st;
+    bm_app_get_status(r.app, &st);
+    BM_CHECK(st.audio.dev[0].present && !st.audio.dev[1].present);
+    BM_CHECK(st.rec.active);
+
+    /* ... and comes back */
+    atomic_store(&r.cards[1].gone, false);
+    take_run(&r, 1500);
+    BM_CHECK_EQ_I(r.n_back, 1);
+    bm_app_get_status(r.app, &st);
+    BM_CHECK(st.audio.dev[1].present);
+
+    /* the clock master goes, and stays away */
+    atomic_store(&r.cards[0].gone, true);
+    take_run(&r, 1000);
+    BM_CHECK_EQ_I(r.n_lost, 2);
+    BM_CHECK(strstr(r.lost_text[1], "alsa:M:0") != NULL);
+    BM_CHECK(strstr(r.lost_text[1], "clock master") != NULL);
+    bm_app_get_status(r.app, &st);
+    BM_CHECK(!st.audio.dev[0].present && st.audio.dev[1].present);
+    BM_CHECK(st.rec.active);                         /* the take goes on */
+    BM_CHECK_EQ_I(st.rec.error, BM_OK);
+
+    /* stopped by the user, with the master still away */
+    const double seconds = (double)(bm_time_ns() - t0) / 1e9;
+    BM_CHECK_EQ_I(bm_app_stop(r.app), BM_OK);
+    bm_transport_info ti;
+    const uint64_t until = bm_time_ns() + 5000000000ull;
+    do {
+        take_run(&r, 20);
+        bm_app_get_transport(r.app, &ti);
+    } while ((ti.state != BM_TRANSPORT_STOPPED || ti.recording_take != 0) && bm_time_ns() < until);
+    BM_CHECK_EQ_U(ti.state, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ti.recording_take, 0);
+    take_run(&r, 200);
+    BM_CHECK_EQ_I(r.n_error, 0);
+
+    static const bool k_tail[4] = { true, true, false, false };   /* master away, second card there */
+    const uint64_t frames = take_check(&r, k_tail);
+    /* the take's length is the time it ran: the clock went on without the master */
+    printf("   a take over the loss of both cards: %.2f s recorded in %.2f s\n",
+           (double)frames / 48000.0, seconds);
+    BM_CHECK((double)frames / 48000.0 > seconds - 0.3 && (double)frames / 48000.0 < seconds + 0.3);
+    take_end(&r);
+}
+
+/* The daemon is shut down while a take is recorded and the clock master is
+ * away: it does not hang, and the take is finished, not left for recovery. */
+BM_TEST(kernel_shutdown_while_master_gone)
+{
+    take_rig r;
+    BM_REQUIRE(take_start(&r));
+    take_run(&r, 600);
+    atomic_store(&r.cards[0].gone, true);
+    take_run(&r, 600);
+    BM_CHECK_EQ_I(r.n_lost, 1);
+
+    char root[BM_PATH_LEN], session[BM_PATH_LEN];
+    bm_strlcpy(root, r.root, sizeof root);
+    bm_strlcpy(session, r.session, sizeof session);
+    const uint64_t t0 = bm_time_ns();
+    bm_app_destroy(r.app);
+    r.audio->vt->destroy(r.audio);
+    const double ms = (double)(bm_time_ns() - t0) / 1e6;
+    BM_CHECK(ms < (SLOW_BUILD ? 8000.0 : 3000.0));
+    r.app = NULL;
+
+    static const bool k_tail[4] = { true, true, false, false };
+    const uint64_t frames = take_check(&r, k_tail);
+    BM_CHECK(frames > 48000 / 2);
+    BM_CHECK_EQ_I(fk_open_files(&r.cards[0]), 0);
+    BM_CHECK_EQ_I(fk_open_files(&r.cards[1]), 0);
+    bm_test_rmtree(root);
+    bm_log_set_level(BM_LOG_ERROR);
+}
+
 BM_TEST_MAIN("alsa-kernel",
              BM_CASE(kernel_enumerate),
              BM_CASE(kernel_formats),
@@ -1346,4 +1619,6 @@ BM_TEST_MAIN("alsa-kernel",
              BM_CASE(kernel_errors_recovered),
              BM_CASE(kernel_unplug_at_every_call),
              BM_CASE(kernel_error_storm),
-             BM_CASE(kernel_setup_errors))
+             BM_CASE(kernel_setup_errors),
+             BM_CASE(kernel_take_while_cards_go),
+             BM_CASE(kernel_shutdown_while_master_gone))
