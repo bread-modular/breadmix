@@ -114,10 +114,29 @@ static bool make_take(afix *f, uint32_t number, uint64_t frames, uint32_t rate, 
     return pbt_make_take(dir, number, tracks, 4, frames, rate, 24, start_ms);
 }
 
+/* A sound card asks for a block every few milliseconds; a test that steps
+ * blocks by hand asks as fast as the CPU goes.  So that the disk reader is
+ * not outrun by the test itself, a block is stepped only when the reader
+ * has it (or has reached the end of the take). */
+static void wait_for_reader(afix *f)
+{
+    for (int i = 0; i < 50000; i++) {
+        bm_status st;
+        bm_app_get_status(f->app, &st);
+        if (st.engine.transport_state != BM_TRANSPORT_PLAYING || !st.play.open) return;
+        if (st.play.queued_frames >= BLOCK) return;
+        bm_transport_info ti;
+        bm_app_get_transport(f->app, &ti);
+        if (st.play.read_pos >= ti.take_length) return;
+        bm_sleep_ns(50 * 1000);
+    }
+}
+
 /* Manual pace: blocks, with the controller polled as the server polls it. */
 static void advance(afix *f, uint32_t blocks)
 {
     for (uint32_t i = 0; i < blocks; i++) {
+        wait_for_reader(f);
         bm_audio_dummy_step(f->audio, 1);
         poll(f);
     }
