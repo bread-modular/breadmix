@@ -63,10 +63,71 @@
 #define STALL_RESTARTS  2      /* master: restarts without a block before it */
                                /* counts as gone (the engine's clock goes on) */
 #define SUPERVISE_MS    250
+#define TIMING_LOG_S    300    /* the supervisor logs the timing (debug level) */
 #define MAX_LISTED      64
 #define MAX_SAMPLE_BYTES 4
 
 enum { DEV_RUN = 0, DEV_FAILED = 1, DEV_READY = 2 };
+
+/*
+ * How the audio thread kept time, measured by itself: one writer (that
+ * thread: a load and a store, no lock prefix), any reader.  A histogram
+ * with TIMING_SUB buckets per octave of nanoseconds is small, costs a few
+ * instructions per block and gives a percentile to within 9 %.
+ */
+#define TIMING_SUB     8u
+#define TIMING_OCTAVES 36u               /* up to 2^36 ns = 68 s */
+#define TIMING_BUCKETS (TIMING_OCTAVES * TIMING_SUB)
+
+typedef struct timing {
+    atomic_uint_fast32_t work[TIMING_BUCKETS];   /* a block: read, engine, write */
+    atomic_uint_fast64_t blocks;
+    atomic_uint_fast64_t work_sum_ns, work_max_ns;
+    atomic_uint_fast64_t gap_max_ns;             /* between two blocks' starts */
+    atomic_uint_fast64_t backlog_max;            /* frames waiting beyond the block at wake-up */
+    atomic_uint_fast64_t short_writes;           /* blocks the playback buffer had no room for */
+    uint64_t             last_start_ns;          /* the audio thread's own */
+} timing;
+
+static uint32_t timing_bucket(uint64_t ns)
+{
+    uint32_t e = 0;
+    while (e + 1 < TIMING_OCTAVES && (ns >> (e + 1)) != 0) e++;
+    if (e < 3) return (uint32_t)ns;                        /* 0..7 ns: exact */
+    return e * TIMING_SUB + (uint32_t)((ns >> (e - 3)) & (TIMING_SUB - 1));
+}
+
+/* The largest value that falls into a bucket. */
+static uint64_t timing_bucket_top(uint32_t idx)
+{
+    const uint32_t e = idx / TIMING_SUB, sub = idx % TIMING_SUB;
+    if (e < 3) return idx;
+    return ((uint64_t)(TIMING_SUB + sub + 1) << (e - 3)) - 1;
+}
+
+static void timing_max(atomic_uint_fast64_t *a, uint64_t v)
+{
+    if (v > atomic_load_explicit(a, memory_order_relaxed))
+        atomic_store_explicit(a, v, memory_order_relaxed);
+}
+
+static void timing_reset(timing *t)
+{
+    for (uint32_t i = 0; i < TIMING_BUCKETS; i++) atomic_store(&t->work[i], 0);
+    atomic_store(&t->blocks, 0);
+    atomic_store(&t->work_sum_ns, 0);
+    atomic_store(&t->work_max_ns, 0);
+    atomic_store(&t->gap_max_ns, 0);
+    atomic_store(&t->backlog_max, 0);
+    atomic_store(&t->short_writes, 0);
+    t->last_start_ns = 0;
+}
+
+static void timing_add(atomic_uint_fast64_t *a, uint64_t v)
+{
+    atomic_store_explicit(a, atomic_load_explicit(a, memory_order_relaxed) + v,
+                          memory_order_relaxed);
+}
 
 typedef struct alsa_backend alsa_backend;
 
@@ -133,6 +194,7 @@ struct alsa_backend {
 
     atomic_bool          realtime;
     atomic_uint_fast64_t frames, xruns;
+    timing               timing;
 };
 
 /* ------------------------------------------------------------------------
@@ -285,6 +347,7 @@ static int master_restart(alsa_backend *b)
     if (m->cap && (rc = io->start(m->cap)) != 0) return rc;
     if (m->play && !(m->cap && m->linked) && (rc = io->start(m->play)) != 0) return rc;
     m->idle_waits = 0;
+    b->timing.last_start_ns = 0;     /* the gap over a restart is not a wake-up interval */
     return 0;
 }
 
@@ -323,6 +386,23 @@ static void deliver(alsa_backend *b, uint64_t time_ns)
     atomic_store_explicit(&b->frames, b->blocks * n, memory_order_release);
 }
 
+/* One block's entry in the audio thread's timing. */
+static void timing_block(timing *t, uint64_t start_ns, uint64_t end_ns, uint64_t backlog,
+                         bool short_write)
+{
+    const uint64_t work = end_ns - start_ns;
+    atomic_uint_fast32_t *slot = &t->work[timing_bucket(work)];
+    atomic_store_explicit(slot, atomic_load_explicit(slot, memory_order_relaxed) + 1,
+                          memory_order_relaxed);
+    timing_add(&t->work_sum_ns, work);
+    timing_max(&t->work_max_ns, work);
+    if (t->last_start_ns) timing_max(&t->gap_max_ns, start_ns - t->last_start_ns);
+    t->last_start_ns = start_ns;
+    timing_max(&t->backlog_max, backlog);
+    if (short_write) timing_add(&t->short_writes, 1);
+    timing_add(&t->blocks, 1);
+}
+
 /* Waits for a block of the master, runs it.  0 = a block went through,
  * 1 = nothing yet, ALSA_XRUN / ALSA_GONE. */
 static int master_block(alsa_backend *b)
@@ -350,7 +430,9 @@ static int master_block(alsa_backend *b)
     if (st.avail < n) return 1;
     m->idle_waits = 0;
     m->stalls = 0;
-    const uint64_t now = st.tstamp_ns ? st.tstamp_ns : bm_time_ns();
+    const uint64_t t_start = bm_time_ns();
+    const uint64_t now = st.tstamp_ns ? st.tstamp_ns : t_start;
+    bool short_write = false;
 
     uint64_t t_first;
     if (m->cap) {
@@ -382,7 +464,9 @@ static int master_block(alsa_backend *b)
         /* r < n: the buffer is full, we are a block ahead of the card (it
          * cannot stay so: capture and playback share a clock).  The rest
          * of this block is not played. */
+        short_write = r != (long)n;
     }
+    timing_block(&b->timing, t_start, bm_time_ns(), m->cap ? st.avail - n : 0, short_write);
     return 0;
 }
 
@@ -556,15 +640,67 @@ static void supervise(alsa_backend *b)
     }
 }
 
+/* What the timing says so far (alsa_io.h).  Any thread. */
+void bm_audio_alsa_get_timing(bm_audio_backend *base, alsa_timing *out)
+{
+    alsa_backend *b = (alsa_backend *)base;
+    const timing *t = &b->timing;
+    memset(out, 0, sizeof *out);
+    uint64_t total = 0;
+    static const double k_q[3] = { 0.5, 0.99, 0.9999 };
+    uint64_t *const k_out[3] = { &out->work_p50_ns, &out->work_p99_ns, &out->work_p9999_ns };
+    for (uint32_t i = 0; i < TIMING_BUCKETS; i++)
+        total += atomic_load_explicit(&t->work[i], memory_order_relaxed);
+    out->blocks = total;
+    out->work_max_ns = atomic_load_explicit(&t->work_max_ns, memory_order_relaxed);
+    out->work_mean_ns = total ? atomic_load_explicit(&t->work_sum_ns, memory_order_relaxed) / total : 0;
+    out->gap_max_ns = atomic_load_explicit(&t->gap_max_ns, memory_order_relaxed);
+    out->backlog_max_frames = atomic_load_explicit(&t->backlog_max, memory_order_relaxed);
+    out->short_writes = atomic_load_explicit(&t->short_writes, memory_order_relaxed);
+    for (int q = 0; q < 3 && total; q++) {
+        /* the smallest bucket with at least this share of the blocks at or below it */
+        const uint64_t want = (uint64_t)((double)total * k_q[q] + 0.999999);
+        uint64_t seen = 0;
+        for (uint32_t i = 0; i < TIMING_BUCKETS; i++) {
+            seen += atomic_load_explicit(&t->work[i], memory_order_relaxed);
+            if (seen >= want) {
+                *k_out[q] = timing_bucket_top(i);
+                break;
+            }
+        }
+        if (*k_out[q] > out->work_max_ns) *k_out[q] = out->work_max_ns;
+    }
+}
+
+static void timing_log(alsa_backend *b, bm_log_level level)
+{
+    alsa_timing t;
+    bm_audio_alsa_get_timing(&b->base, &t);
+    if (t.blocks == 0) return;
+    const double block_us = 1e6 * (double)b->info.block_frames / (double)b->info.sample_rate;
+    bm_log(level,
+           "alsa: %llu blocks of %.0f us: block time mean %.1f us, median %.1f, 99 %% %.1f, "
+           "99.99 %% %.1f, worst %.1f us; longest gap between blocks %.2f ms; most frames "
+           "waiting at a wake-up %llu beyond the block; %llu short writes; xruns %llu",
+           (unsigned long long)t.blocks, block_us, (double)t.work_mean_ns / 1e3,
+           (double)t.work_p50_ns / 1e3, (double)t.work_p99_ns / 1e3,
+           (double)t.work_p9999_ns / 1e3, (double)t.work_max_ns / 1e3,
+           (double)t.gap_max_ns / 1e6, (unsigned long long)t.backlog_max_frames,
+           (unsigned long long)t.short_writes,
+           (unsigned long long)atomic_load_explicit(&b->xruns, memory_order_relaxed));
+}
+
 static void supervisor_thread(void *arg)
 {
     alsa_backend *b = arg;
+    uint32_t ticks = 0;
     bm_mutex_lock(b->sup_mutex);
     while (!b->sup_stop) {
         bm_cond_wait_ms(b->sup_cond, b->sup_mutex, SUPERVISE_MS);
         if (b->sup_stop) break;
         bm_mutex_unlock(b->sup_mutex);
         supervise(b);
+        if (++ticks % (TIMING_LOG_S * 1000u / SUPERVISE_MS) == 0) timing_log(b, BM_LOG_DEBUG);
         bm_mutex_lock(b->sup_mutex);
     }
     bm_mutex_unlock(b->sup_mutex);
@@ -940,6 +1076,7 @@ static int alsa_start(bm_audio_backend *base)
     b->blocks = 0;
     b->last_time_ns = 0;
     b->xrun_pending = false;
+    timing_reset(&b->timing);
     atomic_store(&b->frames, 0);
     atomic_store(&b->xruns, 0);
     atomic_store(&b->realtime, false);
@@ -1006,6 +1143,7 @@ static int alsa_stop(bm_audio_backend *base)
     bm_mutex_unlock(b->sup_mutex);
     bm_thread_join(b->sup_thread);
     b->sup_thread = NULL;
+    timing_log(b, BM_LOG_INFO);
 
     /* every thread is gone: the streams are ours again */
     for (uint32_t k = 0; k < b->n_dev; k++) {

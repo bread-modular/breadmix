@@ -116,6 +116,25 @@ typedef struct alsa_io {
     int (*status)(alsa_pcm *p, alsa_status *out);
 } alsa_io;
 
+/*
+ * How the audio thread kept time since start(): for the hardware tests and
+ * the backend's own report (logged when the stream stops, and every few
+ * minutes at debug level).  Percentiles are the upper edge of a histogram
+ * bucket (within 9 %).
+ */
+typedef struct alsa_timing {
+    uint64_t blocks;              /* blocks of the master that went through */
+    uint64_t work_mean_ns;        /* a block: read, the engine, write */
+    uint64_t work_p50_ns, work_p99_ns, work_p9999_ns, work_max_ns;
+    uint64_t gap_max_ns;          /* longest time between two blocks' starts */
+    uint64_t backlog_max_frames;  /* most frames waiting beyond the block at a */
+                                  /* wake-up (capture masters)                  */
+    uint64_t short_writes;        /* blocks the playback buffer had no room for */
+} alsa_timing;
+
+/* Any thread; `b` must be an ALSA backend. */
+void bm_audio_alsa_get_timing(bm_audio_backend *b, alsa_timing *out);
+
 /* The kernel implementation. */
 const alsa_io *bm_alsa_kernel_io(void);
 
