@@ -1,0 +1,431 @@
+/*
+ * messages.c - the server -> client messages of docs/PROTOCOL.md, section 4.
+ */
+#include "server_private.h"
+
+#include "../session/model_json.h"
+#include "breadmix/bm_session.h"
+#include "breadmix/bm_util.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static void key_str(bm_json_out *o, const char *key, const char *v)
+{
+    bm_json_key(o, key);
+    bm_json_put_str(o, v);
+}
+
+static void key_int(bm_json_out *o, const char *key, int64_t v)
+{
+    bm_json_key(o, key);
+    bm_json_put_int(o, v);
+}
+
+static void key_uint(bm_json_out *o, const char *key, uint64_t v)
+{
+    bm_json_key(o, key);
+    bm_json_put_uint(o, v);
+}
+
+static void key_float(bm_json_out *o, const char *key, float v)
+{
+    bm_json_key(o, key);
+    bm_json_put_float(o, v);
+}
+
+static void key_bool(bm_json_out *o, const char *key, bool v)
+{
+    bm_json_key(o, key);
+    bm_json_put_bool(o, v);
+}
+
+static bm_json_out *begin(bm_server *s, const char *op)
+{
+    bm_json_out_clear(s->json);
+    bm_json_begin_object(s->json);
+    key_str(s->json, "op", op);
+    return s->json;
+}
+
+void bm_msg_version(bm_server *s)
+{
+    bm_json_out *o = s->json;
+    bm_json_out_clear(o);
+    bm_json_begin_object(o);
+    key_str(o, "name", "breadmix");
+    key_str(o, "version", BM_VERSION_STRING);
+    key_int(o, "proto", BM_PROTO);
+    bm_json_end_object(o);
+}
+
+void bm_msg_hello(bm_server *s, const bm_conn *c)
+{
+    bm_json_out *o = begin(s, "hello");
+    key_int(o, "proto", BM_PROTO);
+    key_str(o, "version", BM_VERSION_STRING);
+    key_uint(o, "client", c->id);
+    bm_json_key(o, "limits");
+    bm_json_begin_object(o);
+    key_int(o, "tracks", BM_MAX_TRACKS);
+    key_int(o, "buses", BM_MAX_BUSES);
+    key_int(o, "inserts", BM_MAX_INSERTS);
+    key_float(o, "gain_min_db", BM_GAIN_MIN_DB);
+    key_float(o, "gain_max_db", BM_GAIN_MAX_DB);
+    key_float(o, "fader_taper", BM_FADER_TAPER);
+    key_uint(o, "meter_hz", BM_METER_RATE_HZ);
+    key_int(o, "meter_floor_db", -120);
+    bm_json_end_object(o);
+    key_str(o, "sessions_root", bm_app_sessions_root(s->app));
+    bm_json_end_object(o);
+}
+
+/* ------------------------------------------------------------------------
+ * state
+ * --------------------------------------------------------------------- */
+
+/* The names for `engine.inputs`.  Enumerating opens every card's control
+ * device, so it is done when the set of open devices changes, not for
+ * every `state`. */
+static void refresh_device_names(bm_server *s, const bm_audio_stream_info *info)
+{
+    bool same = s->dev_count == info->n_devices;
+    for (uint32_t i = 0; same && i < info->n_devices; i++)
+        same = strcmp(s->dev_ids[i], info->device_ids[i]) == 0;
+    if (same) return;
+
+    bm_audio_device_info *list = calloc(64, sizeof *list);
+    int n = list ? bm_app_list_audio_devices(s->app, list, 64) : 0;
+    if (n > 64) n = 64;
+    s->dev_count = info->n_devices;
+    for (uint32_t i = 0; i < info->n_devices; i++) {
+        bm_strlcpy(s->dev_ids[i], info->device_ids[i], BM_ID_LEN);
+        bm_utf8_copy(s->dev_names[i], info->device_ids[i], BM_NAME_LEN);
+        for (int k = 0; k < n; k++)
+            if (strcmp(list[k].id, info->device_ids[i]) == 0)
+                bm_strlcpy(s->dev_names[i], list[k].name, BM_NAME_LEN);
+    }
+    free(list);
+}
+
+void bm_msg_state(bm_server *s)
+{
+    /* The stream first: a restart in between raises the revision, and its
+     * event brings another `state`. */
+    bm_audio_stream_info info;
+    bm_app_get_stream_info(s->app, &info);
+    const bool running = bm_app_engine_running(s->app);
+    if (!running) memset(&info, 0, sizeof info);
+    bm_app_get_model(s->app, s->model);
+    const bm_model *m = s->model;
+    bm_meter_layout_from_model(&s->layout, m);
+    if (running) refresh_device_names(s, &info);
+
+    bm_json_out *o = begin(s, "state");
+    key_uint(o, "rev", m->revision);
+
+    bm_json_key(o, "session");
+    bm_json_begin_object(o);
+    key_bool(o, "open", m->session_dir[0] != '\0');
+    key_str(o, "name", m->session_name);
+    key_str(o, "dir", m->session_dir);
+    bm_json_end_object(o);
+
+    const bm_settings *set = &m->settings;
+    bm_json_key(o, "engine");
+    bm_json_begin_object(o);
+    key_bool(o, "running", running);
+    key_str(o, "backend", s->backend);
+    key_uint(o, "sample_rate", set->sample_rate);
+    key_uint(o, "bit_depth", set->bit_depth);
+    key_uint(o, "block_frames", set->block_frames);
+    bm_json_key(o, "master");
+    bm_json_put_device(o, &set->master);
+    bm_json_key(o, "extra");
+    bm_json_begin_array(o);
+    for (uint32_t i = 0; i < set->n_extra; i++) bm_json_put_device(o, &set->extra[i]);
+    bm_json_end_array(o);
+    bm_json_key(o, "out");
+    bm_json_begin_array(o);
+    bm_json_put_uint(o, set->out_left);
+    bm_json_put_uint(o, set->out_right);
+    bm_json_end_array(o);
+    bm_json_key(o, "inputs");
+    bm_json_begin_array(o);
+    for (uint32_t d = 0; d < info.n_devices; d++) {
+        unsigned channels = 0;
+        for (uint32_t i = 0; i < info.n_in; i++)
+            if (info.in_map[i].device == d) channels++;
+        bm_json_begin_object(o);
+        key_str(o, "device", info.device_ids[d]);
+        key_str(o, "name", s->dev_names[d]);
+        key_uint(o, "channels", channels);
+        key_uint(o, "latency", info.in_latency_frames[d]);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+    key_uint(o, "outputs", info.n_out);
+    bm_json_end_object(o);
+
+    bm_json_key(o, "tracks");
+    bm_json_begin_array(o);
+    for (uint32_t i = 0; i < m->n_tracks; i++) bm_json_put_track(o, m, &m->tracks[i]);
+    bm_json_end_array(o);
+    bm_json_key(o, "buses");
+    bm_json_begin_array(o);
+    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, &m->buses[i]);
+    bm_json_end_array(o);
+    bm_json_key(o, "master");
+    bm_json_put_master(o, &m->master);
+    bm_json_end_object(o);
+}
+
+/* ------------------------------------------------------------------------
+ * param, transport, midi
+ * --------------------------------------------------------------------- */
+
+void bm_msg_param(bm_server *s, uint8_t kind, uint32_t strip_id, uint8_t param, uint32_t bus_id,
+                  float value, uint8_t origin)
+{
+    bm_json_out *o = begin(s, "param");
+    bm_json_put_target(o, kind, strip_id, param, bus_id);
+    key_float(o, "v", value);
+    key_str(o, "src", origin == BM_ORIGIN_UI ? "ui" : origin == BM_ORIGIN_MIDI ? "midi"
+                      : origin == BM_ORIGIN_AUTOMATION ? "auto" : "internal");
+    bm_json_end_object(o);
+}
+
+void bm_msg_transport(bm_server *s, const bm_transport_info *t)
+{
+    bm_json_out *o = begin(s, "transport");
+    key_str(o, "state", t->state == BM_TRANSPORT_RECORDING ? "recording"
+                        : t->state == BM_TRANSPORT_PLAYING ? "playing" : "stopped");
+    key_uint(o, "frame", t->frame);
+    key_uint(o, "take", t->take);
+    key_uint(o, "length", t->take_length);
+    key_uint(o, "recording_take", t->recording_take);
+    key_uint(o, "sample_rate", t->sample_rate);
+    key_bool(o, "automation", t->automation_replay);
+    bm_json_end_object(o);
+}
+
+void bm_msg_midi(bm_server *s)
+{
+    bm_midi_mapping target;
+    const bool learning = bm_app_midi_learning(s->app, &target);
+    bm_app_get_model(s->app, s->model);
+    const bm_model *m = s->model;
+
+    bm_json_out *o = begin(s, "midi");
+    bm_json_key(o, "learn");
+    if (learning) {
+        int b = bm_model_find_bus_slot(m, target.index);
+        bm_json_begin_object(o);
+        bm_json_put_target(o, target.strip_kind, target.strip_id, target.param,
+                           b >= 0 ? m->buses[b].id : 0);
+        bm_json_end_object(o);
+    } else {
+        bm_json_put_null(o);
+    }
+    bm_json_key(o, "mappings");
+    bm_json_begin_array(o);
+    for (uint32_t i = 0; i < m->n_mappings; i++) bm_json_put_mapping(o, m, &m->mappings[i]);
+    bm_json_end_array(o);
+    bm_json_end_object(o);
+}
+
+/* ------------------------------------------------------------------------
+ * devices
+ * --------------------------------------------------------------------- */
+
+void bm_msg_devices(bm_server *s)
+{
+    enum { MAX_AUDIO = 64, MAX_MIDI = 64 };
+    bm_audio_device_info *audio = calloc(MAX_AUDIO, sizeof *audio);
+    bm_midi_port_info *midi = calloc(MAX_MIDI, sizeof *midi);
+    int na = audio ? bm_app_list_audio_devices(s->app, audio, MAX_AUDIO) : 0;
+    int nm = midi ? bm_app_list_midi_ports(s->app, midi, MAX_MIDI) : 0;
+    if (na > MAX_AUDIO) na = MAX_AUDIO;
+    if (nm > MAX_MIDI) nm = MAX_MIDI;
+
+    bm_json_out *o = begin(s, "devices");
+    bm_json_key(o, "audio");
+    bm_json_begin_array(o);
+    for (int i = 0; i < na; i++) {
+        const bm_audio_device_info *d = &audio[i];
+        bm_json_begin_object(o);
+        key_str(o, "id", d->id);
+        key_str(o, "name", d->name);
+        key_uint(o, "in", d->in_channels);
+        key_uint(o, "out", d->out_channels);
+        bm_json_key(o, "rates");
+        bm_json_begin_array(o);
+        for (uint32_t r = 0; r < d->n_rates && r < BM_MAX_RATES; r++)
+            bm_json_put_uint(o, d->rates[r]);
+        bm_json_end_array(o);
+        key_bool(o, "default", (d->flags & BM_AUDIO_DEV_DEFAULT) != 0);
+        key_bool(o, "busy", (d->flags & BM_AUDIO_DEV_BUSY) != 0);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+    bm_json_key(o, "midi");
+    bm_json_begin_array(o);
+    for (int i = 0; i < nm; i++) {
+        bm_json_begin_object(o);
+        key_str(o, "id", midi[i].id);
+        key_str(o, "name", midi[i].name);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+    bm_json_end_object(o);
+    free(audio);
+    free(midi);
+}
+
+/* ------------------------------------------------------------------------
+ * status
+ * --------------------------------------------------------------------- */
+
+void bm_server_get_status(bm_server *s, bm_status *st)
+{
+    bm_app_get_status(s->app, st);
+    if (st->engine.load_peak > s->load_peak) s->load_peak = st->engine.load_peak;
+    st->engine.load_peak = s->load_peak;
+}
+
+void bm_msg_status(bm_server *s, const bm_status *st)
+{
+    bm_audio_stream_info info;
+    bm_app_get_stream_info(s->app, &info);
+
+    bm_json_out *o = begin(s, "status");
+    bm_json_key(o, "engine");
+    bm_json_begin_object(o);
+    key_bool(o, "running", st->engine_running);
+    key_str(o, "backend", st->backend);
+    key_bool(o, "realtime", st->realtime);
+    key_uint(o, "sample_rate", st->sample_rate);
+    key_uint(o, "block_frames", st->block_frames);
+    key_uint(o, "frames", st->engine.frames);
+    key_uint(o, "xruns", st->audio.xruns);
+    key_float(o, "load", st->engine.load);
+    key_float(o, "load_peak", st->engine.load_peak);
+    bm_json_end_object(o);
+
+    bm_json_key(o, "devices");
+    bm_json_begin_array(o);
+    for (uint32_t i = 0; i < st->audio.n_devices && i < info.n_devices; i++) {
+        const bm_audio_device_stats *d = &st->audio.dev[i];
+        bm_json_begin_object(o);
+        key_str(o, "id", info.device_ids[i]);
+        key_bool(o, "present", d->present);
+        bm_json_key(o, "drift_ppm");
+        bm_json_put_float(o, (float)d->drift_ppm);
+        key_uint(o, "resyncs", d->resyncs);
+        key_uint(o, "buffer", d->buffer_frames);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+
+    bm_json_key(o, "rec");
+    bm_json_begin_object(o);
+    key_bool(o, "active", st->rec.active);
+    key_uint(o, "frames", st->rec.frames_written);
+    key_uint(o, "bytes", st->rec.bytes_written);
+    key_uint(o, "dropped_blocks", st->rec.dropped_blocks);
+    key_uint(o, "dropped_frames", st->rec.dropped_frames);
+    key_float(o, "ring_fill", st->rec.ring_fill);
+    key_float(o, "ring_fill_peak", st->rec.ring_fill_peak);
+    key_str(o, "error", st->rec.error == BM_OK ? NULL : bm_err_code(st->rec.error));
+    key_uint(o, "armed_channels", st->armed_channels);
+    bm_json_end_object(o);
+
+    bm_json_key(o, "disk");
+    bm_json_begin_object(o);
+    key_bool(o, "known", st->disk_known);
+    key_uint(o, "free_bytes", st->disk_free_bytes);
+    bm_json_key(o, "seconds_left");
+    if (st->disk_seconds_left >= 0.0)
+        bm_json_put_num(o, floor(st->disk_seconds_left * 10.0) / 10.0);
+    else
+        bm_json_put_null(o);
+    bm_json_end_object(o);
+
+    bm_json_key(o, "play");
+    bm_json_begin_object(o);
+    key_uint(o, "underruns", st->play.underruns);
+    key_float(o, "ring_fill", st->play.ring_fill);
+    bm_json_end_object(o);
+
+    bm_json_key(o, "queues");
+    bm_json_begin_object(o);
+    key_uint(o, "commands_dropped", st->engine.ctl_dropped);
+    key_uint(o, "events_dropped", st->engine.evt_dropped);
+    key_uint(o, "automation_dropped", st->automation_dropped);
+    bm_json_end_object(o);
+    bm_json_end_object(o);
+}
+
+/* ------------------------------------------------------------------------
+ * sessions, takes, notice
+ * --------------------------------------------------------------------- */
+
+void bm_msg_sessions(bm_server *s)
+{
+    const char *root = bm_app_sessions_root(s->app);
+    int n = bm_session_list(root, NULL, 0);
+    bm_session_entry *list = n > 0 ? calloc((size_t)n, sizeof *list) : NULL;
+    int got = list ? bm_session_list(root, list, n) : 0;
+    if (got > n) got = n;   /* one more appeared meanwhile */
+
+    bm_json_out *o = begin(s, "sessions");
+    key_str(o, "root", root);
+    bm_json_key(o, "sessions");
+    bm_json_begin_array(o);
+    for (int i = 0; i < got; i++) {
+        bm_json_begin_object(o);
+        key_str(o, "name", list[i].name);
+        key_str(o, "dir", list[i].dir);
+        key_int(o, "mtime_ms", list[i].mtime_ms);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+    bm_json_end_object(o);
+    free(list);
+}
+
+void bm_msg_takes(bm_server *s)
+{
+    bm_app_get_model(s->app, s->model);
+    const char *dir = s->model->session_dir;
+    int n = dir[0] ? bm_session_list_takes(dir, NULL, 0) : 0;
+    bm_take_entry *list = n > 0 ? calloc((size_t)n, sizeof *list) : NULL;
+    int got = list ? bm_session_list_takes(dir, list, n) : 0;
+    if (got > n) got = n;
+
+    bm_json_out *o = begin(s, "takes");
+    bm_json_key(o, "takes");
+    bm_json_begin_array(o);
+    for (int i = 0; i < got; i++) {
+        bm_json_begin_object(o);
+        key_uint(o, "take", list[i].number);
+        key_int(o, "start_ms", list[i].start_unix_ms);
+        key_uint(o, "length", list[i].length);
+        key_uint(o, "sample_rate", list[i].sample_rate);
+        key_uint(o, "tracks", list[i].n_tracks);
+        key_bool(o, "recording", list[i].recording);
+        key_bool(o, "recovered", list[i].recovered);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+    bm_json_end_object(o);
+    free(list);
+}
+
+void bm_msg_notice(bm_server *s, uint8_t level, const char *text)
+{
+    bm_json_out *o = begin(s, "notice");
+    key_str(o, "level", level == BM_LOG_ERROR ? "error" : level == BM_LOG_WARN ? "warning" : "info");
+    key_str(o, "msg", text);
+    bm_json_end_object(o);
+}

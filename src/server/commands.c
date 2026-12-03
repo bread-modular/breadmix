@@ -1,0 +1,764 @@
+/*
+ * commands.c - client -> server messages (docs/PROTOCOL.md, section 5):
+ * check the members, call bm_app, answer.
+ */
+#include "server_private.h"
+
+#include "../session/model_json.h"
+#include "breadmix/bm_session.h"
+#include "breadmix/bm_util.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Returned by a handler for what the protocol calls `bad_request`. */
+#define CMD_BAD_REQUEST 1
+
+/* What a command sends to the asking client after the ack. */
+enum {
+    THEN_STATE = 1u << 0, THEN_TRANSPORT = 1u << 1, THEN_MIDI = 1u << 2, THEN_STATUS = 1u << 3,
+    THEN_DEVICES = 1u << 4, THEN_TAKES = 1u << 5, THEN_SESSIONS = 1u << 6, THEN_PONG = 1u << 7
+};
+
+typedef struct cmd {
+    bm_server     *s;
+    bm_conn       *c;
+    const bm_json *msg;
+    uint32_t       id;          /* ack: "id" of a new strip; 0 = none */
+    unsigned       then;
+    char           text[160];   /* for the error message; "" = the usual */
+    /* cmd_param */
+    bool           clamped;
+    bm_strip_kind  kind;
+    bm_param       param;
+    uint32_t       strip_id, bus_id;
+} cmd;
+
+static int explain(cmd *k, int rc, const char *fmt, ...) BM_PRINTF(3, 4);
+
+/* Sets the text of the error and returns rc. */
+static int explain(cmd *k, int rc, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(k->text, sizeof k->text, fmt, ap);
+    va_end(ap);
+    return rc;
+}
+
+/* ------------------------------------------------------------------------
+ * Members
+ *
+ * A member that is missing or of the wrong type is a bad_request; a value
+ * of the right type that makes no sense is `invalid`.
+ * --------------------------------------------------------------------- */
+
+/* A whole number in the open object `o`; out of range -> BM_ERR_INVALID. */
+static int get_int(cmd *k, const bm_json *o, const char *key, int64_t lo, int64_t hi, int64_t *out)
+{
+    const bm_json *v = bm_json_get(o, key);
+    if (!v) return explain(k, CMD_BAD_REQUEST, "\"%s\" is missing", key);
+    double d = bm_json_num(v, (double)NAN);
+    if (!(d == floor(d))) return explain(k, CMD_BAD_REQUEST, "\"%s\" must be a whole number", key);
+    if (!bm_json_int(v, lo, hi, out))
+        return explain(k, BM_ERR_INVALID, "\"%s\" is out of range", key);
+    return BM_OK;
+}
+
+/* A number that names something: outside 32 bits it names nothing. */
+static int get_id(cmd *k, const char *key, uint32_t *out)
+{
+    int64_t v = 0;
+    int rc = get_int(k, k->msg, key, 0, UINT32_MAX, &v);
+    if (rc == BM_ERR_INVALID) return explain(k, BM_ERR_NOT_FOUND, "there is no such \"%s\"", key);
+    if (rc == BM_OK) *out = (uint32_t)v;
+    return rc;
+}
+
+static int get_str(cmd *k, const bm_json *o, const char *key, const char **out)
+{
+    const bm_json *v = bm_json_get(o, key);
+    if (!v) return explain(k, CMD_BAD_REQUEST, "\"%s\" is missing", key);
+    if (bm_json_typeof(v) != BM_JSON_STRING)
+        return explain(k, CMD_BAD_REQUEST, "\"%s\" must be a string", key);
+    *out = bm_json_str(v, NULL);
+    if (!*out) return explain(k, BM_ERR_INVALID, "\"%s\" contains a zero byte", key);
+    return BM_OK;
+}
+
+/* "name", cut to what a strip can hold; BM_OK with "" when it is absent. */
+static int get_name(cmd *k, char out[BM_NAME_LEN])
+{
+    const char *s = "";
+    out[0] = '\0';
+    if (!bm_json_get(k->msg, "name")) return BM_OK;
+    int rc = get_str(k, k->msg, "name", &s);
+    if (rc == BM_OK) bm_utf8_copy(out, s, BM_NAME_LEN);
+    return rc;
+}
+
+static int get_device_id(cmd *k, const bm_json *o, char out[BM_ID_LEN])
+{
+    const char *s;
+    int rc = get_str(k, o, "device", &s);
+    if (rc == BM_OK && !bm_strlcpy(out, s, BM_ID_LEN))
+        rc = explain(k, BM_ERR_INVALID, "the device id is too long");
+    return rc;
+}
+
+static int get_input(cmd *k, bm_input_ref *out)
+{
+    const bm_json *in = bm_json_get(k->msg, "input");
+    int64_t ch = 0;
+    memset(out, 0, sizeof *out);
+    if (bm_json_typeof(in) != BM_JSON_OBJECT)
+        return explain(k, CMD_BAD_REQUEST, "\"input\" must be an object");
+    int rc = get_device_id(k, in, out->device);
+    if (rc == BM_OK && (out->device[0] || bm_json_get(in, "channel")))
+        rc = get_int(k, in, "channel", 0, BM_NO_INPUT - 1, &ch);
+    out->channel = (uint16_t)ch;
+    return rc;
+}
+
+/* t, id, p, bus: which parameter of which strip. */
+static int get_target(cmd *k)
+{
+    const char *t, *p;
+    int rc = get_str(k, k->msg, "t", &t);
+    if (rc == BM_OK) rc = get_str(k, k->msg, "p", &p);
+    if (rc != BM_OK) return rc;
+    if (!bm_strip_kind_parse(t, &k->kind))
+        return explain(k, BM_ERR_INVALID, "\"t\" is not track, bus or master");
+    if (k->kind != BM_STRIP_MASTER && (rc = get_id(k, "id", &k->strip_id)) != BM_OK) return rc;
+    if (!bm_param_parse(p, &k->param))
+        return explain(k, BM_ERR_INVALID, "there is no such parameter");
+    if (bm_param_is_send(k->param) && bm_param_applies(k->kind, k->param))
+        rc = get_id(k, "bus", &k->bus_id);
+    return rc;
+}
+
+/* A few words more than "not found" for calls on a target. */
+static int explain_target(cmd *k, int rc)
+{
+    if (rc == BM_ERR_NOT_FOUND && bm_param_is_send(k->param))
+        return explain(k, rc, "no %s with id %u, or no bus with id %u",
+                       bm_strip_kind_name((uint8_t)k->kind), (unsigned)k->strip_id,
+                       (unsigned)k->bus_id);
+    if (rc == BM_ERR_NOT_FOUND)
+        return explain(k, rc, "no %s with id %u", bm_strip_kind_name((uint8_t)k->kind),
+                       (unsigned)k->strip_id);
+    if (rc == BM_ERR_INVALID)
+        return explain(k, rc, "a %s has no \"%s\"", bm_strip_kind_name((uint8_t)k->kind),
+                       bm_param_name((uint8_t)k->param));
+    return rc;
+}
+
+static int explain_strip(cmd *k, int rc, const char *what, uint32_t id)
+{
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "no %s with id %u", what, (unsigned)id);
+    if (rc == BM_ERR_STATE) return explain(k, rc, "not while recording");
+    if (rc == BM_ERR_FULL)
+        return explain(k, rc, "no more %s", strcmp(what, "bus") == 0 ? "buses" : "tracks");
+    return rc;
+}
+
+/* Why a transport, engine or session command was not allowed. */
+static int explain_state(cmd *k, int rc, bool needs_engine, bool needs_session)
+{
+    if (rc != BM_ERR_STATE) return rc;
+    bm_transport_info t;
+    bm_app_get_transport(k->s->app, &t);
+    if (needs_engine && !bm_app_engine_running(k->s->app))
+        return explain(k, rc, "the audio engine is not running");
+    if (t.state != BM_TRANSPORT_STOPPED) return explain(k, rc, "stop the transport first");
+    bm_app_get_model(k->s->app, k->s->model);
+    if (needs_session && k->s->model->session_dir[0] == '\0')
+        return explain(k, rc, "no session is open");
+    return rc;
+}
+
+/* ------------------------------------------------------------------------
+ * 5.1 Parameters
+ * --------------------------------------------------------------------- */
+
+static int cmd_param(cmd *k)
+{
+    int rc = get_target(k);
+    if (rc != BM_OK) return rc;
+    const bm_json *v = bm_json_get(k->msg, "v");
+    double want;
+    if (bm_json_typeof(v) == BM_JSON_NUMBER) want = bm_json_num(v, 0.0);
+    else if (bm_json_typeof(v) == BM_JSON_BOOL && bm_param_is_switch(k->param))
+        want = bm_json_bool(v, false) ? 1.0 : 0.0;
+    else return explain(k, CMD_BAD_REQUEST, v ? "\"v\" is of the wrong type" : "\"v\" is missing");
+
+    /* A float cannot hold every double; nothing sensible is that large. */
+    const float value = (float)(want < -1e6 ? -1e6 : want > 1e6 ? 1e6 : want);
+    k->clamped = bm_param_clamp(k->param, value) != value;
+    rc = bm_app_set_param(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
+                          BM_ORIGIN_UI, k->c->id | (k->clamped ? BM_CLIENT_CLAMPED : 0));
+    return explain_target(k, rc);
+}
+
+/*
+ * After a clamped value: the sender hears the real one.  Normally the event
+ * does that (it carries BM_CLIENT_CLAMPED).  If the parameter already had
+ * the clamped value there was no change and no event; then tell it here.
+ */
+static void after_clamped_param(cmd *k)
+{
+    bm_server *s = k->s;
+    s->clamp_seen = false;
+    bm_server_pump(s);
+    if (s->clamp_seen) return;
+
+    bm_app_get_model(s->app, s->model);
+    const bm_model *m = s->model;
+    int i = k->kind == BM_STRIP_TRACK ? bm_model_find_track(m, k->strip_id)
+          : k->kind == BM_STRIP_BUS   ? bm_model_find_bus(m, k->strip_id) : 0;
+    int b = bm_param_is_send(k->param) ? bm_model_find_bus(m, k->bus_id) : 0;
+    float now;
+    if (i < 0 || b < 0 ||
+        bm_model_get_param(m, k->kind, (uint32_t)i, k->param,
+                           bm_param_is_send(k->param) ? m->buses[b].slot : 0, &now) != BM_OK)
+        return;
+    bm_topic topic = { BM_TOPIC_PARAM, (uint8_t)k->kind, (uint8_t)k->param, k->strip_id, k->bus_id };
+    bm_msg_param(s, (uint8_t)k->kind, k->strip_id, (uint8_t)k->param, k->bus_id, now, BM_ORIGIN_UI);
+    bm_conn_send_json(s, k->c, topic);
+}
+
+/* ------------------------------------------------------------------------
+ * 5.2 Strips
+ * --------------------------------------------------------------------- */
+
+static int cmd_track_add(cmd *k)
+{
+    char name[BM_NAME_LEN];
+    int64_t channels = 1;
+    bm_input_ref in;
+    const bool has_input = bm_json_get(k->msg, "input") != NULL;
+    int rc = get_name(k, name);
+    if (rc == BM_OK && bm_json_get(k->msg, "channels"))
+        rc = get_int(k, k->msg, "channels", 1, BM_MAX_TRACK_CHANNELS, &channels);
+    if (rc == BM_OK && has_input) rc = get_input(k, &in);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_track_add(k->s->app, name, (uint8_t)channels, has_input ? &in : NULL, &k->id);
+    return explain_strip(k, rc, "track", 0);
+}
+
+static int cmd_track_remove(cmd *k)
+{
+    uint32_t id;
+    int rc = get_id(k, "id", &id);
+    return rc != BM_OK ? rc : explain_strip(k, bm_app_track_remove(k->s->app, id), "track", id);
+}
+
+static int cmd_track_set(cmd *k)
+{
+    uint32_t id;
+    char name[BM_NAME_LEN];
+    int64_t channels = 0;
+    bm_input_ref in;
+    const bool has_input = bm_json_get(k->msg, "input") != NULL;
+    int rc = get_id(k, "id", &id);
+    if (rc == BM_OK) rc = get_name(k, name);
+    if (rc == BM_OK && !name[0] && bm_json_get(k->msg, "name"))
+        rc = explain(k, BM_ERR_INVALID, "a name must not be empty");
+    if (rc == BM_OK && bm_json_get(k->msg, "channels"))
+        rc = get_int(k, k->msg, "channels", 1, BM_MAX_TRACK_CHANNELS, &channels);
+    if (rc == BM_OK && has_input) rc = get_input(k, &in);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_track_configure(k->s->app, id, name[0] ? name : NULL, (uint8_t)channels,
+                                has_input ? &in : NULL);
+    return explain_strip(k, rc, "track", id);
+}
+
+static int cmd_track_move(cmd *k)
+{
+    uint32_t id;
+    int64_t index;
+    int rc = get_id(k, "id", &id);
+    if (rc == BM_OK) rc = get_int(k, k->msg, "index", 0, UINT32_MAX, &index);
+    if (rc != BM_OK) return rc;
+    return explain_strip(k, bm_app_track_move(k->s->app, id, (uint32_t)index), "track", id);
+}
+
+static int cmd_bus_add(cmd *k)
+{
+    char name[BM_NAME_LEN];
+    int rc = get_name(k, name);
+    return rc != BM_OK ? rc : explain_strip(k, bm_app_bus_add(k->s->app, name, &k->id), "bus", 0);
+}
+
+static int cmd_bus_remove(cmd *k)
+{
+    uint32_t id;
+    int rc = get_id(k, "id", &id);
+    return rc != BM_OK ? rc : explain_strip(k, bm_app_bus_remove(k->s->app, id), "bus", id);
+}
+
+static int cmd_bus_set(cmd *k)
+{
+    uint32_t id;
+    char name[BM_NAME_LEN];
+    int rc = get_id(k, "id", &id);
+    if (rc == BM_OK && !bm_json_get(k->msg, "name"))
+        rc = explain(k, CMD_BAD_REQUEST, "\"name\" is missing");
+    if (rc == BM_OK) rc = get_name(k, name);
+    if (rc == BM_OK && !name[0]) rc = explain(k, BM_ERR_INVALID, "a name must not be empty");
+    return rc != BM_OK ? rc : explain_strip(k, bm_app_bus_rename(k->s->app, id, name), "bus", id);
+}
+
+/* ------------------------------------------------------------------------
+ * 5.3 Engine and devices
+ * --------------------------------------------------------------------- */
+
+static int cmd_devices_get(cmd *k)
+{
+    k->then = THEN_DEVICES;
+    return BM_OK;
+}
+
+static int get_device(cmd *k, const bm_json *v, bm_device_model *d)
+{
+    int64_t n = 0;
+    memset(d, 0, sizeof *d);
+    if (bm_json_typeof(v) != BM_JSON_OBJECT)
+        return explain(k, CMD_BAD_REQUEST, "a device must be an object");
+    int rc = get_device_id(k, v, d->id);
+    if (rc == BM_OK && bm_json_get(v, "in_channels"))
+        rc = get_int(k, v, "in_channels", 0, BM_MAX_INPUTS, &n);
+    d->in_channels = (uint16_t)n;
+    return rc;
+}
+
+static int cmd_engine_set(cmd *k)
+{
+    const bm_json *msg = k->msg, *v;
+    bm_app_get_model(k->s->app, k->s->model);
+    bm_settings set = k->s->model->settings;   /* members not given stay */
+    int64_t n;
+    int rc = BM_OK;
+
+    if (bm_json_get(msg, "sample_rate") &&
+        (rc = get_int(k, msg, "sample_rate", 1, 768000, &n)) == BM_OK)
+        set.sample_rate = (uint32_t)n;
+    if (rc == BM_OK && bm_json_get(msg, "bit_depth") &&
+        (rc = get_int(k, msg, "bit_depth", 16, 24, &n)) == BM_OK)
+        set.bit_depth = (uint8_t)n;            /* bm_app refuses 17..23 */
+    if (rc == BM_OK && bm_json_get(msg, "block_frames") &&
+        (rc = get_int(k, msg, "block_frames", 1, BM_MAX_BLOCK, &n)) == BM_OK)
+        set.block_frames = (uint32_t)n;
+    if (rc == BM_OK && (v = bm_json_get(msg, "master")) != NULL) rc = get_device(k, v, &set.master);
+
+    if (rc == BM_OK && (v = bm_json_get(msg, "extra")) != NULL) {
+        if (bm_json_typeof(v) != BM_JSON_ARRAY)
+            return explain(k, CMD_BAD_REQUEST, "\"extra\" must be an array");
+        if (bm_json_len(v) > BM_ARRAY_LEN(set.extra))
+            return explain(k, BM_ERR_INVALID, "at most %d extra devices", BM_MAX_DEVICES - 1);
+        memset(set.extra, 0, sizeof set.extra);
+        set.n_extra = (uint32_t)bm_json_len(v);
+        for (uint32_t i = 0; rc == BM_OK && i < set.n_extra; i++)
+            rc = get_device(k, bm_json_at(v, i), &set.extra[i]);
+    }
+    if (rc == BM_OK && (v = bm_json_get(msg, "out")) != NULL) {
+        int64_t l, r;
+        if (bm_json_typeof(v) != BM_JSON_ARRAY || bm_json_len(v) != 2 ||
+            !bm_json_int(bm_json_at(v, 0), INT64_MIN, INT64_MAX, &l) ||
+            !bm_json_int(bm_json_at(v, 1), INT64_MIN, INT64_MAX, &r))
+            return explain(k, CMD_BAD_REQUEST, "\"out\" must be two channel numbers");
+        if (l < 0 || r < 0 || l >= BM_MAX_OUTPUTS || r >= BM_MAX_OUTPUTS)
+            return explain(k, BM_ERR_INVALID, "\"out\" is out of range");
+        set.out_left = (uint16_t)l;
+        set.out_right = (uint16_t)r;
+    }
+    if (rc != BM_OK) return rc;
+    return explain_state(k, bm_app_set_settings(k->s->app, &set), false, false);
+}
+
+static int cmd_engine_start(cmd *k)
+{
+    int rc = bm_app_engine_start(k->s->app);
+    if (rc == BM_ERR_STATE) return explain(k, rc, "the audio engine is running already");
+    if (rc == BM_ERR_BUSY) return explain(k, rc, "another program is using the sound card");
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "a sound card of the settings is not there");
+    return rc;
+}
+
+static int cmd_engine_stop(cmd *k)
+{
+    return bm_app_engine_stop(k->s->app);
+}
+
+/* ------------------------------------------------------------------------
+ * 5.4 Transport
+ * --------------------------------------------------------------------- */
+
+/* A frame number.  2^53 is where JavaScript stops counting exactly. */
+static int get_frame(cmd *k, const char *key, bm_frames_t *out)
+{
+    int64_t v;
+    int rc = get_int(k, k->msg, key, 0, (int64_t)1 << 53, &v);
+    if (rc == BM_OK) *out = (bm_frames_t)v;
+    return rc;
+}
+
+static int cmd_transport_record(cmd *k)
+{
+    int rc = bm_app_record(k->s->app);
+    if (rc == BM_ERR_INVALID) return explain(k, rc, "no track is armed");
+    return explain_state(k, rc, true, true);
+}
+
+static int cmd_transport_play(cmd *k)
+{
+    bm_frames_t from = BM_FRAME_NOW;
+    if (bm_json_get(k->msg, "from")) {
+        int rc = get_frame(k, "from", &from);
+        if (rc != BM_OK) return rc;
+    }
+    int rc = bm_app_play(k->s->app, from);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "no take is selected");
+    return explain_state(k, rc, true, false);
+}
+
+static int cmd_transport_stop(cmd *k)
+{
+    return bm_app_stop(k->s->app);
+}
+
+static int cmd_transport_seek(cmd *k)
+{
+    bm_frames_t frame;
+    int rc = get_frame(k, "frame", &frame);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_seek(k->s->app, frame);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "no take is selected");
+    return explain_state(k, rc, true, false);
+}
+
+static int cmd_transport_set(cmd *k)
+{
+    const bm_json *v = bm_json_get(k->msg, "automation");
+    if (bm_json_typeof(v) != BM_JSON_BOOL)
+        return explain(k, CMD_BAD_REQUEST, "\"automation\" must be true or false");
+    return bm_app_set_automation_replay(k->s->app, bm_json_bool(v, true));
+}
+
+static int cmd_take_select(cmd *k)
+{
+    uint32_t take;
+    int rc = get_id(k, "take", &take);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_take_select(k->s->app, take);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no take %u", (unsigned)take);
+    return explain_state(k, rc, true, false);
+}
+
+static int cmd_takes_get(cmd *k)
+{
+    k->then = THEN_TAKES;
+    return BM_OK;
+}
+
+/* ------------------------------------------------------------------------
+ * 5.5 MIDI
+ * --------------------------------------------------------------------- */
+
+static int cmd_midi_learn(cmd *k)
+{
+    int rc = get_target(k);
+    if (rc != BM_OK) return rc;
+    if (k->param == BM_PARAM_SOURCE || k->param == BM_PARAM_REC_ARM)
+        return explain(k, BM_ERR_INVALID, "\"%s\" cannot be controlled by MIDI",
+                       bm_param_name((uint8_t)k->param));
+    return explain_target(k, bm_app_midi_learn(k->s->app, k->kind, k->strip_id, k->param, k->bus_id));
+}
+
+static int cmd_midi_learn_cancel(cmd *k)
+{
+    return bm_app_midi_learn_cancel(k->s->app);
+}
+
+static int cmd_midi_unmap(cmd *k)
+{
+    int rc = get_target(k);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_midi_unmap(k->s->app, k->kind, k->strip_id, k->param, k->bus_id);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no such mapping");
+    return explain_target(k, rc);
+}
+
+/* ------------------------------------------------------------------------
+ * 5.6 Sessions
+ * --------------------------------------------------------------------- */
+
+static int cmd_session_list(cmd *k)
+{
+    k->then = THEN_SESSIONS;
+    return BM_OK;
+}
+
+/* "dir": an absolute path. */
+static int get_dir(cmd *k, const char **out)
+{
+    int rc = get_str(k, k->msg, "dir", out);
+    if (rc == BM_OK && (*out)[0] != '/')
+        rc = explain(k, BM_ERR_INVALID, "\"dir\" must be an absolute path");
+    return rc;
+}
+
+static int cmd_session_new(cmd *k)
+{
+    const bool has_name = bm_json_get(k->msg, "name") != NULL;
+    const bool has_dir = bm_json_get(k->msg, "dir") != NULL;
+    const char *where;
+    int64_t rate = 0, depth = 0;
+    if (has_name == has_dir)
+        return explain(k, CMD_BAD_REQUEST, "either \"name\" or \"dir\" is needed");
+
+    int rc = has_dir ? get_dir(k, &where) : get_str(k, k->msg, "name", &where);
+    if (rc == BM_OK && has_name) {
+        /* It becomes a directory under the sessions root, and nothing else. */
+        if (!*where || strchr(where, '/') || !strcmp(where, ".") || !strcmp(where, "..") ||
+            strlen(where) > 200)
+            rc = explain(k, BM_ERR_INVALID, "this cannot be the name of a session");
+        for (const char *p = where; rc == BM_OK && *p; p++)
+            if ((unsigned char)*p < 0x20)
+                rc = explain(k, BM_ERR_INVALID, "a name must not contain control characters");
+    }
+    if (rc == BM_OK && bm_json_get(k->msg, "sample_rate"))
+        rc = get_int(k, k->msg, "sample_rate", 1, 768000, &rate);
+    if (rc == BM_OK && bm_json_get(k->msg, "bit_depth"))
+        rc = get_int(k, k->msg, "bit_depth", 16, 24, &depth);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_session_new(k->s->app, where, (uint32_t)rate, (uint8_t)depth);
+    if (rc == BM_ERR_EXISTS) return explain(k, rc, "there is something at that place already");
+    return explain_state(k, rc, false, false);
+}
+
+static int cmd_session_open(cmd *k)
+{
+    const char *dir;
+    int rc = get_dir(k, &dir);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_session_open(k->s->app, dir);
+    if (rc == BM_OK) k->s->transport_due = true;   /* "state, midi, transport, takes" */
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no session in that directory");
+    if (rc == BM_ERR_FORMAT)
+        return explain(k, rc, "session.json is damaged or of a newer version (the daemon's log "
+                              "says where); the save before the last is session.json.bak");
+    return explain_state(k, rc, false, false);
+}
+
+static int cmd_session_save(cmd *k)
+{
+    int rc = bm_app_session_save(k->s->app);
+    return rc == BM_ERR_STATE ? explain(k, rc, "no session is open") : rc;
+}
+
+static int cmd_session_close(cmd *k)
+{
+    return explain_state(k, bm_app_session_close(k->s->app), false, false);
+}
+
+/* ------------------------------------------------------------------------
+ * 5.7, 5.8
+ * --------------------------------------------------------------------- */
+
+static int cmd_state_get(cmd *k)
+{
+    k->then = THEN_STATE | THEN_TRANSPORT | THEN_MIDI | THEN_STATUS;
+    return BM_OK;
+}
+
+static int cmd_ping(cmd *k)
+{
+    if (!bm_json_get(k->msg, "t")) return explain(k, CMD_BAD_REQUEST, "\"t\" is missing");
+    k->then = THEN_PONG;
+    return BM_OK;
+}
+
+/* ------------------------------------------------------------------------
+ * Dispatch
+ * --------------------------------------------------------------------- */
+
+static const struct {
+    const char *op;
+    int       (*run)(cmd *k);
+} commands[] = {
+    { "param", cmd_param },
+    { "track.add", cmd_track_add },
+    { "track.remove", cmd_track_remove },
+    { "track.set", cmd_track_set },
+    { "track.move", cmd_track_move },
+    { "bus.add", cmd_bus_add },
+    { "bus.remove", cmd_bus_remove },
+    { "bus.set", cmd_bus_set },
+    { "devices.get", cmd_devices_get },
+    { "engine.set", cmd_engine_set },
+    { "engine.start", cmd_engine_start },
+    { "engine.stop", cmd_engine_stop },
+    { "transport.record", cmd_transport_record },
+    { "transport.play", cmd_transport_play },
+    { "transport.stop", cmd_transport_stop },
+    { "transport.seek", cmd_transport_seek },
+    { "transport.set", cmd_transport_set },
+    { "take.select", cmd_take_select },
+    { "takes.get", cmd_takes_get },
+    { "midi.learn", cmd_midi_learn },
+    { "midi.learn.cancel", cmd_midi_learn_cancel },
+    { "midi.unmap", cmd_midi_unmap },
+    { "session.list", cmd_session_list },
+    { "session.new", cmd_session_new },
+    { "session.open", cmd_session_open },
+    { "session.save", cmd_session_save },
+    { "session.close", cmd_session_close },
+    { "state.get", cmd_state_get },
+    { "ping", cmd_ping },
+};
+
+static const bm_topic no_topic = { BM_TOPIC_NONE, 0, 0, 0, 0 };
+
+static void send_error(bm_server *s, bm_conn *c, const bm_json *seq, const char *code,
+                       const char *text)
+{
+    bm_json_out *o = s->json;
+    bm_json_out_clear(o);
+    bm_json_begin_object(o);
+    bm_json_key(o, "op");
+    bm_json_put_str(o, "error");
+    bm_json_key(o, "seq");
+    bm_json_put_value(o, seq);   /* NULL -> null */
+    bm_json_key(o, "code");
+    bm_json_put_str(o, code);
+    bm_json_key(o, "msg");
+    bm_json_put_str(o, text);
+    bm_json_end_object(o);
+    bm_conn_send_json(s, c, no_topic);
+}
+
+static void send_ack(cmd *k, const bm_json *seq)
+{
+    bm_json_out *o = k->s->json;
+    bm_json_out_clear(o);
+    bm_json_begin_object(o);
+    bm_json_key(o, "op");
+    bm_json_put_str(o, "ack");
+    bm_json_key(o, "seq");
+    bm_json_put_value(o, seq);
+    if (k->id) {
+        bm_json_key(o, "id");
+        bm_json_put_uint(o, k->id);
+    }
+    bm_json_end_object(o);
+    bm_conn_send_json(k->s, k->c, no_topic);
+}
+
+/* The whole-picture messages to one client, in the order of section 3. */
+static void send_then(bm_server *s, bm_conn *c, unsigned then)
+{
+    if (then & THEN_STATE) {
+        bm_msg_state(s);
+        bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_STATE, 0, 0, 0, 0 });
+    }
+    if (then & THEN_TRANSPORT) {
+        bm_transport_info t;
+        bm_app_get_transport(s->app, &t);
+        bm_msg_transport(s, &t);
+        bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_TRANSPORT, 0, 0, 0, 0 });
+    }
+    if (then & THEN_MIDI) {
+        bm_msg_midi(s);
+        bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_MIDI, 0, 0, 0, 0 });
+    }
+    if (then & THEN_DEVICES) {
+        bm_msg_devices(s);
+        bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_DEVICES, 0, 0, 0, 0 });
+    }
+    if (then & THEN_TAKES) {
+        bm_msg_takes(s);
+        bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_TAKES, 0, 0, 0, 0 });
+    }
+    if (then & THEN_SESSIONS) {
+        bm_msg_sessions(s);
+        bm_conn_send_json(s, c, no_topic);
+    }
+    if (then & THEN_STATUS) {
+        bm_status st;
+        bm_server_get_status(s, &st);
+        bm_msg_status(s, &st);
+        bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_STATUS, 0, 0, 0, 0 });
+    }
+}
+
+void bm_server_greet(bm_server *s, bm_conn *c)
+{
+    /* What happened before this client came is in the messages below; it
+     * must not arrive again as news. */
+    bm_server_pump(s);
+    bm_msg_hello(s, c);
+    bm_conn_send_json(s, c, no_topic);
+    send_then(s, c, THEN_STATE | THEN_TRANSPORT | THEN_MIDI | THEN_DEVICES | THEN_STATUS);
+    c->greeted = true;
+}
+
+void bm_server_command(bm_server *s, bm_conn *c, const char *text, size_t len)
+{
+    char err[96];
+    bm_json *msg = bm_json_parse(text, len, err, sizeof err);
+    if (bm_json_typeof(msg) != BM_JSON_OBJECT) {
+        send_error(s, c, NULL, "bad_request", msg ? "the message is not an object" : err);
+        bm_json_free(msg);
+        return;
+    }
+
+    /* Any whole number, sent back as it came. */
+    const bm_json *seq = bm_json_get(msg, "seq");
+    const double seq_num = bm_json_num(seq, (double)NAN);
+    const char *op = bm_json_str(bm_json_get(msg, "op"), NULL);
+    if (seq && !(seq_num == floor(seq_num))) {
+        send_error(s, c, NULL, "bad_request", "\"seq\" must be a whole number");
+    } else if (!op) {
+        send_error(s, c, seq, "bad_request", "\"op\" is missing or not a string");
+    } else {
+        size_t i = 0;
+        while (i < BM_ARRAY_LEN(commands) && strcmp(commands[i].op, op) != 0) i++;
+        if (i == BM_ARRAY_LEN(commands)) {
+            char what[96];
+            snprintf(what, sizeof what, "unknown op \"%.60s\"", op);
+            send_error(s, c, seq, "unknown_op", what);
+        } else {
+            cmd k;
+            memset(&k, 0, sizeof k);
+            k.s = s;
+            k.c = c;
+            k.msg = msg;
+            int rc = commands[i].run(&k);
+            if (rc == CMD_BAD_REQUEST) {
+                send_error(s, c, seq, "bad_request", k.text);
+            } else if (rc != BM_OK) {
+                send_error(s, c, seq, bm_err_code(rc), k.text[0] ? k.text : bm_strerror(rc));
+            } else {
+                if (seq) send_ack(&k, seq);
+                if (k.clamped) after_clamped_param(&k);
+                if (k.then & THEN_PONG) {
+                    bm_json_out *o = s->json;
+                    bm_json_out_clear(o);
+                    bm_json_begin_object(o);
+                    bm_json_key(o, "op");
+                    bm_json_put_str(o, "pong");
+                    bm_json_key(o, "t");
+                    bm_json_put_value(o, bm_json_get(msg, "t"));
+                    bm_json_end_object(o);
+                    bm_conn_send_json(s, c, no_topic);
+                } else if (k.then) {
+                    bm_server_pump(s);   /* as in bm_server_greet */
+                    send_then(s, c, k.then);
+                }
+            }
+        }
+    }
+    bm_json_free(msg);
+}
