@@ -186,7 +186,9 @@ BM_TEST(two_pages_drive_the_transport)
     BM_REQUIRE(tc_ws_text(a, "{\"op\":\"transport.seek\",\"frame\":9600}"));
     BM_REQUIRE(tc_ws_text(b, "{\"op\":\"transport.play\",\"from\":0}"));
     BM_REQUIRE(tc_ws_text(a, "{\"op\":\"take.select\",\"take\":1}"));
-    BM_REQUIRE(tc_ws_text(b, "{\"op\":\"transport.seek\",\"timeline\":100}"));
+    /* (the daemon takes the sockets in no promised order: the stop is sent
+     * when the other page's last command has been answered) */
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"transport.seek\",\"timeline\":100"), "ack");
     BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.stop\""), "ack");
     m = wait_transport(b, "stopped", 0);
     BM_REQUIRE(m != NULL);
