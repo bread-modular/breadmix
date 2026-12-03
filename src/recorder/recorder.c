@@ -124,6 +124,9 @@ bm_recorder *bm_recorder_create(const bm_recorder_config *cfg)
     }
     /* The pages the two threads will read and write, now and not then. */
     memset(r->scratch, 0, (size_t)r->cfg.max_channels * BM_MAX_BLOCK * sizeof *r->scratch);
+    bm_mem_touch(r->scratch, (size_t)r->cfg.max_channels * BM_MAX_BLOCK * sizeof *r->scratch);
+    bm_mem_touch(r->zeros, BM_MAX_BLOCK * sizeof *r->zeros);
+    bm_mem_touch(r, sizeof *r);
     atomic_init(&r->st_error, BM_OK);
     return r;
 }

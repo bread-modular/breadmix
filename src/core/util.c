@@ -77,6 +77,16 @@ void bm_log(bm_log_level level, const char *fmt, ...)
     fprintf(stderr, "breadmix: %s: %s\n", names[level], line);
 }
 
+void bm_mem_touch(void *p, size_t len)
+{
+    /* Through a volatile pointer, so that the accesses cannot be removed.
+     * 1024 is below the page size of every system we run on. */
+    volatile unsigned char *b = p;
+    if (!p || len == 0) return;
+    for (size_t i = 0; i < len; i += 1024) b[i] = b[i];
+    b[len - 1] = b[len - 1];
+}
+
 bool bm_strlcpy(char *dst, const char *src, size_t dstlen)
 {
     if (dstlen == 0) return false;

@@ -41,6 +41,7 @@
 
 #include "breadmix/bm_insert.h"
 #include "breadmix/bm_model.h"
+#include "breadmix/bm_util.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -733,7 +734,8 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
         return NULL;
     bm_mixer *m = malloc(sizeof *m);
     if (!m) return NULL;
-    memset(m, 0, sizeof *m);            /* also touches every page */
+    memset(m, 0, sizeof *m);
+    bm_mem_touch(m, sizeof *m);         /* the memset may have become a calloc */
     m->cfg = *cfg;
 
     const size_t n = cfg->block_frames;
@@ -744,6 +746,7 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
         return NULL;
     }
     memset(m->mem, 0, bufs * n * sizeof *m->mem);
+    bm_mem_touch(m->mem, bufs * n * sizeof *m->mem);
     float *p = m->mem;
     for (uint32_t s = 0; s < 2; s++, p += n) m->tin[s] = p;
     for (uint32_t s = 0; s < 2; s++, p += n) m->tout[s] = p;

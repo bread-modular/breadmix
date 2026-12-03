@@ -6,6 +6,8 @@
  */
 #include "breadmix/bm_ctl.h"
 
+#include "breadmix/bm_util.h"
+
 #include <stdatomic.h>
 #include <stdlib.h>
 
@@ -30,12 +32,15 @@ bm_ctlq *bm_ctlq_create(uint32_t min_capacity)
 
     bm_ctlq *q = calloc(1, sizeof *q);
     if (!q) return NULL;
-    /* calloc: the pages are touched before the RT thread sees them. */
     q->buf = calloc(cap, sizeof *q->buf);
     if (!q->buf) {
         free(q);
         return NULL;
     }
+    /* calloc touches nothing: the pages are made here, not by whichever
+     * thread comes to them first. */
+    bm_mem_touch(q->buf, (size_t)cap * sizeof *q->buf);
+    bm_mem_touch(q, sizeof *q);
     q->cap = cap;
     q->mask = cap - 1;
     atomic_init(&q->head, 0);

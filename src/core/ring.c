@@ -14,6 +14,8 @@
  */
 #include "breadmix/bm_ring.h"
 
+#include "breadmix/bm_util.h"
+
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,9 +49,12 @@ bm_ring *bm_ring_create(size_t min_capacity)
         free(r);
         return NULL;
     }
-    /* Touch every page now, so the RT thread never takes a page fault on
-     * first use. */
+    /* Every page now, so that the RT thread never takes a page fault on
+     * first use.  (The memset alone does not do it: the compiler makes a
+     * calloc of malloc + memset, and calloc touches nothing.) */
     memset(r->buf, 0, cap);
+    bm_mem_touch(r->buf, cap);
+    bm_mem_touch(r, sizeof *r);
     r->cap = cap;
     r->mask = cap - 1;
     atomic_init(&r->head, 0);

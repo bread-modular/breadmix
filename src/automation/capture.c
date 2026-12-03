@@ -288,6 +288,7 @@ bm_automation *bm_automation_create(const bm_automation_config *cfg)
     while (bm_ctlq_pop(a->q, &m)) {
     }
     for (uint32_t i = 0; i < N_PARAMS; i++) a->late[i].frame = BM_FRAME_NOW;
+    bm_mem_touch(a, sizeof *a);
     return a;
 }
 

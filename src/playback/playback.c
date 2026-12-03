@@ -516,6 +516,9 @@ bm_playback *bm_playback_create(const bm_playback_config *cfg)
     pb->wake = bm_cond_create();
     pb->done = bm_cond_create();
     pb->state = malloc((size_t)PB_STATE_MAX * sizeof *pb->state);
+    /* calloc touches nothing, and bm_playback_rt_read uses this.  Before
+     * the reader thread exists: it writes here too. */
+    bm_mem_touch(pb, sizeof *pb);
     if (pb->lock && pb->wake && pb->done && pb->state)
         pb->thread = bm_thread_create("bm-play", BM_PRIO_HIGH, reader_main, pb);
     if (!pb->thread) {

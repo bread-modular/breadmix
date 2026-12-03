@@ -9,6 +9,7 @@
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_ring.h"
 #include "breadmix/bm_source_fade.h"
+#include "breadmix/bm_util.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -122,6 +123,7 @@ bm_engine *bm_engine_create(void)
     }
     e->out_left = 0;
     e->out_right = 1;
+    bm_mem_touch(e, sizeof *e);     /* calloc touches nothing */
     return e;
 }
 
@@ -158,6 +160,9 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
     }
     memset(mem, 0, (size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n * sizeof *mem);
     memset(smem, 0, (size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n * sizeof *smem);
+    /* (a compiler may make calloc of malloc + memset: see bm_mem_touch) */
+    bm_mem_touch(mem, (size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n * sizeof *mem);
+    bm_mem_touch(smem, (size_t)BM_MAX_TRACKS * BM_MAX_TRACK_CHANNELS * n * sizeof *smem);
     free(e->play_mem);
     free(e->src_mem);
     e->play_mem = mem;

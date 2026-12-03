@@ -31,6 +31,17 @@ void bm_log_set_level(bm_log_level level);
 void bm_log(bm_log_level level, const char *fmt, ...) BM_PRINTF(2, 3);
 
 /*
+ * Makes every page of p[0 .. len) exist in memory, content unchanged.  For
+ * everything a realtime thread will read or write: malloc and calloc hand
+ * out address space, and the OS maps a page only when it is first touched,
+ * which would then happen on the audio thread.  A memset to zero does not
+ * do it: compilers turn malloc + memset(0) into calloc, which touches
+ * nothing.  Call it before the realtime thread can see the memory, never
+ * while another thread writes there.
+ */
+void bm_mem_touch(void *p, size_t len);
+
+/*
  * Copies src into dst (size dstlen), always 0-terminated, cut if too long.
  * Returns true when it fit.
  */
