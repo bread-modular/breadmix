@@ -192,11 +192,15 @@ unstaged and untracked files), builds only what it runs, and takes a few
 seconds when the change is in one module; changes to shared code or to files
 it does not know run every test (about 40 s). For committed work, name the
 change: `make check BASE=main` or `make check FILES="src/mixer/mixer.c"`.
-`make smoke` runs only the smoke suite (about 3 s), `make check-plan` shows
-what would run. Which workflows the smoke suite covers, and what it leaves
-out: [docs/TESTING.md](docs/TESTING.md).
+`make smoke` runs only the smoke suite (about 3 s).
 
-Before merging, and for everything else:
+`make check-plan` (on a branch: `make check-plan BASE=main`) shows what would
+run and decides: the scope the change needs, why, the exact command to run
+next and when to stop. When that command passes, the change is tested, for
+merging and pushing too ([AGENTS.md](AGENTS.md)). Which workflows the smoke
+suite covers, and what it leaves out: [docs/TESTING.md](docs/TESTING.md).
+
+For a release, when asked for, and for everything else:
 
 ```sh
 make test       # every unit test and a short run of the daemon
@@ -226,7 +230,8 @@ make clean      # removes build/, build-san/ and build-tsan/
   status is 0 only if every frame was processed and nothing was dropped.
 - The tests of the page need Node 22 and Firefox and are not part of
   `make test`; `make test-ui` runs them, and `make check` runs those of the
-  part of the page you changed: [tests/web/README.md](tests/web/README.md).
+  part of the page you changed (`UI=1` in the plan's command: they cannot be
+  skipped without the check saying so): [tests/web/README.md](tests/web/README.md).
 
 ## Source layout
 

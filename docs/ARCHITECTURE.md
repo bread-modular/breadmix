@@ -925,9 +925,10 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
 
 ## 16. Testing and soak
 
-- `make check` (after every fix): lint, the smoke suite of
-  `tools/test/smoke.list` and the tests of the modules the working tree
-  changed; `make smoke` only the suite. Which command when, the workflows
+- `make check` (after every fix, and before merging): lint, the smoke suite
+  of `tools/test/smoke.list` and the tests of the modules the working tree
+  changed; `make smoke` only the suite; `make check-plan` the scope a change
+  needs and the command to run. Which command when, the workflows
   covered and the routing: [TESTING.md](TESTING.md).
 - `make test`: lint, every `tests/test_*.c` and `tests/os/<os>/test_*.c`
   binary, then `breadmixd` for ten minutes of 16-track audio in fast mode.
