@@ -31,13 +31,14 @@ typedef struct fake {
     int        n_sub[CARDS];
     atomic_int refuse[CARDS];       /* errno that open_input answers, 0 = open */
     atomic_int opens;
+    atomic_int mute;                /* describe() fails for a moment */
 } fake;
 
 static bool f_describe(void *user, int card, int device, rawmidi_desc *out)
 {
     fake *f = user;
     memset(out, 0, sizeof *out);
-    if (card < 0 || card >= CARDS || device != 0) return false;
+    if (card < 0 || card >= CARDS || device != 0 || atomic_load(&f->mute)) return false;
     char id[16];
     bm_mutex_lock(f->lock);
     bm_strlcpy(id, f->card_id[card], sizeof id);
@@ -353,6 +354,35 @@ BM_TEST(refused_ports_are_tried_again)
     teardown(&x);
 }
 
+/* A control device that does not answer for a moment (no descriptor left, the
+ * permissions being changed) must not cost a port that works. */
+BM_TEST(a_working_port_survives_a_failed_look)
+{
+    fixture x;
+    BM_REQUIRE(setup(&x, 50));
+    plug(&x.f, 1, "Dev1", 1);
+    const bm_midi_config c = config(&x.s);
+    BM_REQUIRE(x.b->vt->start(x.b, &c) == BM_OK);
+    const int d = device_end(&x.f, 1);
+    BM_REQUIRE(d >= 0);
+    atomic_store(&x.f.mute, 1);
+    char path[600];
+    node_path(&x.f, 1, path, sizeof path);
+    BM_CHECK_EQ_I(chmod(path, 0660), 0);                       /* a look */
+    bm_sleep_ns(200000000);
+    const uint8_t cc[] = { 0xB0, 7, 1 };
+    BM_CHECK_EQ_I(write(d, cc, 3), 3);
+    BM_CHECK(wait_for(&x.s.bytes[1], 3));
+    BM_CHECK(PORTS(&x, "alsa:Dev1:0|Dev1 port 1"));
+    atomic_store(&x.f.mute, 0);
+    BM_CHECK(PORTS(&x, "alsa:Dev1:0|Dev1 port 1"));
+    /* Really gone while nothing answers: noticed all the same. */
+    atomic_store(&x.f.mute, 1);
+    unplug(&x.f, 1, d);
+    BM_CHECK(NO_PORTS(&x));
+    teardown(&x);
+}
+
 /* The directory itself may come and go (no sound card at all). */
 BM_TEST(no_directory)
 {
@@ -455,6 +485,7 @@ BM_TEST_MAIN("rawmidi",
              BM_CASE(sockets_of_one_box),
              BM_CASE(replug_keeps_the_mapping),
              BM_CASE(refused_ports_are_tried_again),
+             BM_CASE(a_working_port_survives_a_failed_look),
              BM_CASE(no_directory),
              BM_CASE(sleeps_when_nothing_moves),
              BM_CASE(this_machine))

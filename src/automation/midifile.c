@@ -33,6 +33,7 @@ typedef struct strip {
     uint64_t tick;                    /* of the last event written */
     int16_t  last[CONTROLLERS];       /* last value of each controller, -1 = none */
     uint64_t size;                    /* bytes of the chunk's body so far */
+    uint64_t counted;                 /* what the first pass made of it */
     uint64_t offset;                  /* where the next buffer goes in the file */
     uint8_t *buf;
     uint32_t n_buf;
@@ -164,7 +165,8 @@ static int pass(export_job *j, bm_autolog *log)
     bmal_rewind(log);
     bm_auto_event e;
     strip *s = NULL;
-    while (j->rc == BM_OK && bmal_next_record(log, &e) == BM_OK) {
+    int rc = BM_OK;
+    while (j->rc == BM_OK && (rc = bmal_next_record(log, &e)) == BM_OK) {
         if ((e.flags & BM_AUTO_KEYFRAME) && e.frame != 0) continue;
         uint8_t cc;
         uint32_t at;
@@ -178,10 +180,14 @@ static int pass(export_job *j, bm_autolog *log)
                               (e.frame % j->rate * TICKS_PER_SEC + j->rate / 2) / j->rate;
         put_controller(j, s, tick, cc, v);
     }
+    if (j->rc == BM_OK && rc != BM_ERR_NOT_FOUND) j->rc = rc;   /* not the end: unreadable */
     static const uint8_t end[] = { 0, 0xFF, 0x2F, 0 };
     for (uint32_t i = 0; i < j->n; i++) {
-        put(j, &j->strips[i], end, sizeof end);
-        flush(j, &j->strips[i]);
+        strip *x = &j->strips[i];
+        put(j, x, end, sizeof end);
+        flush(j, x);
+        if (!j->f) x->counted = x->size;
+        else if (j->rc == BM_OK && x->size != x->counted) j->rc = BM_ERR_IO;
     }
     return j->rc;
 }
@@ -202,7 +208,8 @@ static int collect(export_job *j, bm_autolog *log)
     bm_auto_event e;
     strip *s = NULL;
     bmal_rewind(log);
-    while (bmal_next_record(log, &e) == BM_OK) {
+    int rc;
+    while ((rc = bmal_next_record(log, &e)) == BM_OK) {
         uint8_t cc;
         uint32_t at;
         if (e.strip_kind > BM_STRIP_MASTER || !controller_of(j, &e, &cc, &at)) continue;
@@ -218,6 +225,7 @@ static int collect(export_job *j, bm_autolog *log)
         s->kind = e.strip_kind;
         s->id = e.strip_id;
     }
+    if (rc != BM_ERR_NOT_FOUND) return rc;
     /* Insertion sort: there are a handful, mostly in order already. */
     for (uint32_t i = 1; i < j->n; i++) {
         const strip x = j->strips[i];

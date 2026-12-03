@@ -534,8 +534,89 @@ BM_TEST(a_move_waits_for_nothing)
     teardown(&f);
 }
 
+/* A fader that never stops while the server cannot read must not push out the
+ * events that say what happened; the moves give way. */
+BM_TEST(moves_do_not_push_out_other_events)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    char t[200];
+    snprintf(t, sizeof t, "\"t\":\"track\",\"id\":%u,\"p\":\"gain\"", (unsigned)f.track[0]);
+    bm_json_free(learn(&f, t, 0, 7));
+    tc_ws_free(f.w);
+    f.w = NULL;
+    bm_server_destroy(f.server);          /* nobody polls now but this test */
+    f.server = NULL;
+    static bm_app_event ev[1024];
+    while (bm_app_poll(f.app, ev, 1024) > 0) {
+    }
+    for (int i = 0; i < 2000; i++) {
+        cc(&f, 0, 7, (uint8_t)(i % 127));
+        if (i == 1000) bm_app_devices_changed(f.app);
+        if (i % 500 == 0) BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 1), 1);
+    }
+    bm_app_devices_changed(f.app);
+    const int n = bm_app_poll(f.app, ev, 1024);
+    int devices = 0, states = 0, params = 0;
+    for (int i = 0; i < n; i++) {
+        devices += ev[i].type == BM_APP_EVT_DEVICES;
+        states += ev[i].type == BM_APP_EVT_STATE;
+        params += ev[i].type == BM_APP_EVT_PARAM;
+    }
+    BM_CHECK_EQ_I(devices, 2);
+    BM_CHECK_EQ_I(states, 1);
+    BM_CHECK_EQ_I(params, 0);
+    teardown(&f);
+}
+
+/* A controller caught while session.open is under way (learn was armed in the
+ * old session) is not mapped in the new one, and the MIDI thread did not
+ * wait for the opening. */
+BM_TEST(a_catch_does_not_cross_into_another_session)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    BM_CHECK_STR(tc_result(f.w, "{\"op\":\"session.save\""), "ack");
+    char t[200], msg[700], dir[700];
+    snprintf(dir, sizeof dir, "%s/e2e/takes/0001", f.dir);
+    BM_CHECK_STR(tc_result(f.w, "{\"op\":\"transport.record\""), "ack");
+    BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 20), 20);
+    BM_CHECK_STR(tc_result(f.w, "{\"op\":\"transport.stop\""), "ack");
+    BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 2), 2);
+    BM_CHECK(transport_is(&f, "stopped"));
+    char marker[800];
+    snprintf(marker, sizeof marker, "%s/RECORDING", dir);
+    BM_CHECK_EQ_I(bm_fs_write_atomic(marker, "x", 1), BM_OK);   /* the open has to repair it */
+
+    snprintf(t, sizeof t, "{\"op\":\"midi.learn\",\"t\":\"track\",\"id\":%u,\"p\":\"gain\"",
+             (unsigned)f.track[0]);
+    BM_CHECK_STR(tc_result(f.w, t), "ack");
+    atomic_store(&g_slow, 100);
+    bm_fs_set_fault_hook(slow_hook, NULL);
+    snprintf(msg, sizeof msg, "{\"op\":\"session.open\",\"dir\":\"%s/e2e\"", f.dir);
+    ask_job j = { .f = &f, .msg = msg };
+    atomic_init(&j.done, false);
+    bm_thread *th = bm_thread_create("ask", BM_PRIO_NORMAL, ask_thread, &j);
+    BM_REQUIRE(th);
+    bm_sleep_ns(150000000);                                     /* inside the repair */
+    BM_CHECK(!atomic_load(&j.done));
+    const uint64_t t0 = bm_time_ns();
+    cc(&f, 0, 7, 5);
+    BM_CHECK(bm_time_ns() - t0 < 100000000ull);
+    atomic_store(&g_slow, 0);
+    bm_thread_join(th);
+    bm_fs_set_fault_hook(NULL, NULL);
+    bm_json *m = midi_now(&f);
+    BM_CHECK_EQ_U(n_mappings(m), 0);
+    BM_CHECK(bm_json_typeof(bm_json_get(m, "learn")) == BM_JSON_NULL);
+    bm_json_free(m);
+    teardown(&f);
+}
+
 BM_TEST_MAIN("midi e2e",
              BM_CASE(learn_over_the_protocol),
              BM_CASE(edge_cases),
              BM_CASE(a_take_logs_every_move),
-             BM_CASE(a_move_waits_for_nothing))
+             BM_CASE(a_move_waits_for_nothing),
+             BM_CASE(moves_do_not_push_out_other_events),
+             BM_CASE(a_catch_does_not_cross_into_another_session))

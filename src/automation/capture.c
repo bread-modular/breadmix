@@ -63,6 +63,7 @@ struct bm_automation {
     bm_file    *f;
     uint64_t    written;                     /* records in the file */
     int         error;                       /* the first one, kept for stop */
+    int         sync_error;                  /* the same of a sync: the kernel reports it once */
     bool        failing;                     /* the last write did not work */
     uint64_t    next_try_ns, next_sync_ns;
     bool        unsynced;
@@ -182,8 +183,13 @@ static int sync_file(bm_automation *a)
 {
     if (!a->unsynced) return BM_OK;
     const int rc = bm_file_sync(a->f);
-    if (rc == BM_OK) a->unsynced = false;
-    else remember_error(a, rc);
+    if (rc == BM_OK) {
+        a->unsynced = false;
+    } else if (a->sync_error == BM_OK) {
+        /* What was handed over before may be gone, whatever later syncs say. */
+        a->sync_error = rc;
+        bm_log(BM_LOG_ERROR, "automation log: syncing %s failed: %s", a->path, bm_strerror(rc));
+    }
     return rc;
 }
 
@@ -385,7 +391,7 @@ int bm_automation_start(bm_automation *a, const char *take_dir, const bm_model *
     a->n_late = 0;
     a->rt_frame = 0;
     a->written = 0;
-    a->error = BM_OK;
+    a->error = a->sync_error = BM_OK;
     a->failing = a->unsynced = a->quit = false;
     a->n_buf = 0;
     a->last_frame = 0;
@@ -469,7 +475,7 @@ int bm_automation_stop(bm_automation *a, bm_frames_t take_frames)
         else if ((uint64_t)size != want) rc = bm_file_truncate(a->f, want);
     }
     const int synced = bm_file_sync(a->f);
-    if (rc == BM_OK) rc = synced;
+    if (rc == BM_OK) rc = synced != BM_OK ? synced : a->sync_error;
     bm_file_close(a->f);
     a->f = NULL;
     /* An error that cost nothing in the end (a retry wrote it all) is not

@@ -299,6 +299,44 @@ BM_TEST(what_is_not_a_log)
     teardown(&f);
 }
 
+/* A key frame group that a crash, or a look at a log being written, caught
+ * half finished is not the state; the one before it and what follows is. */
+BM_TEST(an_unfinished_key_frame_does_not_count)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f, 16, 0));
+    BM_REQUIRE(bm_automation_start(f.a, f.dir, &f.m, k_uuid, 0) == BM_OK);
+    const bm_frames_t minute = 60 * RATE;
+    for (uint32_t t = 0; t < 16; t++)
+        move(&f, 1000 + t, BM_STRIP_TRACK, f.m.tracks[t].slot, BM_PARAM_GAIN, 0, -(float)(t + 1));
+    move(&f, 3 * minute, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -1.0f);
+    BM_CHECK_EQ_I(bm_automation_stop(f.a, 3 * minute + 10), BM_OK);
+    const uint64_t g = n_params(&f.m);
+    bm_file *w;
+    char path[600];
+    snprintf(path, sizeof path, "%s/automation.bmal", f.dir);
+    BM_REQUIRE(bm_file_open(&w, path, BM_FILE_READ | BM_FILE_WRITE) == BM_OK);
+    static bm_auto_event st[BM_AUTOLOG_MAX_STATE];
+    for (int k = 0; k < 2; k++) {
+        /* Minutes 1 and 2 are complete, minute 3 is missing its second half;
+         * then minute 2 is, too. */
+        BM_CHECK_EQ_I(bm_file_truncate(w, 64 + 24 * (g * (3 - (uint64_t)k) + 16 + g / 2)), BM_OK);
+        bm_autolog *r;
+        BM_REQUIRE(bm_autolog_open(&r, f.dir) == BM_OK);
+        BM_CHECK_EQ_I(bm_autolog_seek(r, 3 * minute + 5, st, BM_AUTOLOG_MAX_STATE), g);
+        uint64_t right = 0;
+        for (uint64_t i = 0; i < g; i++)
+            for (uint32_t t = 0; t < 16; t++)
+                right += st[i].strip_kind == BM_STRIP_TRACK && st[i].strip_id == f.m.tracks[t].id &&
+                         st[i].param == BM_PARAM_GAIN && st[i].value == -(float)(t + 1);
+        BM_CHECK_EQ_U(right, 16);
+        BM_CHECK_EQ_I(bm_autolog_seek(r, UINT64_MAX, st, BM_AUTOLOG_MAX_STATE), g);
+        bm_autolog_close(r);
+    }
+    bm_file_close(w);
+    teardown(&f);
+}
+
 /* ---- the end of a take ---------------------------------------------------- */
 
 BM_TEST(cut_where_the_audio_ends)
@@ -323,6 +361,7 @@ BM_TEST(cut_where_the_audio_ends)
 
 static atomic_int g_fault;         /* bm_err for writes, 0 = none */
 static atomic_int g_slow_ms;
+static atomic_int g_bad_syncs;     /* how many syncs still fail */
 
 static int fault_hook(void *user, bm_fs_fault *f)
 {
@@ -330,6 +369,10 @@ static int fault_hook(void *user, bm_fs_fault *f)
     if (!strstr(f->path, "automation.bmal")) return BM_OK;
     const int ms = atomic_load(&g_slow_ms);
     if (ms && (f->op == BM_FS_OP_SYNC || f->op == BM_FS_OP_WRITE)) bm_sleep_ns((uint64_t)ms * 1000000);
+    if (f->op == BM_FS_OP_SYNC && atomic_load(&g_bad_syncs) > 0) {
+        atomic_fetch_sub(&g_bad_syncs, 1);
+        return BM_ERR_IO;
+    }
     const int rc = atomic_load(&g_fault);
     if (rc && f->op == BM_FS_OP_WRITE) {
         f->size = f->size > 31 ? 31 : 0;          /* torn in the middle of a record */
@@ -424,6 +467,16 @@ BM_TEST(disk_errors)
     at_log_free(&l);
     teardown(&f);
 
+    /* One sync fails, the next works: the kernel says it once, so must we. */
+    BM_REQUIRE(setup(&f, 1, 0));
+    BM_REQUIRE(bm_automation_start(f.a, f.dir, &f.m, k_uuid, 0) == BM_OK);
+    move(&f, 256, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -1.0f);
+    atomic_store(&g_bad_syncs, 1);
+    for (int i = 0; i < 4000 && atomic_load(&g_bad_syncs) > 0; i++) bm_sleep_ns(1000000);
+    BM_CHECK_EQ_I(atomic_load(&g_bad_syncs), 0);
+    BM_CHECK_EQ_I(bm_automation_stop(f.a, 1000), BM_ERR_IO);
+    teardown(&f);
+
     /* Fails at once: no take, no file. */
     BM_REQUIRE(setup(&f, 1, 0));
     atomic_store(&g_fault, BM_ERR_IO);
@@ -516,6 +569,7 @@ BM_TEST_MAIN("automation",
              BM_CASE(start_values_are_brought_up_to_date),
              BM_CASE(seek_anywhere),
              BM_CASE(what_is_not_a_log),
+             BM_CASE(an_unfinished_key_frame_does_not_count),
              BM_CASE(cut_where_the_audio_ends),
              BM_CASE(overload_is_counted_and_ends_right),
              BM_CASE(disk_errors),

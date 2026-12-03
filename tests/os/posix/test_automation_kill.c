@@ -211,11 +211,78 @@ BM_TEST(recovery_cuts_at_a_hole)
     bm_test_rmtree(dir);
 }
 
+/* The same on records alone: a key frame cut short, and a record whose first
+ * 16 bytes reached the disk and whose last 8 did not (a page boundary). */
+BM_TEST(recovery_drops_half_written_ends)
+{
+    char dir[512], path[600];
+    BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "autohalf"));
+    bm_test_rmtree(dir);
+    static arig r;
+    bm_log_set_level((bm_log_level)-1);
+    BM_REQUIRE(arig_open(&r, 0, 0) && arig_record(&r, dir) == BM_OK);
+    for (int i = 0; i < 400; i++) BM_CHECK(arig_step(&r));
+    BM_CHECK(rec_engine_transport(&r.x, BM_CTL_TRANSPORT_STOP));
+    BM_CHECK_EQ_I(bm_audio_dummy_step(r.x.backend, 1), 1);
+    BM_CHECK_EQ_I(bm_automation_stop(r.a, 400 * 256), BM_OK);
+    BM_CHECK_EQ_I(bm_recorder_stop(r.x.rec, 400 * 256), BM_OK);
+
+    at_log l;
+    BM_REQUIRE(at_log_read(&l, dir));
+    const uint64_t group = (uint64_t)RIG_TRACKS * 6 + 2 * 4 + 2;
+    const uint64_t before = l.n;
+    at_log_free(&l);
+
+    /* The first page boundary that cuts a record 16 / 8: bytes of the record
+     * at or behind it are zero, and so is everything after. */
+    uint64_t cut = 0;
+    for (uint64_t p = 4096; p < 64 + 24 * before && !cut; p += 4096)
+        if ((p - 64) % 24 == 16 && (p - 64) / 24 > group) cut = p;
+    BM_REQUIRE(cut != 0);
+    snprintf(path, sizeof path, "%s/automation.bmal", dir);
+    bm_file *f;
+    BM_REQUIRE(bm_file_open(&f, path, BM_FILE_READ | BM_FILE_WRITE) == BM_OK);
+    static const uint8_t zeros[4096];
+    BM_CHECK_EQ_I(bm_file_pwrite(f, zeros, sizeof zeros, cut), BM_OK);
+    bm_file_close(f);
+    snprintf(path, sizeof path, "%s/RECORDING", dir);
+    BM_CHECK_EQ_I(bm_fs_write_atomic(path, "x", 1), BM_OK);
+    BM_CHECK_EQ_I(bm_recover_take(dir, NULL), BM_OK);
+    BM_REQUIRE(at_log_read(&l, dir));
+    BM_CHECK_EQ_U(l.n, (cut - 64) / 24);                 /* without the torn one */
+    BM_CHECK_EQ_U(l.bad, 0);
+    at_log_free(&l);
+
+    /* A key frame with its end missing: built by hand behind the log. */
+    BM_REQUIRE(at_log_read(&l, dir));
+    const uint64_t good = l.n;
+    at_log_free(&l);
+    snprintf(path, sizeof path, "%s/automation.bmal", dir);
+    BM_REQUIRE(bm_file_open(&f, path, BM_FILE_READ | BM_FILE_WRITE) == BM_OK);
+    uint8_t rec[24] = { 0 };
+    const uint64_t at = 399 * 256;                       /* inside the audio */
+    for (int k = 0; k < 8; k++) rec[k] = (uint8_t)(at >> (8 * k));
+    rec[14] = BM_AUTO_VALID | BM_AUTO_KEYFRAME;
+    for (uint64_t k = 0; k < group / 2; k++)
+        BM_CHECK_EQ_I(bm_file_pwrite(f, rec, sizeof rec, 64 + 24 * (good + k)), BM_OK);
+    bm_file_close(f);
+    snprintf(path, sizeof path, "%s/RECORDING", dir);
+    BM_CHECK_EQ_I(bm_fs_write_atomic(path, "x", 1), BM_OK);
+    BM_CHECK_EQ_I(bm_recover_take(dir, NULL), BM_OK);
+    BM_REQUIRE(at_log_read(&l, dir));
+    BM_CHECK_EQ_U(l.n, good);
+    at_log_free(&l);
+    arig_close(&r);
+    bm_log_set_level(BM_LOG_INFO);
+    bm_test_rmtree(dir);
+}
+
 int main(int argc, char **argv)
 {
     static const bm_test_case cases[] = {
         BM_CASE(the_log_fits_the_audio),
         BM_CASE(recovery_cuts_at_a_hole),
+        BM_CASE(recovery_drops_half_written_ends),
     };
     const char *seed = getenv("BM_CRASH_SEED");
     g_rng = seed && *seed ? strtoull(seed, NULL, 10) : (uint64_t)bm_wallclock_ms() | 1u;

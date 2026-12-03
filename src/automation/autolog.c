@@ -19,6 +19,7 @@ struct bm_autolog {
     uint32_t    header, record, sample_rate, interval;
     uint64_t    n;              /* records */
     uint64_t    next;           /* index of the record bmal_next_record yields */
+    uint64_t    group;          /* records of the key frame at frame 0 */
     bm_frames_t last_frame;     /* of the record before it (order check) */
     /* window */
     uint8_t    *buf;
@@ -86,6 +87,8 @@ int bm_autolog_open(bm_autolog **out, const char *take_dir)
      * not been through the recovery pass yet). */
     const uint8_t *r;
     while (l->n && (!(r = record_at(l, l->n - 1)) || !(r[14] & BM_AUTO_VALID))) l->n--;
+    while ((r = record_at(l, l->group)) && (r[14] & BM_AUTO_KEYFRAME) && bmal_get64(r) == 0)
+        l->group++;
     *out = l;
     return BM_OK;
 }
@@ -114,7 +117,7 @@ void bmal_rewind(bm_autolog *l)
 int bmal_next_record(bm_autolog *l, bm_auto_event *out)
 {
     const uint8_t *r = record_at(l, l->next);
-    if (!r) return BM_ERR_NOT_FOUND;
+    if (!r) return l->next < l->n ? BM_ERR_IO : BM_ERR_NOT_FOUND;
     /* A record that is none, or goes back in time, ends the log (6.2). */
     if (!(r[14] & BM_AUTO_VALID) || bmal_get64(r) < l->last_frame) {
         l->n = l->next;
@@ -180,12 +183,17 @@ int bm_autolog_seek(bm_autolog *log, bm_frames_t take_frame, bm_auto_event *stat
 
     /* The last key frame group at or before take_frame.  Groups stand at
      * multiples of the interval; after a crash, or in a take shorter than
-     * one, the ones near the end may be missing. */
+     * one, the ones near the end may be missing, and the last one may be
+     * cut short (a log that is being written, or was not repaired): it
+     * counts only if it is as long as the one at frame 0. */
     uint64_t start = 0;
-    if (log->interval) {
-        for (bm_frames_t at = take_frame - take_frame % log->interval;; at -= log->interval) {
+    const uint8_t *tail = end ? record_at(log, end - 1) : NULL;
+    if (log->interval && tail) {
+        const bm_frames_t last = bmal_get64(tail);
+        for (bm_frames_t at = last - last % log->interval;; at -= log->interval) {
             const uint64_t i = lower_bound(log, at);
-            const uint8_t *r = i < end ? record_at(log, i) : NULL;
+            const uint8_t *r = log->group && i + log->group <= end
+                                   ? record_at(log, i + log->group - 1) : NULL;
             if (r && bmal_get64(r) == at && (r[14] & BM_AUTO_KEYFRAME)) {
                 start = i;
                 break;

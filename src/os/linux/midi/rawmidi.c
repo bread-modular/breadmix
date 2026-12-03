@@ -69,7 +69,21 @@ typedef struct scan {
     port     found[MAX_PORTS];
     int      n;
     bool     too_many;
+    bool     unsure;            /* something did not answer: look again soon */
 } scan;
+
+/* The device (or, with card -1, the directory) does not answer now: out of
+ * descriptors, permissions being changed.  Open ports of it are working and
+ * stay; if it is really gone, reading them says so. */
+static void keep_open_ports(scan *s, int card, int device)
+{
+    s->unsure = true;
+    for (int i = 0; i < s->r->n_ports && s->n < MAX_PORTS; i++) {
+        const port *p = &s->r->ports[i];
+        if (p->fd >= 0 && (card < 0 || (p->card == card && p->device == device)))
+            s->found[s->n++] = *p;
+    }
+}
 
 static bool scan_entry(void *user, const char *file, bool is_dir)
 {
@@ -78,7 +92,10 @@ static bool scan_entry(void *user, const char *file, bool is_dir)
     if (is_dir || sscanf(file, "midiC%dD%d%n", &card, &device, &end) != 2 || file[end] != '\0')
         return true;
     rawmidi_desc d;
-    if (!s->r->k.describe(s->r->k.user, card, device, &d)) return true;
+    if (!s->r->k.describe(s->r->k.user, card, device, &d)) {
+        keep_open_ports(s, card, device);
+        return true;
+    }
     for (int sub = 0; sub < d.n_sub && sub < RAWMIDI_MAX_SUBDEVICES; sub++) {
         if (d.name[sub][0] == '\0') continue;
         if (s->n == MAX_PORTS) {
@@ -112,7 +129,11 @@ static scan *scan_ports(rawmidi *r)
     scan *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->r = r;
-    (void)bm_fs_list(r->k.dir, scan_entry, s);   /* no directory = no ports */
+    const int rc = bm_fs_list(r->k.dir, scan_entry, s);
+    if (rc != BM_OK && rc != BM_ERR_NOT_FOUND) {   /* not there = no ports */
+        s->n = 0;
+        keep_open_ports(s, -1, 0);
+    }
     qsort(s->found, (size_t)s->n, sizeof s->found[0], by_place);
     return s;
 }
@@ -185,7 +206,7 @@ static bool look(rawmidi *r)
         if (p->fd < 0 && p->not_before_ns < r->look_at_ns) r->look_at_ns = p->not_before_ns;
     }
     /* Nobody tells us about new ports: look from time to time. */
-    if (r->watch < 0 && r->look_at_ns > now + r->k.retry_ms * MS)
+    if ((r->watch < 0 || s->unsure) && r->look_at_ns > now + r->k.retry_ms * MS)
         r->look_at_ns = now + r->k.retry_ms * MS;
 
     bool changed = s->n != r->n_ports;

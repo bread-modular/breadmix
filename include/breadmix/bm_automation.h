@@ -146,7 +146,8 @@ uint32_t bm_autolog_sample_rate(const bm_autolog *log);
  */
 int bm_autolog_seek(bm_autolog *log, bm_frames_t take_frame, bm_auto_event *state, int max);
 
-/* The next event in time order: BM_OK, or BM_ERR_NOT_FOUND at the end.
+/* The next event in time order: BM_OK, BM_ERR_NOT_FOUND at the end, BM_ERR_IO
+ * when the file cannot be read.
  * Key frame events are skipped (they repeat what is already known). */
 int bm_autolog_next(bm_autolog *log, bm_auto_event *out);
 
