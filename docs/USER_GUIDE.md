@@ -53,7 +53,7 @@ Keys:
 
 | Key | Does |
 |---|---|
-| V | mixer view / arrangement view |
+| Tab (or V) | mixer view / arrangement view, in a take and while recording. In LIVE it does nothing. Shift + Tab moves from control to control. |
 | Delete, Ctrl + Z, Ctrl + Shift + Z, Ctrl + A, Esc | in the arrangement view: delete the selection, undo, redo, select everything, select nothing |
 | T | live mix / mix of the take |
 | Space | play and stop a take. It never stops a recording. It works only when no button or field has the focus: after you clicked a button, Space presses that button again. Click an empty place first. |
@@ -146,8 +146,9 @@ watch it in the arrangement view. A session opens in LIVE. Every open page is in
 
 ## 4. The arrangement view
 
-Switch with **MIXER / ARRANGE** in the top bar or the key **V**. The browser
-remembers the view. In LIVE there is only the mixer: ARRANGE is disabled.
+Switch with **MIXER / ARRANGE** in the top bar or the key **Tab** (or **V**), in a take
+and while recording. The browser remembers the view. In LIVE there is only the mixer:
+ARRANGE is disabled and Tab does nothing.
 
 The arrangement view shows **one take**: the selected one, or the one that is being
 recorded. Choose it in the list at the left end of the toolbar, or in the list of takes on

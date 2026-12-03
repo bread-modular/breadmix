@@ -135,8 +135,16 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
   }
-  // T: LIVE / TAKE.  V switches between the mixer and the arrangement (Tab stays what it is in every page: the
-  // way from control to control).  The arrangement's own keys work where no control wants them.
+  // T: LIVE / TAKE.  Tab (or V) switches between the mixer and the arrangement in a take and while recording;
+  // in LIVE, which is the mixer only, Tab does nothing.  In a field, a dialog or a menu Tab stays the way from
+  // control to control, and Shift + Tab is that everywhere.  The arrangement's own keys work where no control
+  // wants them.
+  if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")
+      && !e.target.closest?.("input, select, textarea, dialog, .popover")) {
+    e.preventDefault();
+    if (!e.repeat && !app.views.live) app.views.toggle();
+    return;
+  }
   if (app.views.current === "arrange" && !e.target.closest?.("input, textarea, dialog, .popover") && !document.querySelector("dialog[open]") && !app.learn.mode && app.arrange.sel.key(e)) { e.preventDefault(); return; }
   const typing = e.target.closest?.("input, select, textarea, dialog, .popover, [role=slider]");
   if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")) {

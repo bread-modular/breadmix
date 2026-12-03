@@ -466,9 +466,11 @@ only what is new is described here. Not a copy of another program's look:
 dark surfaces, grey sound, amber for what was set.
 
 **Switching.** A `.seg` MIXER / ARRANGE at the end of the transport bar's
-controls (MIX / ARR below 1400 px), and the key **V**. Not Tab: in a web page
-Tab is the way from control to control, and a page that takes it away cannot
-be used from the keyboard. Transport bar, side panel, recording frame, learn
+controls (MIX / ARR below 1400 px), and the key **Tab** (**V** too). Tab
+switches in a take and while recording; in LIVE, the mixer only, it does
+nothing. In a field, a dialog or a menu Tab still moves from control to
+control, and Shift + Tab does that everywhere: the page stays usable from the
+keyboard. Transport bar, side panel, recording frame, learn
 mode and the right-click menu of a control are the same in both views.
 
 **Page.** Top to bottom: a 30 px tool row (`--surface-1`, `.mini` buttons:

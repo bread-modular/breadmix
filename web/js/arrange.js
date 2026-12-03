@@ -39,7 +39,7 @@ export class Views {
     if (live === this.live) return;
     this.live = live;
     $("viewArrange").disabled = live;
-    setTitle($("viewArrange"), live ? "LIVE is the mixer only: choose a take to see its arrangement" : "Arrangement view: one take on a timeline (V)");
+    setTitle($("viewArrange"), live ? "LIVE is the mixer only: choose a take to see its arrangement" : "Arrangement view: one take on a timeline (Tab)");
     if (live) this.show("mixer", false);
     else if (!recording && localStorage.getItem("bm-view") === "arrange") this.show("arrange", false);
   }
