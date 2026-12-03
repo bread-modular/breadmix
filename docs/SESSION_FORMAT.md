@@ -61,6 +61,15 @@ directory that contains the file.
    `automation.mid` written, everything synced, and last of all `RECORDING`
    removed and the directory synced.
 
+5. **A take the recorder had to end early** (the disk ran low, or a write
+   failed) is finalised by the recorder itself, at once: every track file
+   is cut to the length all of them share and closed as in 4. When the
+   control side then stops the take the marker is removed as usual; the
+   take is complete, only shorter than what was played (the automation log
+   may hold events past its end, which a reader ignores). Only if closing
+   the files failed as well does the marker stay, and the take is repaired
+   the next time the session is opened.
+
 So a take without a `RECORDING` marker is complete and valid, and a take
 with one needs the recovery pass of section 8 before it is used.
 
@@ -238,6 +247,10 @@ Sizes for orientation: a 24-bit 48 kHz mono file reaches 4 GiB after 8 h
   recording that byte is not there yet, which is harmless: the take still
   has its `RECORDING` marker.
 - All track files of a complete take have the same number of frames.
+- A long run of silence that the recorder inserts (blocks the disk was too
+  slow for, or the padding at a stop) is not written but made by extending
+  the file, so on most file systems it is a hole: it reads as zeros and
+  takes no room on the disk. Nothing about the layout changes.
 
 ### 5.4 Reading
 
@@ -385,7 +398,7 @@ common length. Nothing before it.
 
 | File | Written | Removed | Meaning |
 |---|---|---|---|
-| `RECORDING` | by the recorder, before the first audio; content: the daemon's start time and take uuid as text | by a clean stop, or by recovery | the take is unfinished: do not play, repair first |
+| `RECORDING` | by the recorder, before the first audio; content: the take's uuid and start time as text | by a clean stop, or by recovery | the take is unfinished: do not play, repair first |
 | `RECOVERED` | by recovery | never (by BreadMix) | the take's end was lost; shown in the take list |
 
 Both are plain text and their content is informational: only their presence

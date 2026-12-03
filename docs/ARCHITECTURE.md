@@ -369,22 +369,40 @@ loses at most a few seconds; tracks stay aligned whatever the disk does.
   record with a later frame means blocks were dropped: it first writes that
   many frames of silence to *every* file. Files therefore always have equal
   length and every sample sits at its take frame. The dropped frames are
-  counted and shown.
-- **Sizing.** The ring holds 4 s of audio at the take's channel count by
-  default (16 mono tracks at 48 kHz: 3 MB/s as float, 12 MB). The disk needs
-  2.3 MB/s for the same take at 24 bits; 8 hours are 66 GB.
-- **Flushing.** Every 2 s (configurable) the thread rewrites each file's
-  header with the current sizes and syncs the file (`bm_file_sync`). After a
-  crash at most the flush interval plus the ring content is missing.
+  counted and shown. A long gap is not written but made by extending the
+  files, so a disk that is already behind gets no extra work.
+- **Sizing.** The ring holds 4 s of audio at the recorder's `max_channels`
+  (`bm_app` asks for the most a session can have, 128 channels: 128 MiB);
+  a take with fewer channels has in proportion more time (16 mono tracks at
+  48 kHz are 3 MB/s as float: over 30 s). The disk needs 2.3 MB/s for the
+  same take at 24 bits; 8 hours are 66 GB.
+- **Batching.** Each track's samples are collected in a buffer of 1 MiB and
+  written in one piece when it is full or at the next flush, each piece at
+  its own offset in the file.
+- **Flushing.** Every 2 s (configurable) the thread hands every file's
+  buffered samples to the OS, then rewrites each file's header with the
+  current sizes and syncs the file (`bm_file_sync`). After a crash at most
+  the flush interval plus the ring content is missing. Four times per
+  interval the samples alone are handed to the OS (no sync), so a killed
+  process loses less than a power cut would.
 - **RF64.** A file starts as RIFF/WAVE with a `JUNK` chunk where `ds64` will
   be and is switched to RF64 in place when it passes 4 GiB (mono 24-bit at
   48 kHz: after 8.3 hours; stereo: 4.1 hours). Layout in SESSION_FORMAT.md.
-- **Errors.** Disk full or an I/O error stops the disk thread's writing and
-  is reported in `bm_recorder_stats.error`; the transport is then stopped by
-  the control side and the take finalised at the length written.
-- **Stop.** `bm_recorder_stop(take_frames)` drains the ring, pads to exactly
-  the length the engine counted, finalises headers and removes the
-  `RECORDING` marker.
+- **Disk space.** At every flush the thread looks at the free space. When
+  less than a reserve is left (64 MiB plus ten seconds of the take) it ends
+  the take while there is room to do it properly. `bm_recorder_start`
+  refuses to begin without that reserve. The time left is in
+  `bm_recorder_stats` during a take and comes from `bm_recorder_time_left`
+  before one.
+- **Errors.** A full disk or an I/O error ends the take in the disk thread:
+  no more audio is accepted (`bm_recorder_rt_write` returns false at once),
+  every file is cut to the length all of them share and closed as a valid
+  file, and the reason is in `bm_recorder_stats.error`. The control side
+  then stops the transport; `bm_recorder_stop` returns that error and
+  `frames_written` is the take's length.
+- **Stop.** `bm_recorder_stop(take_frames)` drains the ring, pads (or cuts)
+  to exactly the length the engine counted, finalises headers and removes
+  the `RECORDING` marker.
 
 ### 11.2 Recovery (phase c)
 
@@ -607,6 +625,13 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
   half a minute on the development machine). Phase h extends it to record to
   disk with the `counter` signal, throttled by the recorder's ring, and to
   verify the files sample for sample, past the 4 GiB RF64 switch.
+- `make test-long`: the recorder's long tests. A take of 8 h 20 min and 16
+  tracks (14 mono, 2 stereo) recorded through the engine with the `counter`
+  signal, throttled by the recorder's ring, every file past the 4 GiB RF64
+  switch, verified sample for sample (78 GB, written under `LONG_TMP` and
+  removed); hundreds of `kill -9` runs with recovery; the full-disk tests
+  on a real 32 MiB file system. `make test` runs the same test binaries in
+  their short form.
 - Tests that write large files use `BM_TEST_TMPDIR` to choose the disk.
 
 ## 17. Decisions taken in phase 1

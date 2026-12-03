@@ -69,6 +69,7 @@ struct bm_recorder {
     bm_rf64_writer *w[BM_MAX_TRACKS];
     uint64_t        next_frame;          /* the take frame expected next */
     uint64_t        last_flush_ns;
+    uint64_t        last_drain_ns;       /* samples handed to the OS (no sync) */
     uint64_t        bytes_since_check;   /* written since the free space was looked at */
     bool            failed;              /* the take was stopped by an error */
     bool            close_failed;        /* and the files could not be closed properly */
@@ -327,19 +328,27 @@ static void check_space(bm_recorder *r)
 
 /*
  * Every flush interval: samples to the OS, headers up to date, files
- * synced.  From then on a crash cannot take those frames away.
+ * synced.  From then on a crash or a power cut cannot take those frames
+ * away.
  *
  * All files get their samples first (plain writes, quick) and only then
  * are synced one after the other (slow): if the process is killed during
  * the syncs, no file is a whole flush interval behind the others, and the
  * common length the recovery pass cuts to is the newest one.
+ *
+ * Four times per interval the samples alone go to the OS.  That costs a
+ * write per file and no disk access (the kernel keeps them until the next
+ * sync), and it means that a killed process, as opposed to a power cut,
+ * loses a quarter of the interval and not all of it.
  */
 static void periodic(bm_recorder *r)
 {
     if (r->failed) return;
     const uint64_t now = bm_time_ns();
-    if (now - r->last_flush_ns >= (uint64_t)r->cfg.flush_interval_ms * 1000000ull) {
+    const uint64_t interval = (uint64_t)r->cfg.flush_interval_ms * 1000000ull;
+    if (now - r->last_flush_ns >= interval) {
         r->last_flush_ns = now;
+        r->last_drain_ns = now;
         int rc = BM_OK;
         for (uint32_t t = 0; rc == BM_OK && t < r->n_tracks; t++) rc = bm_rf64_drain(r->w[t]);
         for (uint32_t t = 0; rc == BM_OK && t < r->n_tracks; t++) rc = bm_rf64_flush(r->w[t]);
@@ -348,7 +357,19 @@ static void periodic(bm_recorder *r)
             return;
         }
         check_space(r);
-    } else if (r->bytes_since_check >= r->reserve / 4) {
+        return;
+    }
+    if (now - r->last_drain_ns >= interval / 4) {
+        r->last_drain_ns = now;
+        for (uint32_t t = 0; t < r->n_tracks; t++) {
+            int rc = bm_rf64_drain(r->w[t]);
+            if (rc != BM_OK) {
+                take_abort(r, rc, false);
+                return;
+            }
+        }
+    }
+    if (r->bytes_since_check >= r->reserve / 4) {
         /* Faster than real time (tests, soak): the disk could fill up
          * between two flushes. */
         check_space(r);
@@ -771,6 +792,7 @@ int bm_recorder_start(bm_recorder *r, const bm_take_spec *spec)
     r->reserve = reserve;
     r->next_frame = 0;
     r->last_flush_ns = bm_time_ns();
+    r->last_drain_ns = r->last_flush_ns;
     r->bytes_since_check = 0;
     r->failed = false;
     r->close_failed = false;
