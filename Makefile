@@ -46,6 +46,12 @@ endif
 ALL_CFLAGS  := -std=c11 $(OPT) -g $(WARN) -ffp-contract=off -pthread \
                -Iinclude -MMD -MP $(SAN) $(CFLAGS)
 ALL_LDFLAGS := -pthread $(SAN) $(LDFLAGS)
+# Every function is bound when the program starts, not at its first call:
+# the first call of sin() or powf() would otherwise be resolved on the
+# audio thread.  (ELF linkers; Apple's binds eagerly when asked otherwise.)
+ifeq ($(UNAME_S),Linux)
+  ALL_LDFLAGS += -Wl,-z,now
+endif
 ALL_LDLIBS  := -lm $(LDLIBS)
 
 # Everything under src/ goes into the library, except OS directories that do
