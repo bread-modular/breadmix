@@ -885,9 +885,11 @@ int bm_app_track_configure(bm_app *a, uint32_t id, const char *name,
 int bm_app_track_move(bm_app *a, uint32_t id, uint32_t new_index)
 {
     bm_mutex_lock(a->lock);
-    int rc = BM_OK;
+    int rc = structure_guard_locked(a);
     int i = bm_model_find_track(&a->model, id);
-    if (i < 0) {
+    if (rc != BM_OK) {
+        /* not while recording */
+    } else if (i < 0) {
         rc = BM_ERR_NOT_FOUND;
     } else if (new_index >= a->model.n_tracks) {
         rc = BM_ERR_INVALID;
@@ -966,9 +968,11 @@ int bm_app_bus_rename(bm_app *a, uint32_t id, const char *name)
 {
     if (!name || !*name) return BM_ERR_INVALID;
     bm_mutex_lock(a->lock);
-    int rc = BM_OK;
+    int rc = structure_guard_locked(a);
     int i = bm_model_find_bus(&a->model, id);
-    if (i < 0) {
+    if (rc != BM_OK) {
+        /* not while recording */
+    } else if (i < 0) {
         rc = BM_ERR_NOT_FOUND;
     } else {
         bm_strlcpy(a->model.buses[i].name, name, sizeof a->model.buses[i].name);
