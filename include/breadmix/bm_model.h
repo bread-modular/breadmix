@@ -1,0 +1,177 @@
+/*
+ * bm_model.h - the control side's picture of a session: every strip, its
+ * values, the routing, the MIDI mappings, the audio settings.
+ *
+ * SHARED, FROZEN (phase 1).  Helpers in src/core/model.c.
+ *
+ * One bm_model is the single source of truth outside the realtime thread.
+ * bm_app owns it and guards it with a mutex; the server turns it into the
+ * `state` message (docs/PROTOCOL.md), bm_session writes it to session.json
+ * (docs/SESSION_FORMAT.md), and bm_app keeps the realtime side in step with
+ * control messages.  It is plain data: copy it with assignment.
+ *
+ * Ids and slots.  Every track and bus has
+ *   id    a number that is never reused within a session; the protocol,
+ *         session.json, take files and automation logs use it;
+ *   slot  its place in the realtime tables (0..BM_MAX_TRACKS-1 or
+ *         0..BM_MAX_BUSES-1); a run-time detail that a removed strip frees.
+ * The arrays below are in display order (left to right in the UI).
+ */
+#ifndef BREADMIX_BM_MODEL_H
+#define BREADMIX_BM_MODEL_H
+
+#include "bm_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Which sound card input feeds a track. */
+typedef struct bm_input_ref {
+    char     device[BM_ID_LEN];   /* audio device id; "" = no input */
+    uint16_t channel;             /* first channel on that device, from 0; */
+                                  /* a stereo track also takes channel + 1 */
+} bm_input_ref;
+
+typedef struct bm_send_model {
+    float level_db;               /* BM_GAIN_MIN_DB = off */
+    bool  pre_fader;
+} bm_send_model;
+
+typedef struct bm_track_model {
+    uint32_t      id;
+    uint16_t      slot;
+    uint8_t       channels;       /* 1 or 2 */
+    uint8_t       source;         /* bm_source */
+    char          name[BM_NAME_LEN];
+    bm_input_ref  input;
+    float         gain_db;
+    float         pan;            /* -1 .. +1 */
+    bool          mute;
+    bool          solo;
+    bool          rec_arm;        /* recorded by the next take */
+    bool          to_master;      /* its own output feeds the master */
+    bm_send_model sends[BM_MAX_BUSES];   /* indexed by bus slot */
+} bm_track_model;
+
+typedef struct bm_bus_model {
+    uint32_t id;
+    uint16_t slot;
+    char     name[BM_NAME_LEN];
+    float    gain_db;
+    float    pan;                 /* balance */
+    bool     mute;
+    bool     solo;
+} bm_bus_model;
+
+typedef struct bm_master_model {
+    float gain_db;
+    bool  mute;
+} bm_master_model;
+
+/* A MIDI controller bound to a parameter ("learn"). */
+typedef struct bm_midi_mapping {
+    char     port[BM_ID_LEN];     /* MIDI port id; "" = any port */
+    uint8_t  channel;             /* 0..15 */
+    uint8_t  cc;                  /* controller number 0..127 */
+    uint8_t  strip_kind;          /* bm_strip_kind */
+    uint8_t  param;               /* bm_param (GAIN or SEND in v1's UI) */
+    uint8_t  index;               /* bus slot, for BM_PARAM_SEND */
+    uint32_t strip_id;            /* track / bus id; 0 for the master */
+} bm_midi_mapping;
+
+typedef struct bm_device_model {
+    char     id[BM_ID_LEN];       /* "" = the backend's default */
+    uint16_t in_channels;         /* 0 = all */
+} bm_device_model;
+
+/* Audio settings; they take effect when the engine is (re)started. */
+typedef struct bm_settings {
+    uint32_t        sample_rate;      /* per session; default 48000 */
+    uint8_t         bit_depth;        /* of recorded files: 16 or 24 */
+    uint32_t        block_frames;
+    bm_device_model master;           /* clock master, drives the outputs */
+    uint32_t        n_extra;
+    bm_device_model extra[BM_MAX_DEVICES - 1];   /* further input cards */
+    uint16_t        out_left;         /* master device output channels */
+    uint16_t        out_right;
+} bm_settings;
+
+typedef struct bm_model {
+    /* Increased on every change of structure (strip added / removed /
+     * moved, session loaded, engine reconfigured).  Meter frames carry it
+     * so a UI never shows meters against the wrong strip layout. */
+    uint32_t revision;
+
+    char session_name[BM_NAME_LEN];   /* "" = no session open */
+    char session_dir[BM_PATH_LEN];
+
+    bm_settings settings;
+
+    uint32_t        n_tracks;
+    bm_track_model  tracks[BM_MAX_TRACKS];
+    uint32_t        n_buses;
+    bm_bus_model    buses[BM_MAX_BUSES];
+    bm_master_model master;
+
+    uint32_t        n_mappings;
+    bm_midi_mapping mappings[BM_MAX_MIDI_MAPPINGS];
+
+    uint32_t next_id;                 /* the id the next new strip gets */
+} bm_model;
+
+/*
+ * An empty session with default settings: no tracks, BM_DEFAULT_BUSES buses
+ * ("Bus 1", "Bus 2"), master at 0 dB.
+ */
+void bm_model_init(bm_model *m);
+
+/*
+ * Appends a track with default values (0 dB, centre, armed, live, to
+ * master, sends off) and the next free id and slot.  `name` NULL = "Track
+ * <n>".  Returns its index in m->tracks or a negative bm_err (BM_ERR_FULL,
+ * BM_ERR_INVALID for channels other than 1 or 2).
+ */
+int bm_model_add_track(bm_model *m, const char *name, uint8_t channels,
+                       const bm_input_ref *input);
+
+/* Appends a bus; returns its index or BM_ERR_FULL.  The matching send of
+ * every track is reset to "off, post-fader". */
+int bm_model_add_bus(bm_model *m, const char *name);
+
+/* Removes a strip, keeping the order of the others, and drops the MIDI
+ * mappings that pointed at it.  BM_ERR_NOT_FOUND for an unknown id. */
+int bm_model_remove_track(bm_model *m, uint32_t id);
+int bm_model_remove_bus(bm_model *m, uint32_t id);
+
+/* Index in m->tracks / m->buses of the strip with this id, or -1. */
+int bm_model_find_track(const bm_model *m, uint32_t id);
+int bm_model_find_bus(const bm_model *m, uint32_t id);
+/* The same by slot. */
+int bm_model_find_track_slot(const bm_model *m, uint16_t slot);
+int bm_model_find_bus_slot(const bm_model *m, uint16_t slot);
+
+/*
+ * Whether a strip of this kind has this parameter, and the value limited to
+ * its range (dB to BM_GAIN_MIN_DB..BM_GAIN_MAX_DB, pan to -1..1, switches
+ * to 0 / 1).  `index` is the bus slot for the send parameters.
+ */
+bool bm_param_applies(bm_strip_kind kind, bm_param param);
+float bm_param_clamp(bm_param param, float value);
+
+/*
+ * Reads / writes one parameter of a strip in the model.  The strip is given
+ * by its index in the model's array (ignored for the master).  Returns
+ * BM_ERR_INVALID when the parameter does not apply or an index is out of
+ * range.  The setter clamps.
+ */
+int bm_model_get_param(const bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
+                       bm_param param, uint32_t send_slot, float *value);
+int bm_model_set_param(bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
+                       bm_param param, uint32_t send_slot, float value);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BREADMIX_BM_MODEL_H */

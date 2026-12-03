@@ -1,0 +1,74 @@
+/*
+ * bm_session.h - session directories: session.json save / load, listing
+ * sessions and takes.
+ *
+ * OWNER: phase (d).  Implementation in src/session/, tests in
+ * tests/test_session*.c.  Phase 1 ships a stub.
+ *
+ * The signatures marked GLUE are called by src/engine/app.c and must keep
+ * their shape; anything else may be added.
+ *
+ * These are functions of (directory, bm_model): they hold no state and do
+ * no locking; bm_app calls them with its lock held.  On-disk layout:
+ * docs/SESSION_FORMAT.md.
+ */
+#ifndef BREADMIX_BM_SESSION_H
+#define BREADMIX_BM_SESSION_H
+
+#include "bm_model.h"
+#include "bm_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * GLUE.  Creates a new session directory (it must not exist or must be
+ * empty) with a takes/ subdirectory and writes session.json from `model`.
+ */
+int bm_session_create(const char *session_dir, const bm_model *model);
+
+/*
+ * GLUE.  Writes <session_dir>/session.json from `model`, atomically
+ * (bm_fs_write_atomic); the previous file is kept as session.json.bak.
+ */
+int bm_session_save(const char *session_dir, const bm_model *model);
+
+/*
+ * GLUE.  Reads session.json into `model` (which is initialised first, so
+ * members the file lacks get their defaults).  Sets model->session_dir and
+ * session_name.  BM_ERR_NOT_FOUND when there is no session there,
+ * BM_ERR_FORMAT when the file is not a session or of a newer major format.
+ */
+int bm_session_load(const char *session_dir, bm_model *model);
+
+typedef struct bm_session_entry {
+    char    name[BM_NAME_LEN];
+    char    dir[BM_PATH_LEN];
+    int64_t mtime_ms;             /* of session.json */
+} bm_session_entry;
+
+/* GLUE.  The sessions directly under `root`, newest first.  Returns the
+ * number found (which may exceed max) or a negative bm_err. */
+int bm_session_list(const char *root, bm_session_entry *out, int max);
+
+typedef struct bm_take_entry {
+    uint32_t    number;           /* takes/0001 -> 1 */
+    char        dir[BM_PATH_LEN];
+    int64_t     start_unix_ms;
+    bm_frames_t length;           /* frames; 0 if unknown */
+    uint32_t    sample_rate;
+    uint32_t    n_tracks;
+    bool        recording;        /* RECORDING marker: unfinished */
+    bool        recovered;        /* RECOVERED marker */
+} bm_take_entry;
+
+/* GLUE.  The takes of a session in ascending number.  Returns the number
+ * found (which may exceed max) or a negative bm_err. */
+int bm_session_list_takes(const char *session_dir, bm_take_entry *out, int max);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BREADMIX_BM_SESSION_H */

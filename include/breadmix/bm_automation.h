@@ -1,0 +1,121 @@
+/*
+ * bm_automation.h - automation: capture while recording, the event log on
+ * disk, reading it back, the .mid export.
+ *
+ * OWNER: phase (f).  Implementation in src/automation/, tests in
+ * tests/test_automation*.c.  Phase 1 ships a stub.  Phase (g) uses the
+ * reader below to replay a take.
+ *
+ * The signatures marked GLUE are called by src/engine/ and must keep their
+ * shape; anything else may be added.
+ *
+ * While a take is recorded, every change of an automatable parameter
+ * (bm_param_is_automatable: gain, pan, mute, solo, send level) that the
+ * realtime thread applies is stamped with the take frame of the block it
+ * took effect in and handed to bm_automation_rt_capture.  The stamp comes
+ * from the same counter as the audio that goes to the recorder, so audio
+ * and automation cannot drift apart.  A writer thread appends the events to
+ * `automation.bmal` (format: docs/SESSION_FORMAT.md, "Automation log").
+ */
+#ifndef BREADMIX_BM_AUTOMATION_H
+#define BREADMIX_BM_AUTOMATION_H
+
+#include "bm_ctl.h"
+#include "bm_model.h"
+#include "bm_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* One event, as stored (by strip id, not slot). */
+typedef struct bm_auto_event {
+    bm_frames_t frame;        /* take frame */
+    uint32_t    strip_id;     /* track / bus id; 0 for the master */
+    uint8_t     strip_kind;   /* bm_strip_kind */
+    uint8_t     param;        /* bm_param */
+    uint8_t     index;        /* bus slot for BM_PARAM_SEND */
+    uint8_t     flags;        /* BM_AUTO_* */
+    float       value;
+} bm_auto_event;
+
+enum {
+    /* Part of a full snapshot of every parameter (written at frame 0 and
+     * then once a minute), so a seek never has to read from the start. */
+    BM_AUTO_KEYFRAME = 1u << 0
+};
+
+/* ---- capture (while recording) ----------------------------------------- */
+
+typedef struct bm_automation bm_automation;
+
+typedef struct bm_automation_config {
+    uint32_t sample_rate;
+    uint32_t queue_events;    /* RT -> writer queue size; 0 = 16384 */
+} bm_automation_config;
+
+bm_automation *bm_automation_create(const bm_automation_config *cfg);
+void bm_automation_destroy(bm_automation *a);
+
+/*
+ * GLUE, control thread, before the engine is told to record.  Creates
+ * <take_dir>/automation.bmal, writes the value of every automatable
+ * parameter in `model` as the key frame at take frame 0 and remembers the
+ * model's slot -> id tables for the events to come.
+ */
+int bm_automation_start(bm_automation *a, const char *take_dir, const bm_model *model);
+
+/*
+ * GLUE, RT.  A BM_CTL_PARAM message was applied at `take_frame` while
+ * recording.  Queues it for the writer; never blocks.  If the queue is full
+ * the event is dropped and counted.
+ */
+void bm_automation_rt_capture(bm_automation *a, bm_frames_t take_frame,
+                              const bm_ctl_msg *msg);
+
+/*
+ * GLUE, control thread, after the engine has stopped.  Writes what is
+ * queued, drops events at or beyond `take_frames`, syncs and closes the
+ * log.
+ */
+int bm_automation_stop(bm_automation *a, bm_frames_t take_frames);
+
+/* Events lost because the queue was full (should stay 0). */
+uint64_t bm_automation_dropped(bm_automation *a);
+
+/* ---- the log: reading --------------------------------------------------- */
+
+typedef struct bm_autolog bm_autolog;
+
+/* Opens <take_dir>/automation.bmal.  BM_ERR_NOT_FOUND when the take has
+ * none, BM_ERR_FORMAT when it is not a log. */
+int bm_autolog_open(bm_autolog **out, const char *take_dir);
+void bm_autolog_close(bm_autolog *log);
+
+/*
+ * Positions the log at `take_frame` and reports the state there: the last
+ * value of every parameter at or before that frame, up to `max` events
+ * (their `frame` is set to take_frame).  Returns the number of state events
+ * or a negative bm_err.  bm_autolog_next then yields the events after
+ * take_frame.
+ */
+int bm_autolog_seek(bm_autolog *log, bm_frames_t take_frame, bm_auto_event *state, int max);
+
+/* The next event in time order: BM_OK, or BM_ERR_NOT_FOUND at the end.
+ * Key frame events are skipped (they repeat what is already known). */
+int bm_autolog_next(bm_autolog *log, bm_auto_event *out);
+
+/* ---- export ------------------------------------------------------------- */
+
+/*
+ * GLUE.  Writes <take_dir>/automation.mid from the log: a Standard MIDI
+ * File, one track per strip, controller numbers as in
+ * docs/SESSION_FORMAT.md, "MIDI export".  Called on stop.
+ */
+int bm_automation_export_mid(const char *take_dir, uint32_t sample_rate);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BREADMIX_BM_AUTOMATION_H */

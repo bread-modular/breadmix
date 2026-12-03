@@ -1,0 +1,257 @@
+/*
+ * model.c - helpers for the session model (see bm_model.h).  Pure data
+ * manipulation; the caller (bm_app) does the locking.
+ */
+#include "breadmix/bm_model.h"
+
+#include "breadmix/bm_util.h"
+
+#include <stdio.h>
+#include <string.h>
+
+void bm_model_init(bm_model *m)
+{
+    memset(m, 0, sizeof *m);
+    m->revision = 1;
+    m->next_id = 1;
+    m->settings.sample_rate = BM_DEFAULT_SAMPLE_RATE;
+    m->settings.bit_depth = BM_DEFAULT_BIT_DEPTH;
+    m->settings.block_frames = BM_DEFAULT_BLOCK_FRAMES;
+    m->settings.out_left = 0;
+    m->settings.out_right = 1;
+    m->master.gain_db = 0.0f;
+    for (int i = 0; i < BM_DEFAULT_BUSES; i++) bm_model_add_bus(m, NULL);
+}
+
+int bm_model_find_track(const bm_model *m, uint32_t id)
+{
+    for (uint32_t i = 0; i < m->n_tracks; i++)
+        if (m->tracks[i].id == id) return (int)i;
+    return -1;
+}
+
+int bm_model_find_bus(const bm_model *m, uint32_t id)
+{
+    for (uint32_t i = 0; i < m->n_buses; i++)
+        if (m->buses[i].id == id) return (int)i;
+    return -1;
+}
+
+int bm_model_find_track_slot(const bm_model *m, uint16_t slot)
+{
+    for (uint32_t i = 0; i < m->n_tracks; i++)
+        if (m->tracks[i].slot == slot) return (int)i;
+    return -1;
+}
+
+int bm_model_find_bus_slot(const bm_model *m, uint16_t slot)
+{
+    for (uint32_t i = 0; i < m->n_buses; i++)
+        if (m->buses[i].slot == slot) return (int)i;
+    return -1;
+}
+
+int bm_model_add_track(bm_model *m, const char *name, uint8_t channels,
+                       const bm_input_ref *input)
+{
+    if (channels != 1 && channels != 2) return BM_ERR_INVALID;
+    if (m->n_tracks >= BM_MAX_TRACKS) return BM_ERR_FULL;
+
+    uint16_t slot = 0;
+    while (bm_model_find_track_slot(m, slot) >= 0) slot++;
+
+    bm_track_model *t = &m->tracks[m->n_tracks];
+    memset(t, 0, sizeof *t);
+    t->id = m->next_id++;
+    t->slot = slot;
+    t->channels = channels;
+    t->source = BM_SOURCE_LIVE;
+    if (name && *name) bm_strlcpy(t->name, name, sizeof t->name);
+    else snprintf(t->name, sizeof t->name, "Track %u", (unsigned)(m->n_tracks + 1));
+    if (input) t->input = *input;
+    t->gain_db = 0.0f;
+    t->pan = 0.0f;
+    t->rec_arm = true;
+    t->to_master = true;
+    for (int s = 0; s < BM_MAX_BUSES; s++) {
+        t->sends[s].level_db = BM_GAIN_MIN_DB;
+        t->sends[s].pre_fader = false;
+    }
+    m->revision++;
+    return (int)m->n_tracks++;
+}
+
+int bm_model_add_bus(bm_model *m, const char *name)
+{
+    if (m->n_buses >= BM_MAX_BUSES) return BM_ERR_FULL;
+
+    uint16_t slot = 0;
+    while (bm_model_find_bus_slot(m, slot) >= 0) slot++;
+
+    bm_bus_model *b = &m->buses[m->n_buses];
+    memset(b, 0, sizeof *b);
+    b->id = m->next_id++;
+    b->slot = slot;
+    if (name && *name) bm_strlcpy(b->name, name, sizeof b->name);
+    else snprintf(b->name, sizeof b->name, "Bus %u", (unsigned)(m->n_buses + 1));
+    b->gain_db = 0.0f;
+    for (uint32_t i = 0; i < m->n_tracks; i++) {
+        m->tracks[i].sends[slot].level_db = BM_GAIN_MIN_DB;
+        m->tracks[i].sends[slot].pre_fader = false;
+    }
+    m->revision++;
+    return (int)m->n_buses++;
+}
+
+/* Drops the mappings for which `gone` says so, keeping the others' order. */
+static void drop_mappings(bm_model *m, uint8_t kind, uint32_t strip_id,
+                          bool only_send, uint8_t send_slot)
+{
+    uint32_t w = 0;
+    for (uint32_t r = 0; r < m->n_mappings; r++) {
+        const bm_midi_mapping *mp = &m->mappings[r];
+        bool gone;
+        if (only_send)
+            gone = mp->strip_kind == BM_STRIP_TRACK && mp->index == send_slot &&
+                   (mp->param == BM_PARAM_SEND || mp->param == BM_PARAM_SEND_PRE);
+        else
+            gone = mp->strip_kind == kind && mp->strip_id == strip_id;
+        if (!gone) m->mappings[w++] = *mp;
+    }
+    m->n_mappings = w;
+}
+
+int bm_model_remove_track(bm_model *m, uint32_t id)
+{
+    int i = bm_model_find_track(m, id);
+    if (i < 0) return BM_ERR_NOT_FOUND;
+    memmove(&m->tracks[i], &m->tracks[i + 1],
+            (m->n_tracks - (uint32_t)i - 1) * sizeof m->tracks[0]);
+    m->n_tracks--;
+    drop_mappings(m, BM_STRIP_TRACK, id, false, 0);
+    m->revision++;
+    return BM_OK;
+}
+
+int bm_model_remove_bus(bm_model *m, uint32_t id)
+{
+    int i = bm_model_find_bus(m, id);
+    if (i < 0) return BM_ERR_NOT_FOUND;
+    uint8_t slot = (uint8_t)m->buses[i].slot;
+    memmove(&m->buses[i], &m->buses[i + 1],
+            (m->n_buses - (uint32_t)i - 1) * sizeof m->buses[0]);
+    m->n_buses--;
+    drop_mappings(m, BM_STRIP_BUS, id, false, 0);
+    drop_mappings(m, 0, 0, true, slot);       /* the sends into it */
+    for (uint32_t t = 0; t < m->n_tracks; t++) {
+        m->tracks[t].sends[slot].level_db = BM_GAIN_MIN_DB;
+        m->tracks[t].sends[slot].pre_fader = false;
+    }
+    m->revision++;
+    return BM_OK;
+}
+
+bool bm_param_applies(bm_strip_kind kind, bm_param param)
+{
+    switch (param) {
+    case BM_PARAM_GAIN:
+    case BM_PARAM_MUTE:
+        return kind == BM_STRIP_TRACK || kind == BM_STRIP_BUS || kind == BM_STRIP_MASTER;
+    case BM_PARAM_PAN:
+    case BM_PARAM_SOLO:
+        return kind == BM_STRIP_TRACK || kind == BM_STRIP_BUS;
+    case BM_PARAM_SEND:
+    case BM_PARAM_SEND_PRE:
+    case BM_PARAM_TO_MASTER:
+    case BM_PARAM_SOURCE:
+    case BM_PARAM_REC_ARM:
+        return kind == BM_STRIP_TRACK;
+    default:
+        return false;
+    }
+}
+
+float bm_param_clamp(bm_param param, float value)
+{
+    if (value != value) value = 0.0f;   /* NaN from a broken client */
+    switch (param) {
+    case BM_PARAM_GAIN:
+    case BM_PARAM_SEND:
+        return bm_clampf(value, BM_GAIN_MIN_DB, BM_GAIN_MAX_DB);
+    case BM_PARAM_PAN:
+        return bm_clampf(value, -1.0f, 1.0f);
+    default:
+        return value >= 0.5f ? 1.0f : 0.0f;
+    }
+}
+
+/* One accessor for both directions keeps get and set from drifting apart:
+ * `set` true writes *value (already clamped), false reads into *value. */
+static int access_param(bm_model *m, bm_strip_kind kind, uint32_t idx, bm_param param,
+                        uint32_t send_slot, float *value, bool set)
+{
+    if (!bm_param_applies(kind, param)) return BM_ERR_INVALID;
+
+#define BM_ACCESS_F(field) do { if (set) (field) = *value; else *value = (field); } while (0)
+#define BM_ACCESS_B(field) do { if (set) (field) = *value >= 0.5f; else *value = (field) ? 1.0f : 0.0f; } while (0)
+
+    if (kind == BM_STRIP_MASTER) {
+        if (param == BM_PARAM_GAIN) BM_ACCESS_F(m->master.gain_db);
+        else BM_ACCESS_B(m->master.mute);
+        return BM_OK;
+    }
+    if (kind == BM_STRIP_BUS) {
+        if (idx >= m->n_buses) return BM_ERR_INVALID;
+        bm_bus_model *b = &m->buses[idx];
+        switch (param) {
+        case BM_PARAM_GAIN: BM_ACCESS_F(b->gain_db); break;
+        case BM_PARAM_PAN:  BM_ACCESS_F(b->pan); break;
+        case BM_PARAM_MUTE: BM_ACCESS_B(b->mute); break;
+        default:            BM_ACCESS_B(b->solo); break;
+        }
+        return BM_OK;
+    }
+
+    if (idx >= m->n_tracks) return BM_ERR_INVALID;
+    bm_track_model *t = &m->tracks[idx];
+    switch (param) {
+    case BM_PARAM_GAIN:      BM_ACCESS_F(t->gain_db); break;
+    case BM_PARAM_PAN:       BM_ACCESS_F(t->pan); break;
+    case BM_PARAM_MUTE:      BM_ACCESS_B(t->mute); break;
+    case BM_PARAM_SOLO:      BM_ACCESS_B(t->solo); break;
+    case BM_PARAM_TO_MASTER: BM_ACCESS_B(t->to_master); break;
+    case BM_PARAM_REC_ARM:   BM_ACCESS_B(t->rec_arm); break;
+    case BM_PARAM_SOURCE:
+        if (set) t->source = *value >= 0.5f ? BM_SOURCE_TAKE : BM_SOURCE_LIVE;
+        else *value = t->source == BM_SOURCE_TAKE ? 1.0f : 0.0f;
+        break;
+    case BM_PARAM_SEND:
+    case BM_PARAM_SEND_PRE:
+        if (send_slot >= BM_MAX_BUSES || bm_model_find_bus_slot(m, (uint16_t)send_slot) < 0)
+            return BM_ERR_INVALID;
+        if (param == BM_PARAM_SEND) BM_ACCESS_F(t->sends[send_slot].level_db);
+        else BM_ACCESS_B(t->sends[send_slot].pre_fader);
+        break;
+    default:
+        return BM_ERR_INVALID;
+    }
+    return BM_OK;
+
+#undef BM_ACCESS_F
+#undef BM_ACCESS_B
+}
+
+int bm_model_get_param(const bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
+                       bm_param param, uint32_t send_slot, float *value)
+{
+    /* access_param only reads when set is false. */
+    return access_param((bm_model *)(uintptr_t)m, kind, index_in_model, param, send_slot,
+                        value, false);
+}
+
+int bm_model_set_param(bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
+                       bm_param param, uint32_t send_slot, float value)
+{
+    float v = bm_param_clamp(param, value);
+    return access_param(m, kind, index_in_model, param, send_slot, &v, true);
+}
