@@ -44,6 +44,7 @@ typedef struct dummy {
     bool                 xrun_pending;
     atomic_bool          run;
     atomic_bool          finished;
+    atomic_bool          realtime;
     atomic_uint_fast64_t frames;
     atomic_uint_fast64_t xruns;
 } dummy;
@@ -376,6 +377,7 @@ static int dummy_start(bm_audio_backend *b)
     atomic_store(&d->frames, 0);
     atomic_store(&d->xruns, 0);
     atomic_store(&d->finished, false);
+    atomic_store(&d->realtime, false);
     atomic_store(&d->run, true);
     d->start_ns = bm_time_ns();
 
@@ -387,7 +389,7 @@ static int dummy_start(bm_audio_backend *b)
             atomic_store(&d->run, false);
             return BM_ERR;
         }
-        d->info.realtime = bm_thread_priority(d->thread) == BM_PRIO_REALTIME;
+        atomic_store(&d->realtime, bm_thread_priority(d->thread) == BM_PRIO_REALTIME);
     }
     d->started = true;
     return BM_OK;
@@ -417,6 +419,7 @@ static void dummy_get_stats(bm_audio_backend *b, bm_audio_stats *out)
     memset(out, 0, sizeof *out);
     out->frames = atomic_load_explicit(&d->frames, memory_order_acquire);
     out->xruns = atomic_load_explicit(&d->xruns, memory_order_relaxed);
+    out->realtime = atomic_load_explicit(&d->realtime, memory_order_relaxed);
     out->n_devices = d->opened ? d->info.n_devices : 0;
     for (uint32_t i = 0; i < out->n_devices; i++) out->dev[i].present = true;
 }
@@ -459,6 +462,7 @@ bm_audio_backend *bm_audio_dummy_create(const bm_dummy_options *opt)
     if (d->dev_out > BM_MAX_OUTPUTS) d->dev_out = BM_MAX_OUTPUTS;
     atomic_init(&d->run, false);
     atomic_init(&d->finished, false);
+    atomic_init(&d->realtime, false);
     atomic_init(&d->frames, 0);
     atomic_init(&d->xruns, 0);
     return &d->base;

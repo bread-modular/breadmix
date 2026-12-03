@@ -1,0 +1,696 @@
+/*
+ * Unit tests for the realtime engine (bm_engine.h).
+ *
+ * The engine is glue: what matters is WHAT it hands to the modules and in
+ * which order.  So this file defines its own versions of the six realtime
+ * entry points the engine calls (bm_mixer_rt_*, bm_recorder_rt_write,
+ * bm_playback_rt_read, bm_automation_rt_capture).  The linker then takes
+ * these "spies" instead of the library's implementations.  That works as
+ * long as this file calls nothing else from the mixer, recorder, playback
+ * or automation modules, so do not add such calls here: test the modules
+ * themselves in their own test files.
+ */
+#include "bm_test.h"
+
+#include "breadmix/bm_audio_dummy.h"
+#include "breadmix/bm_engine.h"
+#include "breadmix/bm_platform.h"
+
+#include <stdatomic.h>
+#include <stdlib.h>
+
+#define BLOCK 64u
+#define RATE  48000u
+
+/* ---- the spies ---------------------------------------------------------- */
+
+typedef struct spy_state {
+    /* mixer */
+    atomic_uint_fast32_t applied;          /* every message */
+    uint32_t    param_msgs;
+    bm_ctl_msg  last_param;
+    uint32_t    blocks;
+    uint32_t    bad_source;                /* a track_in that is not what it should be */
+    int         expect[BM_MAX_TRACKS][2];  /* -1 NULL, >=0 live input channel, -2 take */
+    bool        check_sources;
+    void       *retire_next;               /* returned for the next INSERT_SET */
+    uint32_t    meter_calls;
+    /* recorder */
+    uint32_t    rec_calls;
+    bm_frames_t rec_next_frame;
+    uint32_t    rec_bad;
+    uint32_t    rec_chans;
+    int         rec_expect_in[8];          /* live input per take channel, -1 = NULL */
+    uint32_t    rec_refuse;                /* refuse this many calls */
+    /* automation */
+    uint32_t    auto_calls;
+    bm_frames_t auto_frame[16];
+    bm_ctl_msg  auto_msg[16];
+    /* playback */
+    uint32_t    play_calls;
+    bm_frames_t play_next_frame;
+    uint32_t    play_bad;
+    uint64_t    play_mask;
+    bm_frames_t play_length;
+    /* the block being processed, noted by the test's wrapper */
+    const bm_audio_block *blk;
+} spy_state;
+
+static spy_state spy;
+
+static float take_value(uint32_t slot, uint32_t ch)
+{
+    return 0.125f * (float)(slot + 1) + 0.01f * (float)ch;
+}
+
+void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
+{
+    (void)m;
+    atomic_fetch_add(&spy.applied, 1);
+    if (msg->type == BM_CTL_PARAM) {
+        spy.param_msgs++;
+        spy.last_param = *msg;
+    }
+    if (msg->type == BM_CTL_INSERT_SET) {
+        void *old = spy.retire_next;
+        spy.retire_next = NULL;
+        return old;
+    }
+    return NULL;
+}
+
+void bm_mixer_rt_process(bm_mixer *m, const bm_mix_io *io)
+{
+    (void)m;
+    spy.blocks++;
+    if (spy.check_sources && spy.blk) {
+        for (uint32_t s = 0; s < BM_MAX_TRACKS; s++)
+            for (uint32_t c = 0; c < 2; c++) {
+                const bm_sample_t *src = io->track_in[s][c];
+                int want = spy.expect[s][c];
+                bool ok;
+                if (want == -1) ok = src == NULL;
+                else if (want == -2) ok = src && src[0] == take_value(s, c) && src[io->nframes - 1] == take_value(s, c);
+                else ok = src == spy.blk->in[want];
+                if (!ok) spy.bad_source++;
+            }
+        if (io->frame != spy.blk->frame || io->nframes != spy.blk->nframes) spy.bad_source++;
+    }
+    for (uint32_t i = 0; i < io->nframes; i++) {
+        if (io->out_left) io->out_left[i] = 0.5f;
+        if (io->out_right) io->out_right[i] = 0.25f;
+    }
+}
+
+void bm_mixer_rt_collect_meters(bm_mixer *m, bm_meter_snapshot *out)
+{
+    (void)m;
+    spy.meter_calls++;
+    memset(out->track_in, 0, sizeof out->track_in);
+    memset(out->track_out, 0, sizeof out->track_out);
+    memset(out->bus_out, 0, sizeof out->bus_out);
+    out->master_out[0] = 0.5f;
+    out->master_out[1] = 0.25f;
+}
+
+bool bm_recorder_rt_write(bm_recorder *r, bm_frames_t take_frame, uint32_t nframes,
+                          const bm_sample_t *const *chans, uint32_t n_chans)
+{
+    (void)r;
+    spy.rec_calls++;
+    if (take_frame != spy.rec_next_frame || nframes != BLOCK) spy.rec_bad++;
+    spy.rec_next_frame = take_frame + nframes;
+    spy.rec_chans = n_chans;
+    for (uint32_t k = 0; k < n_chans && k < 8; k++) {
+        int want = spy.rec_expect_in[k];
+        if (want < 0 ? chans[k] != NULL : chans[k] != spy.blk->in[want]) spy.rec_bad++;
+    }
+    if (spy.rec_refuse) {
+        spy.rec_refuse--;
+        return false;
+    }
+    return true;
+}
+
+void bm_automation_rt_capture(bm_automation *a, bm_frames_t take_frame, const bm_ctl_msg *msg)
+{
+    (void)a;
+    if (spy.auto_calls < 16) {
+        spy.auto_frame[spy.auto_calls] = take_frame;
+        spy.auto_msg[spy.auto_calls] = *msg;
+    }
+    spy.auto_calls++;
+}
+
+void bm_playback_rt_read(bm_playback *pb, bm_playback_block *blk)
+{
+    (void)pb;
+    spy.play_calls++;
+    if (blk->take_frame != spy.play_next_frame || blk->nframes != BLOCK) spy.play_bad++;
+    spy.play_next_frame = blk->take_frame + blk->nframes;
+    for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
+        if (!((spy.play_mask >> s) & 1u)) continue;
+        for (uint32_t c = 0; c < 2; c++)
+            for (uint32_t i = 0; i < blk->nframes; i++) blk->bufs[s][c][i] = take_value(s, c);
+    }
+    blk->filled = spy.play_mask;
+    blk->end = blk->take_frame + blk->nframes >= spy.play_length;
+}
+
+/* ---- fixture ------------------------------------------------------------ */
+
+typedef struct fixture {
+    bm_audio_backend *backend;
+    bm_engine        *engine;
+} fixture;
+
+/* Notes the block for the spies, then runs the engine. */
+static void process_wrapper(void *user, const bm_audio_block *blk)
+{
+    spy.blk = blk;
+    bm_engine_process(user, blk);
+    spy.blk = NULL;
+}
+
+/* Non-NULL module pointers: the spies ignore them, the engine only checks
+ * them against NULL. */
+static bm_engine_modules fake_modules(void)
+{
+    static int dummy_object;
+    bm_engine_modules m;
+    m.mixer = (bm_mixer *)&dummy_object;
+    m.recorder = (bm_recorder *)&dummy_object;
+    m.playback = (bm_playback *)&dummy_object;
+    m.automation = (bm_automation *)&dummy_object;
+    return m;
+}
+
+static bool fixture_open(fixture *f, const bm_dummy_options *opt, bool with_modules)
+{
+    memset(&spy, 0, sizeof spy);
+    for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) spy.expect[s][0] = spy.expect[s][1] = -1;
+    for (int k = 0; k < 8; k++) spy.rec_expect_in[k] = -1;
+
+    f->backend = bm_audio_dummy_create(opt);
+    f->engine = bm_engine_create();
+    if (!f->backend || !f->engine) return false;
+
+    bm_audio_config cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.sample_rate = RATE;
+    cfg.block_frames = BLOCK;
+    cfg.process = process_wrapper;
+    cfg.user = f->engine;
+    bm_audio_stream_info info;
+    if (f->backend->vt->open(f->backend, &cfg, &info) != BM_OK) return false;
+
+    bm_engine_modules mods = fake_modules();
+    if (bm_engine_prepare(f->engine, &info, with_modules ? &mods : NULL) != BM_OK) return false;
+    return f->backend->vt->start(f->backend) == BM_OK;
+}
+
+static void fixture_close(fixture *f)
+{
+    if (f->backend) f->backend->vt->destroy(f->backend);
+    bm_engine_destroy(f->engine);
+}
+
+static bm_dummy_options manual_options(void)
+{
+    bm_dummy_options opt = { 0 };
+    opt.pace = BM_DUMMY_PACE_MANUAL;
+    opt.signal = BM_DUMMY_SIG_COUNTER;
+    opt.capture_frames = BLOCK * 4;
+    return opt;
+}
+
+static void push(fixture *f, const bm_ctl_msg *m)
+{
+    BM_CHECK(bm_ctlq_push(bm_engine_ctl_queue(f->engine), m));
+}
+
+static void push_track_config(fixture *f, uint16_t slot, uint32_t channels,
+                              uint16_t in_l, uint16_t in_r)
+{
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_TRACK_CONFIG;
+    m.strip_kind = BM_STRIP_TRACK;
+    m.strip = slot;
+    m.value.u = channels;
+    m.aux = (uint32_t)in_l | ((uint32_t)in_r << 16);
+    push(f, &m);
+}
+
+static void push_param(fixture *f, uint16_t slot, bm_param p, float v, bm_origin origin)
+{
+    bm_ctl_msg m = bm_ctl_param(BM_STRIP_TRACK, slot, p, 0, v, origin);
+    push(f, &m);
+}
+
+static void push_transport(fixture *f, bm_ctl_type type, bm_frames_t from, uint32_t epoch)
+{
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = (uint16_t)type;
+    m.aux = epoch;
+    m.data.u64 = from;
+    push(f, &m);
+}
+
+static bool pop_event(fixture *f, bm_ctl_msg *ev)
+{
+    return bm_ctlq_pop(bm_engine_event_queue(f->engine), ev);
+}
+
+static void step(fixture *f, uint32_t blocks)
+{
+    BM_CHECK_EQ_I(bm_audio_dummy_step(f->backend, blocks), (int)blocks);
+}
+
+/* ---- tests -------------------------------------------------------------- */
+
+BM_TEST(engine_runs_without_modules)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    opt.xrun_every_blocks = 10;
+    BM_REQUIRE(fixture_open(&f, &opt, false));
+
+    step(&f, 100);
+    bm_engine_stats st;
+    bm_engine_get_stats(f.engine, &st);
+    BM_CHECK_EQ_U(st.frames, 100 * BLOCK);
+    BM_CHECK_EQ_U(st.blocks, 100);
+    BM_CHECK_EQ_U(st.xruns, 9);                       /* blocks 10, 20 .. 90 */
+    BM_CHECK_EQ_U(st.transport_state, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(st.rec_dropped_blocks, 0);
+    BM_CHECK_EQ_U(st.ctl_dropped, 0);
+    BM_CHECK(st.load >= 0.0f);
+    BM_CHECK_EQ_U(spy.blocks, 0);                     /* no mixer: not called */
+
+    /* Meter snapshots: one per 1/30 s, i.e. per 25 blocks of 64 at 48 kHz;
+     * nobody read them, so the ring kept the first few. */
+    bm_meter_snapshot sn;
+    int snaps = 0;
+    bm_frames_t last = 0;
+    while (bm_engine_read_meters(f.engine, &sn)) {
+        BM_CHECK(sn.frame > last);
+        BM_CHECK_EQ_U(sn.frame % (25 * BLOCK), 0);
+        BM_CHECK_EQ_U(sn.transport_state, BM_TRANSPORT_STOPPED);
+        BM_CHECK(sn.master_out[0] == 0.0f);
+        last = sn.frame;
+        snaps++;
+    }
+    BM_CHECK_EQ_I(snaps, 4);
+
+    /* A processor offered with no mixer comes straight back. */
+    int proc;
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_INSERT_SET;
+    m.strip_kind = BM_STRIP_BUS;
+    m.strip = 1;
+    m.index = 2;
+    m.data.ptr = &proc;
+    push(&f, &m);
+    /* Transport commands work without modules too; play ends at once. */
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 500, 1);
+    step(&f, 1);
+    bm_ctl_msg ev;
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_INSERT_RETIRED);
+    BM_CHECK(ev.data.ptr == &proc);
+    BM_CHECK_EQ_U(ev.strip_kind, BM_STRIP_BUS);
+    BM_CHECK_EQ_U(ev.index, 2);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_TRANSPORT);
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_PLAYING);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ev.aux, 1);                         /* stopped by itself */
+    BM_CHECK(!pop_event(&f, &ev));
+    fixture_close(&f);
+}
+
+BM_TEST(engine_routes_sources_and_outputs)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+
+    push_track_config(&f, 0, 1, 3, BM_NO_INPUT);       /* mono from input 3 */
+    push_track_config(&f, 5, 2, 6, 7);                 /* stereo from 6, 7 */
+    push_track_config(&f, 9, 1, BM_NO_INPUT, BM_NO_INPUT);   /* no input */
+    push_track_config(&f, 11, 1, 200, BM_NO_INPUT);    /* input that does not exist */
+    spy.expect[0][0] = 3;
+    spy.expect[5][0] = 6;
+    spy.expect[5][1] = 7;
+    spy.check_sources = true;
+
+    /* Master to outputs 1 (left) and 0 (right). */
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_OUTPUT_CONFIG;
+    m.aux = 1u | (0u << 16);
+    push(&f, &m);
+
+    step(&f, 4);
+    BM_CHECK_EQ_U(spy.blocks, 4);
+    BM_CHECK_EQ_U(spy.bad_source, 0);
+    BM_CHECK_EQ_U(atomic_load(&spy.applied), 4);       /* the track configs reached the mixer */
+
+    uint32_t n = 0;
+    const bm_sample_t *o0 = bm_audio_dummy_captured(f.backend, 0, &n);
+    const bm_sample_t *o1 = bm_audio_dummy_captured(f.backend, 1, NULL);
+    BM_REQUIRE(o0 && o1 && n == BLOCK * 4);
+    BM_CHECK(o1[0] == 0.5f && o1[n - 1] == 0.5f);      /* left went to output 1 */
+    BM_CHECK(o0[0] == 0.25f && o0[n - 1] == 0.25f);
+
+    /* Removing a track empties its slot. */
+    push_track_config(&f, 5, 0, BM_NO_INPUT, BM_NO_INPUT);
+    spy.expect[5][0] = spy.expect[5][1] = -1;
+    /* An output that does not exist is simply not connected. */
+    m.aux = 1u | (40u << 16);
+    push(&f, &m);
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.bad_source, 0);
+
+    /* The mixer's meters end up in the snapshots. */
+    step(&f, 25);
+    bm_meter_snapshot sn;
+    BM_REQUIRE(bm_engine_read_meters(f.engine, &sn));
+    BM_CHECK(sn.master_out[0] == 0.5f && sn.master_out[1] == 0.25f);
+    BM_CHECK(spy.meter_calls >= 1);
+    fixture_close(&f);
+}
+
+BM_TEST(engine_records_armed_tracks_with_automation)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+
+    push_track_config(&f, 2, 1, 4, BM_NO_INPUT);       /* armed, mono */
+    push_track_config(&f, 3, 1, 5, BM_NO_INPUT);       /* not armed */
+    push_track_config(&f, 7, 2, 0, 1);                 /* armed, stereo */
+    push_track_config(&f, 8, 1, BM_NO_INPUT, BM_NO_INPUT);   /* armed, no input */
+    push_param(&f, 2, BM_PARAM_REC_ARM, 1.0f, BM_ORIGIN_INTERNAL);
+    push_param(&f, 7, BM_PARAM_REC_ARM, 1.0f, BM_ORIGIN_INTERNAL);
+    push_param(&f, 8, BM_PARAM_REC_ARM, 1.0f, BM_ORIGIN_INTERNAL);
+    /* Take channel order: ascending slot, left before right. */
+    spy.rec_expect_in[0] = 4;
+    spy.rec_expect_in[1] = 0;
+    spy.rec_expect_in[2] = 1;
+    spy.rec_expect_in[3] = -1;                         /* silence is recorded */
+
+    step(&f, 3);                                       /* stopped: nothing recorded */
+    BM_CHECK_EQ_U(spy.rec_calls, 0);
+    /* A fader move while stopped is not automation. */
+    push_param(&f, 2, BM_PARAM_GAIN, -3.0f, BM_ORIGIN_UI);
+    step(&f, 1);
+    BM_CHECK_EQ_U(spy.auto_calls, 0);
+
+    push_transport(&f, BM_CTL_TRANSPORT_RECORD, 0, 0);
+    step(&f, 10);
+    bm_ctl_msg ev;
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_TRANSPORT);
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_RECORDING);
+    BM_CHECK_EQ_U(ev.frame, 4 * BLOCK);                /* engine frame of its first block */
+    BM_CHECK_EQ_U(ev.data.u64, 0);                     /* take frame 0 */
+    BM_CHECK_EQ_U(spy.rec_calls, 10);
+    BM_CHECK_EQ_U(spy.rec_chans, 4);
+    BM_CHECK_EQ_U(spy.rec_bad, 0);                     /* frames 0, 64, ..., right inputs */
+
+    /* Changes during the take are captured with the take frame of the
+     * block they take effect in: the block after the 10 recorded so far. */
+    push_param(&f, 2, BM_PARAM_GAIN, -6.0f, BM_ORIGIN_UI);
+    push_param(&f, 7, BM_PARAM_MUTE, 1.0f, BM_ORIGIN_MIDI);
+    push_param(&f, 2, BM_PARAM_SOURCE, 0.0f, BM_ORIGIN_UI);      /* not automatable */
+    push_param(&f, 3, BM_PARAM_REC_ARM, 1.0f, BM_ORIGIN_UI);     /* too late for this take */
+    step(&f, 1);
+    BM_REQUIRE(spy.auto_calls == 2);
+    BM_CHECK_EQ_U(spy.auto_frame[0], 10 * BLOCK);
+    BM_CHECK_EQ_U(spy.auto_frame[1], 10 * BLOCK);
+    BM_CHECK_EQ_U(spy.auto_msg[0].param, BM_PARAM_GAIN);
+    BM_CHECK_NEAR(spy.auto_msg[0].value.f, -6.0, 0);
+    BM_CHECK_EQ_U(spy.auto_msg[1].param, BM_PARAM_MUTE);
+    BM_CHECK_EQ_U(spy.auto_msg[1].origin, BM_ORIGIN_MIDI);
+    BM_CHECK_EQ_U(spy.rec_chans, 4);                   /* the take's tracks are latched */
+
+    /* No overdubbing: record and play are ignored while recording. */
+    push_transport(&f, BM_CTL_TRANSPORT_RECORD, 0, 0);
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 1);
+    /* The disk falls behind for two blocks. */
+    spy.rec_refuse = 2;
+    step(&f, 5);
+    BM_CHECK(!pop_event(&f, &ev));
+    BM_CHECK_EQ_U(spy.play_calls, 0);
+    BM_CHECK_EQ_U(spy.rec_bad, 0);                     /* take frames stay continuous */
+    bm_engine_stats st;
+    bm_engine_get_stats(f.engine, &st);
+    BM_CHECK_EQ_U(st.rec_dropped_blocks, 2);
+    BM_CHECK_EQ_U(st.rec_dropped_frames, 2 * BLOCK);
+    BM_CHECK_EQ_U(st.transport_state, BM_TRANSPORT_RECORDING);
+    BM_CHECK_EQ_U(st.transport_frame, 16 * BLOCK);
+
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    step(&f, 3);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ev.data.u64, 16 * BLOCK);            /* the take's length */
+    BM_CHECK_EQ_U(ev.aux, 0);
+    BM_CHECK_EQ_U(spy.rec_calls, 16);                  /* nothing after the stop */
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);   /* stopping twice: no event */
+    step(&f, 1);
+    BM_CHECK(!pop_event(&f, &ev));
+
+    /* The next take includes the track armed meanwhile. */
+    spy.rec_next_frame = 0;
+    spy.rec_expect_in[1] = 5;
+    spy.rec_expect_in[2] = 0;
+    spy.rec_expect_in[3] = 1;
+    spy.rec_expect_in[4] = -1;
+    push_transport(&f, BM_CTL_TRANSPORT_RECORD, 0, 0);
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.rec_chans, 5);
+    BM_CHECK_EQ_U(spy.rec_bad, 0);
+    fixture_close(&f);
+}
+
+static void push_timed(fixture *f, bm_frames_t frame, uint32_t epoch, float value)
+{
+    bm_ctl_msg m = bm_ctl_param(BM_STRIP_TRACK, 4, BM_PARAM_GAIN, 0, value, BM_ORIGIN_INTERNAL);
+    m.frame = frame;
+    m.aux = epoch;
+    BM_CHECK(bm_ctlq_push(bm_engine_timed_queue(f->engine), &m));
+}
+
+BM_TEST(engine_plays_take_and_replays_automation)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    bm_ctlq *timed = bm_engine_timed_queue(f.engine);
+
+    push_track_config(&f, 4, 2, 0, 1);                 /* will play the take */
+    push_track_config(&f, 6, 1, 2, BM_NO_INPUT);       /* stays live */
+    push_track_config(&f, 10, 1, 3, BM_NO_INPUT);      /* take source, but no file */
+    push_param(&f, 4, BM_PARAM_SOURCE, 1.0f, BM_ORIGIN_UI);
+    push_param(&f, 10, BM_PARAM_SOURCE, 1.0f, BM_ORIGIN_UI);
+    spy.check_sources = true;
+    spy.expect[6][0] = 2;                              /* slot 4, 10: silent while stopped */
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.bad_source, 0);
+    BM_CHECK_EQ_U(spy.play_calls, 0);
+
+    /* The reader pre-rolls: a stale event of an earlier play, then the
+     * state at the start position and what follows, for epoch 7. */
+    push_timed(&f, 0, 6, -99.0f);
+    push_timed(&f, 1000, 7, -10.0f);
+    push_timed(&f, 1300, 7, -20.0f);
+    push_timed(&f, 90000, 7, -30.0f);
+    step(&f, 1);
+    BM_CHECK_EQ_U(bm_ctlq_count(timed), 4);            /* stopped: kept for the play to come */
+
+    spy.play_mask = 1ull << 4;
+    spy.play_length = 1000 + 20 * BLOCK;
+    spy.play_next_frame = 1000;
+    spy.expect[4][0] = spy.expect[4][1] = -2;
+    uint32_t params_before = spy.param_msgs;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 1000, 7);
+    step(&f, 1);
+
+    bm_ctl_msg ev;
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_TRANSPORT);
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_PLAYING);
+    BM_CHECK_EQ_U(ev.data.u64, 1000);
+    /* The stale event was dropped; the one stamped 1000 was applied in the
+     * first block, as automation, and reported. */
+    BM_CHECK_EQ_U(spy.param_msgs, params_before + 1);
+    BM_CHECK_NEAR(spy.last_param.value.f, -10.0, 0);
+    BM_CHECK_EQ_U(spy.last_param.origin, BM_ORIGIN_AUTOMATION);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_PARAM);
+    BM_CHECK_EQ_U(ev.strip, 4);
+    BM_CHECK_NEAR(ev.value.f, -10.0, 0);
+    BM_CHECK_EQ_U(ev.frame, 1000);
+    BM_CHECK_EQ_U(bm_ctlq_count(timed), 2);
+
+    /* Frame 1300 lies in the block that starts at 1000 + 4 * 64 = 1256. */
+    step(&f, 3);
+    BM_CHECK(!pop_event(&f, &ev));
+    step(&f, 1);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_PARAM);
+    BM_CHECK_NEAR(ev.value.f, -20.0, 0);
+    BM_CHECK_EQ_U(ev.frame, 1256);
+    BM_CHECK_EQ_U(spy.auto_calls, 0);                  /* replay is never re-captured */
+
+    /* The take ends after 20 blocks: the transport stops by itself. */
+    step(&f, 15);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_TRANSPORT);
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_STOPPED);
+    BM_CHECK_EQ_U(ev.aux, 1);
+    BM_CHECK_EQ_U(ev.data.u64, 1000 + 20 * BLOCK);
+    BM_CHECK_EQ_U(spy.play_calls, 20);
+    BM_CHECK_EQ_U(spy.play_bad, 0);                    /* positions continuous from 1000 */
+    BM_CHECK_EQ_U(spy.bad_source, 0);                  /* slot 4 got the take, 6 stayed live, */
+                                                       /* 10 (no file) was silent */
+
+    /* Stopped: the take tracks are silent again and the event that was
+     * never reached (frame 90000) is thrown away. */
+    spy.expect[4][0] = spy.expect[4][1] = -1;
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.bad_source, 0);
+    BM_CHECK_EQ_U(bm_ctlq_count(timed), 0);
+    BM_CHECK_EQ_U(spy.play_calls, 20);
+
+    /* Seek = a new epoch.  Recording is refused while playing. */
+    push_timed(&f, 64, 8, -40.0f);
+    spy.play_next_frame = 0;
+    spy.play_length = 1000000;
+    spy.expect[4][0] = spy.expect[4][1] = -2;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 8);
+    push_transport(&f, BM_CTL_TRANSPORT_RECORD, 0, 0);
+    step(&f, 2);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.value.u, BM_TRANSPORT_PLAYING);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_PARAM);
+    BM_CHECK_NEAR(ev.value.f, -40.0, 0);
+    BM_CHECK_EQ_U(ev.frame, 64);
+    BM_CHECK(!pop_event(&f, &ev));
+    BM_CHECK_EQ_U(spy.rec_calls, 0);
+
+    bm_meter_snapshot sn;
+    step(&f, 30);
+    bool saw_playing = false;
+    while (bm_engine_read_meters(f.engine, &sn))
+        if (sn.transport_state == BM_TRANSPORT_PLAYING && sn.transport_frame > 0) saw_playing = true;
+    BM_CHECK(saw_playing);
+    fixture_close(&f);
+}
+
+BM_TEST(engine_insert_handover)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+
+    int new_proc, old_proc;
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_INSERT_SET;
+    m.strip_kind = BM_STRIP_TRACK;
+    m.strip = 3;
+    m.index = 1;
+    m.data.ptr = &new_proc;
+
+    /* Empty slot: nothing to retire. */
+    push(&f, &m);
+    step(&f, 1);
+    bm_ctl_msg ev;
+    BM_CHECK(!pop_event(&f, &ev));
+
+    /* Occupied slot: the old processor travels back to be destroyed. */
+    spy.retire_next = &old_proc;
+    push(&f, &m);
+    step(&f, 1);
+    BM_REQUIRE(pop_event(&f, &ev));
+    BM_CHECK_EQ_U(ev.type, BM_EVT_INSERT_RETIRED);
+    BM_CHECK(ev.data.ptr == &old_proc);
+    BM_CHECK_EQ_U(ev.strip, 3);
+    BM_CHECK_EQ_U(ev.index, 1);
+    fixture_close(&f);
+}
+
+/* A control thread and the audio thread at full speed: every command is
+ * applied exactly once.  (Run under `make tsan` this is the data race test
+ * of the queues and the statistics.) */
+BM_TEST(engine_commands_from_another_thread)
+{
+    fixture f;
+    bm_dummy_options opt = { 0 };
+    opt.pace = BM_DUMMY_PACE_FAST;
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+
+    const uint32_t total = 50000;
+    bm_ctlq *q = bm_engine_ctl_queue(f.engine);
+    bm_engine_stats st;
+    bm_meter_snapshot sn;
+    for (uint32_t i = 0; i < total;) {
+        bm_ctl_msg m = bm_ctl_param(BM_STRIP_TRACK, (uint16_t)(i % BM_MAX_TRACKS), BM_PARAM_GAIN,
+                                    0, -(float)(i % 60), BM_ORIGIN_UI);
+        if (bm_ctlq_push(q, &m)) i++;
+        else bm_sleep_ns(100 * 1000);
+        if ((i & 1023) == 0) {
+            bm_engine_get_stats(f.engine, &st);
+            while (bm_engine_read_meters(f.engine, &sn)) {
+            }
+        }
+    }
+    for (int i = 0; i < 5000 && atomic_load(&spy.applied) < total; i++) bm_sleep_ns(1000 * 1000);
+    BM_CHECK_EQ_I(f.backend->vt->stop(f.backend), BM_OK);
+    BM_CHECK_EQ_U(atomic_load(&spy.applied), total);
+    BM_CHECK_EQ_U(bm_ctlq_count(q), 0);
+    bm_engine_get_stats(f.engine, &st);
+    BM_CHECK(st.blocks > 0);
+    BM_CHECK_EQ_U(st.frames, st.blocks * BLOCK);
+    fixture_close(&f);
+}
+
+BM_TEST(engine_prepare_validates)
+{
+    bm_engine *e = bm_engine_create();
+    BM_REQUIRE(e != NULL);
+    bm_audio_stream_info info;
+    memset(&info, 0, sizeof info);
+    BM_CHECK_EQ_I(bm_engine_prepare(e, NULL, NULL), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_engine_prepare(e, &info, NULL), BM_ERR_INVALID);   /* no rate, no block */
+    info.sample_rate = RATE;
+    info.block_frames = BM_MAX_BLOCK + 1;
+    BM_CHECK_EQ_I(bm_engine_prepare(e, &info, NULL), BM_ERR_INVALID);
+    info.block_frames = BM_MAX_BLOCK;
+    info.n_in = 2;
+    info.n_out = 2;
+    BM_CHECK_EQ_I(bm_engine_prepare(e, &info, NULL), BM_OK);
+    BM_CHECK_EQ_I(bm_engine_prepare(e, &info, NULL), BM_OK);            /* again: no leak */
+    BM_CHECK(bm_engine_ctl_queue(e) != NULL);
+    BM_CHECK(bm_engine_timed_queue(e) != NULL);
+    BM_CHECK(bm_engine_event_queue(e) != NULL);
+    bm_engine_destroy(e);
+    bm_engine_destroy(NULL);
+}
+
+BM_TEST_MAIN("engine",
+             BM_CASE(engine_prepare_validates),
+             BM_CASE(engine_runs_without_modules),
+             BM_CASE(engine_routes_sources_and_outputs),
+             BM_CASE(engine_records_armed_tracks_with_automation),
+             BM_CASE(engine_plays_take_and_replays_automation),
+             BM_CASE(engine_insert_handover),
+             BM_CASE(engine_commands_from_another_thread))

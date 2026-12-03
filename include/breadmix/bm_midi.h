@@ -58,7 +58,11 @@ bool bm_midi_parser_feed(bm_midi_parser *p, uint8_t byte, bm_midi_msg *out);
 
 /* ---- controller mapping and learn -------------------------------------- */
 
-/* Who gets the results.  Called on the MIDI thread. */
+/*
+ * Who gets the results.  Called on the MIDI thread, and never while this
+ * module holds a lock of its own: the sink takes bm_app's lock, and bm_app
+ * calls into this module with that lock held.
+ */
 typedef struct bm_midi_sink {
     void *user;
     /* A mapped controller moved: set mapping->param of the strip to `value`

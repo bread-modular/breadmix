@@ -120,7 +120,6 @@ typedef struct bm_audio_stream_info {
      * extra device this includes the resampler and its buffer). */
     uint32_t in_latency_frames[BM_MAX_DEVICES];
     uint32_t out_latency_frames;
-    bool     realtime;                   /* the audio thread got RT priority */
 } bm_audio_stream_info;
 
 typedef struct bm_audio_device_stats {
@@ -134,6 +133,7 @@ typedef struct bm_audio_device_stats {
 typedef struct bm_audio_stats {
     uint64_t frames;         /* frames delivered to the callback */
     uint64_t xruns;          /* master device overruns / underruns */
+    bool     realtime;       /* the audio thread runs with RT priority */
     uint32_t n_devices;
     bm_audio_device_stats dev[BM_MAX_DEVICES];
 } bm_audio_stats;
