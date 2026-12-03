@@ -418,6 +418,17 @@ static bm_frames_t tl_start_of(const bm_app *a, uint32_t number)
     return i < 0 ? 0 : a->tl_start[i];
 }
 
+/* A transport from the beginning, for an engine that goes on running: its
+ * count of plays (the epoch) goes on too.  The engine drops timed messages
+ * of an epoch it has played already, so a count that began at 0 again
+ * would have the first play in the new session lose its automation. */
+static void tp_reset_locked(bm_app *a)
+{
+    const uint32_t epoch = a->tp.epoch;
+    bm_tp_init(&a->tp);
+    a->tp.epoch = epoch;
+}
+
 /* Lists the session's takes again and lays them out.  When the selected
  * take is no longer there (another session, no session) and nothing is
  * going on, the newest take is selected, so that Play has something to
@@ -489,6 +500,17 @@ static const char *open_error_text(int rc)
 
 static void take_learned_locked(bm_app *a);
 
+/* The model as it is saved: a track that listens to the take only because
+ * a play switched it there (monitor_take_locked) is saved with the switch
+ * the user left it on. */
+static void model_for_disk_locked(bm_app *a, bm_model *out)
+{
+    copy_model_locked(a, out);
+    for (uint32_t i = 0; a->auto_take && i < out->n_tracks; i++)
+        if (out->tracks[i].slot < 64 && (a->auto_take & (1ull << out->tracks[i].slot)))
+            out->tracks[i].source = BM_SOURCE_LIVE;
+}
+
 /* The session is saved without being asked when a take starts and stops,
  * when the session is closed and when the daemon exits (PROTOCOL.md 5.6):
  * what was mixed and mapped is on the disk before hours of recording
@@ -500,7 +522,7 @@ static void autosave_locked(bm_app *a, const char *when)
     take_learned_locked(a);
     bm_model *m = malloc(sizeof *m);
     if (!m) return;
-    copy_model_locked(a, m);
+    model_for_disk_locked(a, m);
     const int rc = bm_session_save(m->session_dir, m);
     if (rc != BM_OK)
         notice_locked(a, BM_LOG_WARN, "The session could not be saved %s: %s", when,
@@ -585,6 +607,9 @@ static int start_take_locked(bm_app *a)
     for (uint16_t slot = 0; slot < BM_MAX_TRACKS; slot++) {
         int i = bm_model_find_track_slot(&a->model, slot);
         if (i < 0 || !a->model.tracks[i].rec_arm) continue;
+        if (resolve_input_locked(a, &a->model.tracks[i].input, 0) == BM_NO_INPUT)
+            notice_locked(a, BM_LOG_WARN, "Track \"%s\" has no input that is open: it is recorded as silence",
+                          a->model.tracks[i].name);
         bm_take_track *tt = &spec.tracks[spec.n_tracks++];
         tt->track_id = a->model.tracks[i].id;
         tt->channels = a->model.tracks[i].channels;
@@ -627,6 +652,7 @@ static void abandon_take_locked(bm_app *a)
     bm_recorder_cancel(a->recorder);
     a->rec_take = 0;
     timeline_rebuild_locked(a);
+    emit_type_locked(a, BM_APP_EVT_TAKES);     /* whoever saw it appear sees it go */
 }
 
 /* The engine stopped recording after `frames` frames: finish the files. */
@@ -956,7 +982,13 @@ static void transport_do_locked(bm_app *a)
         }
 
         case BM_TP_LOCATE: {
+            const bool other_take = a->open_take != st.take;
             int rc = open_take_locked(a, st.take);
+            if (rc == BM_OK && other_take && a->auto_take) {
+                /* The play goes on in another take, with other files. */
+                monitor_inputs_locked(a);
+                monitor_take_locked(a);
+            }
             if (rc == BM_OK) {
                 /* What goes wrong from here on belongs to this play. */
                 bm_playback_stats ps;
@@ -1245,12 +1277,17 @@ static void engine_stop_locked(bm_app *a)
         drain_engine_events_locked(a);
     } while (bm_engine_flush_events(a->engine) > 0);
     drain_engine_events_locked(a);
-    if (a->rec_take) {
+    if (a->rec_take && a->tp.engine == BM_TRANSPORT_RECORDING) {
         /* The stream ended before the stop was seen (a backend that does
          * not run by itself): the engine's counter still has the length. */
         bm_engine_stats st;
         bm_engine_get_stats(a->engine, &st);
         finish_take_locked(a, st.transport_frame);
+    } else if (a->rec_take) {
+        /* The engine never came to record it (the stream stood still):
+         * its counter is that of whatever was before.  Nothing was
+         * recorded, and nothing stays. */
+        abandon_take_locked(a);
     }
     b->vt->close(b);
 
@@ -1541,6 +1578,7 @@ int bm_app_set_settings(bm_app *a, const bm_settings *settings)
                     notice_locked(a, BM_LOG_ERROR, "Audio engine stopped: %s", bm_strerror(back));
             }
         }
+        timeline_rebuild_locked(a);      /* its positions are in frames of the rate */
         a->model.revision++;
         emit_type_locked(a, BM_APP_EVT_STATE);
     }
@@ -2105,6 +2143,15 @@ static void session_name_from_dir(const char *dir, char *name, size_t namelen)
     snprintf(name, namelen, "%.*s", (int)(len - start), dir + start);
 }
 
+/* The same path, however many slashes it ends with. */
+static bool same_dir(const char *x, const char *y)
+{
+    size_t nx = strlen(x), ny = strlen(y);
+    while (nx > 1 && x[nx - 1] == '/') nx--;
+    while (ny > 1 && y[ny - 1] == '/') ny--;
+    return nx == ny && memcmp(x, y, nx) == 0;
+}
+
 int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t bit_depth)
 {
     if (!dir || !*dir) return BM_ERR_INVALID;
@@ -2141,7 +2188,7 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
             bm_strlcpy(a->model.session_name, next.session_name, sizeof a->model.session_name);
             a->model.revision++;
             a->open_take = 0;
-            bm_tp_init(&a->tp);
+            tp_reset_locked(a);
             if (restart) {
                 int started = engine_start_locked(a);
                 if (started != BM_OK)
@@ -2185,7 +2232,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
             /* The session that was open is closed by this: saved, unless
              * it is the same one, which is then read again as it was saved
              * last. */
-            if (strcmp(a->model.session_dir, dir) != 0)
+            if (!same_dir(a->model.session_dir, dir))
                 autosave_locked(a, "before the other one was opened");
             const bool was_running = a->running;
             if (was_running) engine_stop_locked(a);
@@ -2195,7 +2242,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
             bm_mutex_lock(a->vlock);
             a->model = *loaded;
             bm_mutex_unlock(a->vlock);
-            bm_tp_init(&a->tp);
+            tp_reset_locked(a);
             if (a->midi) {
                 bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
                 arm_learn_locked(a, NULL);              /* it was for the other session */
@@ -2223,7 +2270,7 @@ int bm_app_session_save(bm_app *a)
     bm_mutex_lock(a->lock);
     take_learned_locked(a);
     bm_model m;
-    copy_model_locked(a, &m);
+    model_for_disk_locked(a, &m);
     int rc = m.session_dir[0] ? bm_session_save(m.session_dir, &m) : BM_ERR_STATE;
     bm_mutex_unlock(a->lock);
     return rc;
@@ -2242,7 +2289,7 @@ int bm_app_session_close(bm_app *a)
         a->open_take = 0;
         a->model.session_dir[0] = '\0';
         a->model.session_name[0] = '\0';
-        bm_tp_init(&a->tp);
+        tp_reset_locked(a);
         timeline_rebuild_locked(a);
         a->model.revision++;
         emit_type_locked(a, BM_APP_EVT_STATE);
@@ -2395,6 +2442,15 @@ bool bm_app_read_meters(bm_app *a, bm_meter_snapshot *out)
     return got;
 }
 
+float bm_app_stream_record_fill(bm_app *a)
+{
+    bm_recorder *r = a->recorder;       /* set before the stream starts, cleared after it ended */
+    if (!r) return 0.0f;
+    bm_recorder_stats st;
+    bm_recorder_get_stats(r, &st);
+    return st.active ? st.ring_fill : 0.0f;
+}
+
 void bm_app_get_status(bm_app *a, bm_status *out)
 {
     memset(out, 0, sizeof *out);
@@ -2437,12 +2493,3 @@ void bm_app_get_status(bm_app *a, bm_status *out)
     }
     bm_mutex_unlock(a->lock);
 }
-float bm_app_stream_record_fill(bm_app *a)
-{
-    bm_recorder *r = a->recorder;       /* set before the stream starts, cleared after it ended */
-    if (!r) return 0.0f;
-    bm_recorder_stats st;
-    bm_recorder_get_stats(r, &st);
-    return st.active ? st.ring_fill : 0.0f;
-}
-
