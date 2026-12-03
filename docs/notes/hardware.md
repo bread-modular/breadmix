@@ -321,3 +321,85 @@ a disconnect the kernel answers `ENODEV` to `read` and `POLLERR | POLLNVAL`
 to `poll`, which is this path. Shutdown wakes the thread through its pipe
 whatever the ports do. No fault was found by reading; none of it was seen on
 a device.
+
+## 9. How to make these numbers again
+
+```sh
+make && build/tests/os/linux/test_alsa            # the cards: listing, capabilities, formats, 3 s runs
+BM_HW_TONE_DB=-50 build/tests/os/linux/test_alsa  # the same, and the round trip by three quiet tones
+build/tests/os/linux/test_alsa_sim                # simulated cards behind the PCM operations
+build/tests/os/linux/test_alsa_kernel             # a fake kernel behind the system calls
+
+# half an hour on one card, with a take of its inputs (everything muted):
+tools/hw/run.sh pch0 8791 "--device alsa:PCH:0" "--tracks 2 --seconds 1800 --record"
+# two clocks: an output-only master and the codec's inputs through the drift corrector
+tools/hw/run.sh two 8791 "--device alsa:NVidia:3 --extra alsa:PCH:0" "--tracks 2 --seconds 1800 --record"
+python3 tools/hw/clockwatch.py 8791 1800 > build/hw/clock.jsonl &   # the master's clock against the machine's
+tools/hw/load.sh 240                                                # something for the machine to do meanwhile
+python3 tools/hw/wavstat.py build/hw/sessions/pch0/takes/0001       # what is in the files
+```
+
+`run.sh` writes `build/hw/NAME.daemon.log` (the daemon's last two lines
+have the xruns, the block times and the gaps between blocks),
+`NAME.jsonl` (every `status` message with the time it came), `NAME.proc`
+(the kernel's `hw_params`, `sw_params` and `status` of every open stream,
+two seconds after the start) and `NAME.summary`. `hwrun.mjs` mutes the
+master and every track before anything else; nothing is played.
+
+## 10. What the macOS backend will need that the interface does not have
+
+`bm_audio_backend.h` was enough to build the ALSA backend, but these came
+up on hardware and had to go around it (into a device's name, into the log,
+into `bm_app` polling). They are written down here for the phase that
+unfreezes the interface; nothing in the shared headers was changed.
+
+1. **Why a device cannot be used.** `bm_audio_device_info.flags` has only
+   `BM_AUDIO_DEV_BUSY`. "No permission" is now carried as text in the name
+   and the same flag. On macOS this is the first thing a user meets: without
+   the microphone permission (TCC) CoreAudio opens the device and delivers
+   **silence**, not an error. Needed: a flag (or a small reason code) per
+   device, `BM_AUDIO_DEV_NO_ACCESS`, and a way for the backend to say
+   "inputs are silenced by the system" on a running stream.
+2. **Words for an error.** `open()` returns a code; which card, which side
+   and what the card offers instead is known only to the backend and goes to
+   the log. The page now gets generic words per code from
+   `src/server/commands.c`. Needed: `const char *(*last_error)(backend)`,
+   or a text buffer in `bm_audio_stream_info`.
+3. **Devices that come and go.** There is no event. `bm_app` now compares
+   `bm_audio_stats.dev[].present` at each status tick to send its notice, and
+   the device list is only read when the page asks. CoreAudio reports both
+   by property listeners (`kAudioHardwarePropertyDevices`,
+   `kAudioDevicePropertyDeviceIsAlive`). Needed: a counter in the stats
+   ("the device list changed") or a callback on a non-realtime thread.
+4. **The device's own latency.** `in_latency_frames` / `out_latency_frames`
+   are what the backend buffers. ALSA knows nothing more; CoreAudio does
+   (`kAudioDevicePropertyLatency`, `…SafetyOffset`, `kAudioStreamPropertyLatency`)
+   and a recorder that aligns overdubs needs it. Needed: say in the header
+   whether the two fields include the device's figure, or add two.
+5. **The audio thread's timing.** Block time (mean, 99.99 %, worst), the
+   longest gap between blocks and how late an xrun was found are measured
+   in the ALSA backend and only logged. Needed in `bm_audio_stats`, so the
+   page can show them and the macOS backend reports the same figures.
+6. **Rate and block size are the device's, not the stream's.** One rate
+   list per device is not enough here already (the codec captures at four
+   rates and plays at one; the backend lists the intersection). On macOS the
+   nominal rate and the buffer size are properties of the device shared with
+   every other program: the header must say whether a backend may change
+   them, and `block_frames` "always the stream's" then needs a FIFO in the
+   backend when the device will not do that size (the ALSA backend has this
+   for cards that refuse the block as their period; tested on the fake
+   kernel only).
+7. **Exclusive or shared.** ALSA devices are held exclusively, hence
+   `BUSY`. CoreAudio shares by default; "hog mode" is the exclusive case.
+   The interface has no way to ask for either.
+8. **Drift when the system does it.** With an Aggregate Device there is no
+   `drift_ppm`, `resyncs` or `buffer_frames` to report. Either the macOS
+   backend builds the aggregate and reports zeros (the header should allow
+   "unknown"), or it runs one IOProc per device and uses `bm_drift` as the
+   ALSA backend does: `drift.c` is portable and takes (frames, time stamp)
+   pairs, which is exactly what an IOProc gets.
+9. **Realtime priority is assumed to be a yes/no the backend finds out.**
+   The 12 ms of slack without it (section 3.3) is an ALSA matter; on macOS
+   the HAL's thread is always realtime, and `realtime` should simply be true.
+10. **Channel names.** CoreAudio and USB cards have them
+    (`kAudioObjectPropertyElementName`); the device info has only counts.
