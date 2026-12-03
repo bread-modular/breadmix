@@ -314,20 +314,18 @@ Found while these documents were written. The code was not changed.
    take is never repaired, because the marker is gone.
    There is no lock file (ARCHITECTURE.md, section 17, decision 12 counts on the port, and
    `--port` gets round that).
-2. **Feedback at the first start.** `make run` starts with one track per input at 0 dB, heard at
-   once. On a laptop that is a microphone into the speakers.
-3. **A card without permission is called "in use by another program"** on the Audio tab,
+2. **A card without permission is called "in use by another program"** on the Audio tab,
    because there is one flag for both. The name says "(no permission)". (`web/js/panel.js`;
    it needs the flag of hardware.md section 10, item 1.)
-4. **The version still says "0.1.0-phase1"** (`BM_VERSION_STRING` in
+3. **The version still says "0.1.0-phase1"** (`BM_VERSION_STRING` in
    `include/breadmix/bm_types.h`). It is shown in the page and written into sessions.
-5. **`breadmixd` without `--backend` uses the test signals,** also where a sound card is
+4. **`breadmixd` without `--backend` uses the test signals,** also where a sound card is
    there. `make run` passes `--backend alsa`.
-6. **Space after a click on a transport button presses that button again** and does not play
+5. **Space after a click on a transport button presses that button again** and does not play
    or stop. `web/js/main.js` handles Space only when the page itself has the focus, and
    nothing takes the focus off a clicked button. Seen in Firefox 161: click Stop, press
    Space, no play.
-7. **In the arrangement view the S button of a bus is partly under the meters** at the
+6. **In the arrangement view the S button of a bus is partly under the meters** at the
    default lane height (Firefox, 1500 x 950).
 
 ## 7. Out of scope by decision

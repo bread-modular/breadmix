@@ -157,8 +157,9 @@ for the goodbye; a status message can be on its way).
   `CAP_IPC_LOCK` now runs unlocked instead of failing; with the capability
   it locks as before.
 - `breadmixd` goes on and serves the page when the card cannot be opened
-  (defect 5), and `--tracks` without a number means one per input, at most
-  8: both change what a hardware script sees when a card is busy.
+  (defect 5), and without `--tracks` it made one track per input, at most
+  8: both change what a hardware script sees when a card is busy. (Since
+  then the default has become no tracks.)
 - A card that goes away or comes back is now a notice on the page: both
   phases had made one, 4b's stayed (section 4).
 

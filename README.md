@@ -87,9 +87,10 @@ make run
 This builds `breadmixd` if needed, starts it on the sound card and opens
 <http://127.0.0.1:8686/> in your browser. Ctrl-C in the terminal ends it.
 
-> **Turn your speakers down first, or use headphones.** The daemon starts with
-> one track per input (at most 8) at 0 dB, and you hear them at once. On a
-> laptop, the microphone and the speakers can feed back.
+> **Turn your speakers down first, or use headphones.** BreadMix starts
+> with no tracks, so nothing is heard at first. A track you add is at 0 dB, and
+> you hear its input as soon as you choose one. On a laptop, the microphone and
+> the speakers can feed back.
 
 To look around without a sound card:
 
@@ -105,7 +106,7 @@ Other ways to start it:
 make run PORT=9000                              # another port
 make run OPEN=                                  # do not open a browser
 make run RUN_ARGS="--sessions /mnt/takes"       # keep sessions somewhere else
-make run RUN_ARGS="--tracks 16"                 # how many tracks to start with
+make run RUN_ARGS="--tracks 16"                 # start with 16 tracks (default: none)
 build/breadmixd --backend alsa --list-devices   # which sound cards are there
 build/breadmixd --backend alsa --device alsa:PCH:0
 build/breadmixd --help                          # every option
@@ -124,8 +125,7 @@ If another program holds the sound card, the page opens all the same. See
    right). On its **Session** tab click **New…**, type a name and click **Create**. Recording needs an open
    session. It becomes a directory under `~/BreadMix`.
 3. Click **+ Track**. The new strip says "no input". Click that text, choose the
-   card, mono or stereo, and the channel, then click **Set**. (Or use one of
-   the tracks that are already there.)
+   card, mono or stereo, and the channel, then click **Set**.
 4. Make a sound. The track's meters move, and you hear it. Use the fader to set
    how loud you hear it. The fader does not change what is recorded. Set the
    recording level on the sound card.
