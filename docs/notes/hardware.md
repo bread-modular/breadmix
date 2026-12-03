@@ -628,3 +628,58 @@ unfreezes the interface; nothing in the shared headers was changed.
    the HAL's thread is always realtime, and `realtime` should simply be true.
 10. **Channel names.** CoreAudio and USB cards have them
     (`kAudioObjectPropertyElementName`); the device info has only counts.
+
+## 11. Not verified on this machine
+
+Collected from the sections above; each is "not verified", not "works".
+
+| What | Why not | What stands in for it |
+|---|---|---|
+| MIDI on a device: CC learn from a real port, running status and realtime bytes from a real device, a port that appears later, `rawmidi_kernel.c` at all | no raw MIDI device, `snd-virmidi` not loaded, loading needs root | named pipes, the parser's tests, the code read against the kernel (section 7) |
+| A USB audio interface: `S24_3LE`, 8 to 18 inputs, different channel counts in and out, a card that refuses the block as its period, time stamps in microframe bursts, USB xruns | none plugged in | fake kernel and simulated cards |
+| 16 tracks from hardware inputs | 2 inputs | 8 tracks from 2 inputs (section 8); the integration phase's 16 tracks on the dummy backend |
+| Several input cards beside a master; alignment between cards by signal; drifts above 3 ppm | one device with inputs, two crystals 2.5 ppm apart | section 5; simulated cards at ±400 ppm |
+| A real unplug and replug; the id of a replugged card; PipeWire probing a new card | nothing removable, no root for unbind | fault injection at every system call (section 6) |
+| Suspend and resume | the machine was in use by another test | `SUSPENDED` and `ESTRPIPE` on the fake kernel |
+| Realtime priority: that the daemon gets it, and the numbers with it | `ulimit -r` is 0, no rtkit; not changed | the code path is phase 1's; every figure here is at normal priority |
+| A card the user may not open | this user may open all | fake kernel (`kernel_enumerate`) |
+| Channel order by signal | two microphones on one fan | counters per channel on fake devices |
+| Rates other than 48000 Hz **with capture** | the codec plays at 48000 only, so duplex is 48000 only | playback-only at 32000 to 192000 (3.1); capture at other rates on fake devices |
+| More than 32 minutes on two clocks; more than an hour on one | time | — |
+
+## 12. For the integration phase
+
+Changes outside the Linux backends, each in a commit of its own:
+
+- `src/engine/app.c` (commit "… a notice when a sound card stops responding
+  or is back"): at each status tick `bm_app` compares
+  `bm_audio_stats.dev[].present` with the tick before and emits
+  `BM_APP_EVT_NOTICE` (level error when a card goes, info when it is back).
+  No new interface; PROTOCOL.md 4.9 has the two example lines.
+- `src/server/commands.c` (commit "… engine.set and engine.start say why a
+  card could not be opened"): the `msg` of the errors `busy`, `access`,
+  `not_found` and `unsupported` is a sentence the page can show as it is.
+- `.gitignore`: `__pycache__/`.
+- `docs/ARCHITECTURE.md` (the ALSA paragraphs and the test paragraph) and
+  `docs/PROTOCOL.md` (4.3 `busy`, 4.9, 5.3 errors).
+
+Left for a decision there, not changed:
+
+- **A take goes on when its clock master goes away** (silence where the
+  card is missing, the timeline on the system clock), and ends when the
+  user stops it; the user gets the notice above. That is ARCHITECTURE.md
+  section 10 as it was. If a take should stop instead, it is one call in
+  `bm_app` where the notice is made. Tested as it is:
+  `kernel_take_while_cards_go`, `kernel_shutdown_while_master_gone`.
+- **The page shows "Realtime: no" but not what it costs.** Without
+  realtime priority the output latency is 21 ms instead of 11 ms at the
+  default block (3.3). **The output latency is not in the protocol at
+  all**: `state.engine.inputs[].latency` has each input device's figure,
+  `bm_audio_stream_info.out_latency_frames` is sent nowhere. A member
+  `engine.out_latency` and a hint beside the badge would tell the user
+  what the missing realtime priority costs and that section 2 is the way
+  out.
+- **The audio thread's timing is only in the log** (section 10, item 5).
+- `make test` on a machine with a sound card opens it for a few seconds
+  (`test_alsa`); a daemon started at that moment gets `busy` (seen once
+  here, between two of these runs). The message is right; nothing to fix.
