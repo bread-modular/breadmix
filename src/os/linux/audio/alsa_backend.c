@@ -1,0 +1,1044 @@
+/*
+ * alsa_backend.c - the Linux audio backend (bm_audio_backend.h).
+ *
+ * Written against alsa_io.h only: no OS header here.  The kernel side is
+ * alsa_kernel.c; the tests put simulated cards behind the same table.
+ *
+ * Threads while a stream runs:
+ *
+ *   bm-audio   realtime.  The master card's capture is the clock: wait for
+ *              one block, read it, pull one block from every other card's
+ *              drift corrector, call the engine, write the block to the
+ *              master's playback.
+ *   bm-cap<n>  realtime, one per further card.  Wait for a block of that
+ *              card, read it, convert it and push it into its drift
+ *              corrector with the driver's time stamp.
+ *   bm-alsa    normal priority.  The supervisor: closes and re-opens
+ *              devices that failed.  The realtime threads never open or
+ *              close anything.
+ *
+ * Who owns a device's streams is the device's `state`:
+ *
+ *   DEV_RUN     its realtime thread.  On an xrun the thread recovers by
+ *               itself (drop, prepare, start).  When the device is gone it
+ *               sets DEV_FAILED and never touches the streams again.
+ *   DEV_FAILED  the supervisor: closes them, tries to open the device
+ *               again a few times a second, and sets DEV_READY when that
+ *               worked.
+ *   DEV_READY   prepared streams waiting for the realtime thread, which
+ *               starts them and sets DEV_RUN.
+ *
+ * While the MASTER is gone the audio thread keeps the engine going on the
+ * monotonic clock, block after block, with the master's inputs silent and
+ * its outputs discarded: a recording of the other cards continues, the
+ * 64-bit frame counter never stops, and when the card is back the stream
+ * resumes.  While another card is gone its drift corrector delivers
+ * silence; nothing else notices.
+ */
+#include "alsa_io.h"
+
+#include "breadmix/bm_platform.h"
+#include "breadmix/bm_resample.h"
+#include "breadmix/bm_util.h"
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PREFILL_BLOCKS  2      /* silence in the playback buffer at start: */
+                               /* the output latency, and how late the     */
+                               /* audio thread may be before an underrun   */
+#define WAIT_MS         200    /* realtime threads look at `run` this often */
+#define STALL_WAITS     5      /* this many empty waits: restart the stream */
+#define SUPERVISE_MS    250
+#define MAX_LISTED      64
+#define MAX_SAMPLE_BYTES 4
+
+enum { DEV_RUN = 0, DEV_FAILED = 1, DEV_READY = 2 };
+
+typedef struct alsa_backend alsa_backend;
+
+typedef struct alsa_dev {
+    alsa_backend *owner;
+    uint32_t      index;             /* 0 = master */
+    char          id[BM_ID_LEN];
+    char          name[BM_NAME_LEN];
+
+    /* what was opened; fixed until close */
+    bool     want_cap, want_play;
+    uint32_t cap_ch, play_ch;        /* channels the streams run with */
+    uint32_t in_ch, out_ch;          /* of those, the ones the engine sees */
+    uint32_t first_in;               /* index of its first flat input */
+    alsa_caps caps_c, caps_p;        /* what the card said at the first open */
+    bm_audio_device_info cache;      /* for enumerate while we hold it */
+
+    /* the streams: see `state` for who may touch them */
+    alsa_pcm *cap, *play;
+    alsa_hw   cap_hw, play_hw;
+    bool      linked;
+    atomic_int  state;
+    atomic_bool present;
+
+    /* its realtime thread's own */
+    uint8_t     *cap_buf, *play_buf; /* one block in the card's format */
+    uint32_t     idle_waits;
+    bm_thread   *thread;             /* extra cards only */
+    bm_sample_t *fbuf;               /* extra cards: one block, interleaved */
+    bm_drift    *drift;              /* extra cards */
+    atomic_uint_fast64_t restarts;   /* xruns recovered (extra cards) */
+
+    /* the supervisor's own */
+    bool reported_lost;
+} alsa_dev;
+
+struct alsa_backend {
+    bm_audio_backend base;
+    const alsa_io   *io;
+
+    bool                 opened, started;
+    bm_audio_config      cfg;
+    bm_audio_stream_info info;
+    uint32_t             n_dev;
+    alsa_dev             dev[BM_MAX_DEVICES];
+
+    bm_sample_t       *in_buf, *out_buf;          /* planar, one block */
+    bm_sample_t       *in_w[BM_MAX_INPUTS];
+    const bm_sample_t *in_ptrs[BM_MAX_INPUTS];
+    bm_sample_t       *out_ptrs[BM_MAX_OUTPUTS];
+
+    bm_thread *audio_thread, *sup_thread;
+    bm_mutex  *sup_mutex;
+    bm_cond   *sup_cond;
+    bool       sup_stop;                          /* under sup_mutex */
+    atomic_bool run;
+
+    /* the audio thread's own */
+    uint64_t blocks;
+    uint64_t last_time_ns;
+    bool     xrun_pending;
+
+    atomic_bool          realtime;
+    atomic_uint_fast64_t frames, xruns;
+};
+
+/* ------------------------------------------------------------------------
+ * Opening and closing one device's streams (control thread or supervisor)
+ * --------------------------------------------------------------------- */
+
+static void dev_close_streams(alsa_dev *d)
+{
+    const alsa_io *io = d->owner->io;
+    if (d->cap) io->close(d->cap);
+    if (d->play) io->close(d->play);
+    d->cap = NULL;
+    d->play = NULL;
+    d->linked = false;
+}
+
+/* Opens one stream with `ch` channels, or when the card refuses that count
+ * and `fallback_ch` is another, with that. */
+static int stream_open(alsa_dev *d, int stream, uint32_t *ch, uint32_t fallback_ch,
+                       uint32_t buffer_blocks, alsa_pcm **out, alsa_hw *hw)
+{
+    const alsa_backend *b = d->owner;
+    const alsa_io *io = b->io;
+    alsa_pcm *p = NULL;
+    int rc = io->open(io->ctx, d->id, stream, &p);
+    if (rc != BM_OK) return rc;
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        memset(hw, 0, sizeof *hw);
+        hw->rate = b->info.sample_rate;
+        hw->channels = attempt == 0 ? *ch : fallback_ch;
+        hw->period = b->info.block_frames;
+        hw->wake_frames = b->info.block_frames;
+        hw->buffer_min = buffer_blocks * b->info.block_frames;
+        rc = io->setup(p, hw);
+        if (rc == BM_OK) {
+            *ch = hw->channels;
+            *out = p;
+            return BM_OK;
+        }
+        if (rc != BM_ERR_UNSUPPORTED || fallback_ch == *ch || fallback_ch == 0) break;
+    }
+    io->close(p);
+    return rc;
+}
+
+/*
+ * Opens, configures and prepares the streams of a device whose channel
+ * counts are already decided (d->cap_ch / d->play_ch; 0 = to be decided
+ * from the card: first open).
+ */
+static int dev_open_streams(alsa_dev *d, uint32_t want_in, uint32_t want_out)
+{
+    const alsa_io *io = d->owner->io;
+    int rc = BM_OK;
+
+    if (d->want_cap) {
+        uint32_t ch = d->cap_ch, fallback = 0;
+        if (ch == 0) {
+            /* first open: ask the card what it has */
+            alsa_pcm *probe = NULL;
+            rc = io->open(io->ctx, d->id, ALSA_CAPTURE, &probe);
+            if (rc != BM_OK) return rc;
+            alsa_caps *caps = &d->caps_c;
+            rc = io->caps(probe, caps);
+            io->close(probe);
+            if (rc != BM_OK) return rc;
+            if (want_in > caps->ch_max) return BM_ERR_UNSUPPORTED;
+            /* a card with 18 inputs runs with 18 even if 2 are wanted */
+            ch = want_in ? want_in : caps->ch_max;
+            if (ch < caps->ch_min) ch = caps->ch_min;
+            if (ch > BM_MAX_INPUTS) ch = BM_MAX_INPUTS;
+            fallback = caps->ch_max;
+        }
+        rc = stream_open(d, ALSA_CAPTURE, &ch, fallback, 2, &d->cap, &d->cap_hw);
+        if (rc != BM_OK) return rc;
+        if (d->cap_ch == 0) d->cap_ch = ch;
+        else if (ch != d->cap_ch) rc = BM_ERR_UNSUPPORTED;   /* not the card it was */
+    }
+    if (rc == BM_OK && d->want_play) {
+        uint32_t ch = d->play_ch, fallback = 0;
+        if (ch == 0) {
+            alsa_pcm *probe = NULL;
+            rc = io->open(io->ctx, d->id, ALSA_PLAYBACK, &probe);
+            alsa_caps *caps = &d->caps_p;
+            if (rc == BM_OK) {
+                rc = io->caps(probe, caps);
+                io->close(probe);
+            }
+            if (rc == BM_OK && want_out > caps->ch_max) rc = BM_ERR_UNSUPPORTED;
+            if (rc == BM_OK) {
+                ch = want_out ? want_out : caps->ch_max;
+                if (ch < caps->ch_min) ch = caps->ch_min;
+                if (ch > BM_MAX_OUTPUTS) ch = BM_MAX_OUTPUTS;
+                fallback = caps->ch_max;
+            }
+        }
+        if (rc == BM_OK)
+            rc = stream_open(d, ALSA_PLAYBACK, &ch, fallback, PREFILL_BLOCKS + 1, &d->play,
+                             &d->play_hw);
+        if (rc == BM_OK) {
+            if (d->play_ch == 0) d->play_ch = ch;
+            else if (ch != d->play_ch) rc = BM_ERR_UNSUPPORTED;
+        }
+    }
+    if (rc == BM_OK && d->cap && d->play)
+        d->linked = io->link(d->cap, d->play) == BM_OK;
+    if (rc == BM_OK && d->cap && io->prepare(d->cap) != 0) rc = BM_ERR_IO;
+    if (rc == BM_OK && d->play && !d->linked && io->prepare(d->play) != 0) rc = BM_ERR_IO;
+    if (rc != BM_OK) dev_close_streams(d);
+    return rc;
+}
+
+/* ------------------------------------------------------------------------
+ * Realtime side: the master
+ * --------------------------------------------------------------------- */
+
+static uint64_t frames_ns(uint64_t frames, uint32_t rate)
+{
+    return frames * 1000000000ull / rate;
+}
+
+/* Drop, prepare, fill the playback buffer with PREFILL_BLOCKS of silence,
+ * start.  For the first start, after an xrun and for a re-opened card. */
+static int master_restart(alsa_backend *b)
+{
+    alsa_dev *m = &b->dev[0];
+    const alsa_io *io = b->io;
+    const uint32_t n = b->info.block_frames;
+    int rc;
+
+    if (m->play) (void)io->drop(m->play);
+    if (m->cap) (void)io->drop(m->cap);
+    if (m->cap && (rc = io->prepare(m->cap)) != 0) return rc;
+    if (m->play && (rc = io->prepare(m->play)) != 0) return rc;
+
+    if (m->play) {
+        memset(m->play_buf, 0, (size_t)n * m->play_ch * MAX_SAMPLE_BYTES);
+        for (int i = 0; i < PREFILL_BLOCKS; i++) {
+            long w = io->write(m->play, m->play_buf, n);
+            if (w < 0) return (int)w;
+            if (w != (long)n) return ALSA_XRUN;
+        }
+    }
+    if (m->cap && (rc = io->start(m->cap)) != 0) return rc;
+    if (m->play && !(m->cap && m->linked) && (rc = io->start(m->play)) != 0) return rc;
+    m->idle_waits = 0;
+    return 0;
+}
+
+/* One block to the engine: the other cards' inputs, the callback. */
+static void deliver(alsa_backend *b, uint64_t time_ns)
+{
+    const uint32_t n = b->info.block_frames;
+    if (time_ns < b->last_time_ns) time_ns = b->last_time_ns;   /* never backwards */
+    b->last_time_ns = time_ns;
+
+    for (uint32_t k = 1; k < b->n_dev; k++) {
+        alsa_dev *d = &b->dev[k];
+        bm_drift_pull(d->drift, b->in_w + d->first_in, n, time_ns);
+    }
+    memset(b->out_buf, 0, (size_t)(b->info.n_out ? b->info.n_out : 1) * n * sizeof(bm_sample_t));
+
+    bm_audio_block blk;
+    blk.frame = b->blocks * n;
+    blk.time_ns = time_ns;
+    blk.nframes = n;
+    blk.flags = 0;
+    blk.n_in = b->info.n_in;
+    blk.n_out = b->info.n_out;
+    blk.in = b->in_ptrs;
+    blk.out = b->out_ptrs;
+    if (b->xrun_pending) {
+        blk.flags |= BM_BLOCK_XRUN;
+        b->xrun_pending = false;
+    }
+    b->cfg.process(b->cfg.user, &blk);
+
+    b->blocks++;
+    atomic_store_explicit(&b->frames, b->blocks * n, memory_order_release);
+}
+
+/* Waits for a block of the master, runs it.  0 = a block went through,
+ * 1 = nothing yet, ALSA_XRUN / ALSA_GONE. */
+static int master_block(alsa_backend *b)
+{
+    alsa_dev *m = &b->dev[0];
+    const alsa_io *io = b->io;
+    const uint32_t n = b->info.block_frames;
+    const uint32_t rate = b->info.sample_rate;
+    alsa_pcm *clk = m->cap ? m->cap : m->play;
+
+    int w = io->wait(clk, WAIT_MS);
+    if (w < 0) return w;
+    if (w == 0) {
+        /* a running card always has a block within WAIT_MS */
+        if (++m->idle_waits >= STALL_WAITS) return ALSA_XRUN;
+        return 1;
+    }
+    alsa_status st;
+    int rc = io->status(clk, &st);
+    if (rc != 0) return rc;
+    if (st.avail < n) return 1;
+    m->idle_waits = 0;
+    const uint64_t now = st.tstamp_ns ? st.tstamp_ns : bm_time_ns();
+
+    uint64_t t_first;
+    if (m->cap) {
+        long r = io->read(m->cap, m->cap_buf, n);
+        if (r < 0) return (int)r;
+        if (r != (long)n) return ALSA_XRUN;
+        /* `avail` frames had been captured at `now`; this block is the
+         * oldest n of them */
+        t_first = now - frames_ns(st.avail, rate);
+        const uint32_t nb = bm_pcm_sample_bytes(m->cap_hw.format);
+        const size_t frame = (size_t)nb * m->cap_ch;
+        for (uint32_t c = 0; c < m->in_ch; c++)
+            bm_pcm_to_float(m->cap_hw.format, m->cap_buf + (size_t)c * nb, frame, b->in_w[c], 1, n);
+    } else {
+        /* playback only: room for a block has just appeared */
+        t_first = now - frames_ns(n, rate);
+    }
+
+    deliver(b, t_first);
+
+    if (m->play) {
+        const uint32_t nb = bm_pcm_sample_bytes(m->play_hw.format);
+        const size_t frame = (size_t)nb * m->play_ch;
+        for (uint32_t c = 0; c < m->out_ch; c++)
+            bm_pcm_from_float(m->play_hw.format, b->out_ptrs[c], 1, m->play_buf + (size_t)c * nb,
+                              frame, n);
+        long r = io->write(m->play, m->play_buf, n);
+        if (r < 0) return (int)r;
+        /* r < n: the buffer is full, we are a block ahead of the card (it
+         * cannot stay so: capture and playback share a clock).  The rest
+         * of this block is not played. */
+    }
+    return 0;
+}
+
+static void audio_thread(void *arg)
+{
+    alsa_backend *b = arg;
+    alsa_dev *m = &b->dev[0];
+    const uint32_t n = b->info.block_frames;
+    const uint64_t block_ns = frames_ns(n, b->info.sample_rate);
+    uint64_t next_ns = bm_time_ns();
+
+    while (atomic_load_explicit(&b->run, memory_order_acquire)) {
+        int state = atomic_load_explicit(&m->state, memory_order_acquire);
+
+        if (state == DEV_READY) {
+            /* the supervisor has the card open again */
+            if (master_restart(b) == 0) {
+                atomic_store_explicit(&m->present, true, memory_order_relaxed);
+                atomic_store_explicit(&m->state, DEV_RUN, memory_order_release);
+                b->xrun_pending = true;
+                continue;
+            }
+            atomic_store_explicit(&m->state, DEV_FAILED, memory_order_release);
+            state = DEV_FAILED;
+        }
+
+        if (state == DEV_RUN) {
+            int rc = master_block(b);
+            if (rc == ALSA_XRUN) {
+                atomic_fetch_add_explicit(&b->xruns, 1, memory_order_relaxed);
+                b->xrun_pending = true;
+                rc = master_restart(b);
+                if (rc != 0) rc = ALSA_GONE;
+            }
+            if (rc == ALSA_GONE) {
+                /* The card is gone.  From here on the engine runs on the
+                 * monotonic clock; the supervisor gets the streams. */
+                for (uint32_t c = 0; c < m->in_ch; c++)
+                    memset(b->in_w[c], 0, n * sizeof(bm_sample_t));
+                atomic_store_explicit(&m->present, false, memory_order_relaxed);
+                atomic_store_explicit(&m->state, DEV_FAILED, memory_order_release);
+                atomic_fetch_add_explicit(&b->xruns, 1, memory_order_relaxed);
+                b->xrun_pending = true;
+                next_ns = bm_time_ns();
+            }
+            continue;
+        }
+
+        /* DEV_FAILED: free-running */
+        next_ns += block_ns;
+        const uint64_t now = bm_time_ns();
+        if (now > next_ns + 4 * block_ns) next_ns = now;   /* we were held up: no burst */
+        bm_sleep_until_ns(next_ns);
+        deliver(b, next_ns - block_ns);
+    }
+}
+
+/* ------------------------------------------------------------------------
+ * Realtime side: a further card
+ * --------------------------------------------------------------------- */
+
+static int extra_restart(alsa_dev *d)
+{
+    const alsa_io *io = d->owner->io;
+    int rc;
+    (void)io->drop(d->cap);
+    if ((rc = io->prepare(d->cap)) != 0) return rc;
+    if ((rc = io->start(d->cap)) != 0) return rc;
+    d->idle_waits = 0;
+    return 0;
+}
+
+static int extra_block(alsa_dev *d)
+{
+    const alsa_backend *b = d->owner;
+    const alsa_io *io = b->io;
+    const uint32_t n = b->info.block_frames;
+
+    int w = io->wait(d->cap, WAIT_MS);
+    if (w < 0) return w;
+    if (w == 0) {
+        if (++d->idle_waits >= STALL_WAITS) return ALSA_XRUN;
+        return 1;
+    }
+    alsa_status st;
+    int rc = io->status(d->cap, &st);
+    if (rc != 0) return rc;
+    if (st.avail < n) return 1;
+    d->idle_waits = 0;
+    const uint64_t now = st.tstamp_ns ? st.tstamp_ns : bm_time_ns();
+
+    long r = io->read(d->cap, d->cap_buf, n);
+    if (r < 0) return (int)r;
+    if (r != (long)n) return ALSA_XRUN;
+
+    const uint32_t nb = bm_pcm_sample_bytes(d->cap_hw.format);
+    const size_t frame = (size_t)nb * d->cap_ch;
+    for (uint32_t c = 0; c < d->in_ch; c++)
+        bm_pcm_to_float(d->cap_hw.format, d->cap_buf + (size_t)c * nb, frame, d->fbuf + c,
+                        d->in_ch, n);
+
+    /* `avail` frames had been captured at `now`; the last frame of this
+     * block is avail - n frames older than that */
+    const uint64_t t_last = now - frames_ns(st.avail - n, b->info.sample_rate);
+    bm_drift_push(d->drift, d->fbuf, n, t_last);
+    return 0;
+}
+
+static void capture_thread(void *arg)
+{
+    alsa_dev *d = arg;
+    alsa_backend *b = d->owner;
+
+    while (atomic_load_explicit(&b->run, memory_order_acquire)) {
+        int state = atomic_load_explicit(&d->state, memory_order_acquire);
+
+        if (state == DEV_READY) {
+            if (extra_restart(d) == 0) {
+                bm_drift_push_reset(d->drift);
+                atomic_store_explicit(&d->present, true, memory_order_relaxed);
+                atomic_store_explicit(&d->state, DEV_RUN, memory_order_release);
+                continue;
+            }
+            atomic_store_explicit(&d->state, DEV_FAILED, memory_order_release);
+            state = DEV_FAILED;
+        }
+
+        if (state == DEV_RUN) {
+            int rc = extra_block(d);
+            if (rc == ALSA_XRUN) {
+                /* its own xrun: the master does not hear of it, the drift
+                 * corrector does (silence, one resync) */
+                atomic_fetch_add_explicit(&d->restarts, 1, memory_order_relaxed);
+                bm_drift_push_reset(d->drift);
+                rc = extra_restart(d);
+                if (rc != 0) rc = ALSA_GONE;
+            }
+            if (rc == ALSA_GONE) {
+                bm_drift_push_reset(d->drift);
+                atomic_store_explicit(&d->present, false, memory_order_relaxed);
+                atomic_store_explicit(&d->state, DEV_FAILED, memory_order_release);
+            }
+            continue;
+        }
+
+        bm_sleep_ns(20u * 1000u * 1000u);   /* gone: wait for the supervisor */
+    }
+}
+
+/* ------------------------------------------------------------------------
+ * The supervisor
+ * --------------------------------------------------------------------- */
+
+static void supervise(alsa_backend *b)
+{
+    for (uint32_t k = 0; k < b->n_dev; k++) {
+        alsa_dev *d = &b->dev[k];
+        if (atomic_load_explicit(&d->state, memory_order_acquire) != DEV_FAILED) continue;
+
+        if (d->cap || d->play) dev_close_streams(d);
+        if (!d->reported_lost) {
+            bm_log(BM_LOG_WARN, "alsa: %s (%s) stopped responding; waiting for it to come back",
+                   d->id, k == 0 ? "clock master" : "input card");
+            d->reported_lost = true;
+        }
+        if (dev_open_streams(d, d->in_ch, d->out_ch) == BM_OK) {
+            bm_log(BM_LOG_INFO, "alsa: %s is back", d->id);
+            d->reported_lost = false;
+            atomic_store_explicit(&d->state, DEV_READY, memory_order_release);
+        }
+    }
+}
+
+static void supervisor_thread(void *arg)
+{
+    alsa_backend *b = arg;
+    bm_mutex_lock(b->sup_mutex);
+    while (!b->sup_stop) {
+        bm_cond_wait_ms(b->sup_cond, b->sup_mutex, SUPERVISE_MS);
+        if (b->sup_stop) break;
+        bm_mutex_unlock(b->sup_mutex);
+        supervise(b);
+        bm_mutex_lock(b->sup_mutex);
+    }
+    bm_mutex_unlock(b->sup_mutex);
+}
+
+/* ------------------------------------------------------------------------
+ * Enumeration
+ * --------------------------------------------------------------------- */
+
+/* Opens one direction of a device just to ask what it can do. */
+static int probe_stream(const alsa_io *io, const char *id, int stream, alsa_caps *caps)
+{
+    alsa_pcm *p = NULL;
+    int rc = io->open(io->ctx, id, stream, &p);
+    if (rc != BM_OK) return rc;
+    rc = io->caps(p, caps);
+    io->close(p);
+    return rc;
+}
+
+/* The rates both directions can do (o may be NULL: one direction only). */
+static void common_rates(bm_audio_device_info *di, const alsa_caps *a, const alsa_caps *o)
+{
+    di->n_rates = 0;
+    for (uint32_t i = 0; i < a->n_rates && di->n_rates < BM_MAX_RATES; i++) {
+        bool both = o == NULL;
+        for (uint32_t j = 0; o && j < o->n_rates; j++) both |= o->rates[j] == a->rates[i];
+        if (both) di->rates[di->n_rates++] = a->rates[i];
+    }
+}
+
+static void probe_device(const alsa_io *io, const alsa_dev_desc *desc, bm_audio_device_info *di)
+{
+    memset(di, 0, sizeof *di);
+    bm_strlcpy(di->id, desc->id, sizeof di->id);
+    bm_strlcpy(di->name, desc->name, sizeof di->name);
+
+    alsa_caps cc, pc;
+    memset(&cc, 0, sizeof cc);
+    memset(&pc, 0, sizeof pc);
+    int rc_c = desc->has_capture ? probe_stream(io, desc->id, ALSA_CAPTURE, &cc) : BM_ERR_NOT_FOUND;
+    int rc_p = desc->has_playback ? probe_stream(io, desc->id, ALSA_PLAYBACK, &pc)
+                                  : BM_ERR_NOT_FOUND;
+
+    if (rc_c == BM_OK) di->in_channels = (uint16_t)(cc.ch_max > BM_MAX_INPUTS ? BM_MAX_INPUTS : cc.ch_max);
+    if (rc_p == BM_OK) di->out_channels = (uint16_t)(pc.ch_max > BM_MAX_OUTPUTS ? BM_MAX_OUTPUTS : pc.ch_max);
+    if ((desc->has_capture && rc_c != BM_OK) || (desc->has_playback && rc_p != BM_OK)) {
+        /* Held by another program (or not ours to open): it cannot be
+         * asked.  Listed as busy; a direction it has but we could not see
+         * is given as stereo, the least any card has, so that it does not
+         * look like a device without inputs or outputs. */
+        di->flags |= BM_AUDIO_DEV_BUSY;
+        if (desc->has_capture && rc_c != BM_OK) di->in_channels = 2;
+        if (desc->has_playback && rc_p != BM_OK) di->out_channels = 2;
+    }
+
+    if (rc_c == BM_OK || rc_p == BM_OK)
+        common_rates(di, rc_c == BM_OK ? &cc : &pc, (rc_c == BM_OK && rc_p == BM_OK) ? &pc : NULL);
+}
+
+static alsa_dev *find_open_dev(alsa_backend *b, const char *id)
+{
+    if (!b->opened) return NULL;
+    for (uint32_t k = 0; k < b->n_dev; k++)
+        if (strcmp(b->dev[k].id, id) == 0) return &b->dev[k];
+    return NULL;
+}
+
+/* The backend's suggestion for the clock master: the first device that is
+ * free and has inputs and outputs, else the first with inputs, else the
+ * first. */
+static int pick_default(const bm_audio_device_info *di, int n)
+{
+    for (int pass = 0; pass < 3; pass++)
+        for (int i = 0; i < n; i++) {
+            const bool is_free = !(di[i].flags & BM_AUDIO_DEV_BUSY);
+            if (pass == 0 && is_free && di[i].in_channels && di[i].out_channels) return i;
+            if (pass == 1 && is_free && di[i].in_channels) return i;
+            if (pass == 2) return i;
+        }
+    return -1;
+}
+
+static int alsa_enumerate(bm_audio_backend *base, bm_audio_device_info *out, int max)
+{
+    alsa_backend *b = (alsa_backend *)base;
+    alsa_dev_desc *list = calloc(MAX_LISTED, sizeof *list);
+    bm_audio_device_info *all = calloc(MAX_LISTED, sizeof *all);
+    if (!list || !all) {
+        free(list);
+        free(all);
+        return BM_ERR_NOMEM;
+    }
+    int n = b->io->list(b->io->ctx, list, MAX_LISTED);
+    if (n > MAX_LISTED) n = MAX_LISTED;
+    for (int i = 0; i < n; i++) {
+        alsa_dev *own = find_open_dev(b, list[i].id);
+        if (own) all[i] = own->cache;           /* ours: not "busy" */
+        else probe_device(b->io, &list[i], &all[i]);
+        all[i].flags &= ~(uint32_t)BM_AUDIO_DEV_DEFAULT;
+    }
+    if (n > 0) {
+        int def = pick_default(all, n);
+        if (def >= 0) all[def].flags |= BM_AUDIO_DEV_DEFAULT;
+        for (int i = 0; i < n && i < max; i++) out[i] = all[i];
+    }
+    free(list);
+    free(all);
+    return n;
+}
+
+/* ------------------------------------------------------------------------
+ * open / start / stop / close
+ * --------------------------------------------------------------------- */
+
+static void free_stream(alsa_backend *b)
+{
+    for (uint32_t k = 0; k < BM_MAX_DEVICES; k++) {
+        alsa_dev *d = &b->dev[k];
+        if (d->owner) dev_close_streams(d);
+        bm_drift_destroy(d->drift);
+        free(d->cap_buf);
+        free(d->play_buf);
+        free(d->fbuf);
+        memset(d, 0, sizeof *d);
+        atomic_init(&d->state, DEV_FAILED);
+        atomic_init(&d->present, false);
+        atomic_init(&d->restarts, 0);
+    }
+    free(b->in_buf);
+    free(b->out_buf);
+    b->in_buf = NULL;
+    b->out_buf = NULL;
+    b->n_dev = 0;
+    b->opened = false;
+    memset(&b->info, 0, sizeof b->info);
+}
+
+static bm_drift *make_drift(const alsa_backend *b, const alsa_dev *d)
+{
+    bm_drift_config dc;
+    memset(&dc, 0, sizeof dc);
+    dc.channels = d->in_ch;
+    dc.sample_rate = b->info.sample_rate;
+    dc.block_frames = b->info.block_frames;
+    dc.capture_period = b->info.block_frames;   /* the capture thread pushes blocks */
+    return bm_drift_create(&dc);
+}
+
+static const char *fmt_or_none(const alsa_dev *d, bool cap)
+{
+    if (cap) return d->cap ? bm_pcm_format_name(d->cap_hw.format) : "-";
+    return d->play ? bm_pcm_format_name(d->play_hw.format) : "-";
+}
+
+static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
+                     bm_audio_stream_info *info)
+{
+    alsa_backend *b = (alsa_backend *)base;
+    if (!cfg || !cfg->process) return BM_ERR_INVALID;
+    if (b->opened) return BM_ERR_STATE;
+    if (cfg->n_extra > BM_MAX_DEVICES - 1) return BM_ERR_INVALID;
+
+    const uint32_t rate = cfg->sample_rate ? cfg->sample_rate : BM_DEFAULT_SAMPLE_RATE;
+    const uint32_t block = cfg->block_frames ? cfg->block_frames : BM_DEFAULT_BLOCK_FRAMES;
+    if (block > BM_MAX_BLOCK || block < 16) return BM_ERR_INVALID;
+
+    /* what is there */
+    alsa_dev_desc *list = calloc(MAX_LISTED, sizeof *list);
+    if (!list) return BM_ERR_NOMEM;
+    int n_list = b->io->list(b->io->ctx, list, MAX_LISTED);
+    if (n_list > MAX_LISTED) n_list = MAX_LISTED;
+    if (n_list <= 0) {
+        free(list);
+        return n_list < 0 ? n_list : BM_ERR_NOT_FOUND;
+    }
+
+    char master_id[BM_ID_LEN];
+    bm_strlcpy(master_id, cfg->master.id, sizeof master_id);
+    if (master_id[0] == '\0') {
+        /* the default: what enumerate marks */
+        bm_audio_device_info *all = calloc(MAX_LISTED, sizeof *all);
+        if (!all) {
+            free(list);
+            return BM_ERR_NOMEM;
+        }
+        for (int i = 0; i < n_list; i++) probe_device(b->io, &list[i], &all[i]);
+        int def = pick_default(all, n_list);
+        bm_strlcpy(master_id, all[def].id, sizeof master_id);
+        free(all);
+    }
+
+    b->cfg = *cfg;
+    b->info.sample_rate = rate;
+    b->info.block_frames = block;
+
+    int rc = BM_OK;
+    uint32_t n_in = 0;
+    for (uint32_t k = 0; k <= cfg->n_extra && rc == BM_OK; k++) {
+        const bm_audio_device_sel *sel = k == 0 ? &cfg->master : &cfg->extra[k - 1];
+        const char *id = k == 0 ? master_id : sel->id;
+        alsa_dev *d = &b->dev[k];
+
+        const alsa_dev_desc *desc = NULL;
+        for (int i = 0; i < n_list; i++)
+            if (strcmp(list[i].id, id) == 0) desc = &list[i];
+        if (!desc) {
+            rc = id[0] ? BM_ERR_NOT_FOUND : BM_ERR_INVALID;
+            break;
+        }
+        for (uint32_t j = 0; j < k; j++)
+            if (strcmp(b->dev[j].id, id) == 0) rc = BM_ERR_INVALID;   /* twice the same card */
+        if (rc != BM_OK) break;
+
+        d->owner = b;
+        d->index = k;
+        bm_strlcpy(d->id, desc->id, sizeof d->id);
+        bm_strlcpy(d->name, desc->name, sizeof d->name);
+        d->want_cap = desc->has_capture;
+        d->want_play = k == 0 && desc->has_playback;
+        if (k > 0 && !desc->has_capture) {
+            rc = BM_ERR_UNSUPPORTED;      /* a further card is there for its inputs */
+            break;
+        }
+        b->n_dev = k + 1;
+
+        rc = dev_open_streams(d, sel->in_channels, k == 0 ? cfg->out_channels : 0);
+        if (rc != BM_OK) break;
+
+        d->in_ch = d->cap ? (sel->in_channels ? sel->in_channels : d->cap_ch) : 0;
+        if (d->in_ch > d->cap_ch) d->in_ch = d->cap_ch;
+        d->out_ch = d->play ? (k == 0 && cfg->out_channels ? cfg->out_channels : d->play_ch) : 0;
+        if (d->out_ch > d->play_ch) d->out_ch = d->play_ch;
+        if (n_in + d->in_ch > BM_MAX_INPUTS) {
+            rc = BM_ERR_UNSUPPORTED;
+            break;
+        }
+        d->first_in = n_in;
+        n_in += d->in_ch;
+
+        /* what enumerate says about this device while we hold it */
+        memset(&d->cache, 0, sizeof d->cache);
+        bm_strlcpy(d->cache.id, d->id, sizeof d->cache.id);
+        bm_strlcpy(d->cache.name, d->name, sizeof d->cache.name);
+        d->cache.in_channels = (uint16_t)d->cap_ch;
+        /* a further card's outputs are not opened: not known, see probe_device */
+        d->cache.out_channels = (uint16_t)(desc->has_playback ? (d->play ? d->play_ch : 2) : 0);
+        if (d->cap) common_rates(&d->cache, &d->caps_c, d->play ? &d->caps_p : NULL);
+        else common_rates(&d->cache, &d->caps_p, NULL);
+
+        d->cap_buf = d->cap ? calloc((size_t)block * d->cap_ch, MAX_SAMPLE_BYTES) : NULL;
+        d->play_buf = d->play ? calloc((size_t)block * d->play_ch, MAX_SAMPLE_BYTES) : NULL;
+        if ((d->cap && !d->cap_buf) || (d->play && !d->play_buf)) rc = BM_ERR_NOMEM;
+        if (rc == BM_OK && k > 0) {
+            d->fbuf = calloc((size_t)block * d->in_ch, sizeof(bm_sample_t));
+            d->drift = make_drift(b, d);
+            if (!d->fbuf || !d->drift) rc = BM_ERR_NOMEM;
+        }
+    }
+    free(list);
+
+    if (rc == BM_OK && !b->dev[0].cap && !b->dev[0].play) rc = BM_ERR_UNSUPPORTED;
+    if (rc != BM_OK) {
+        free_stream(b);
+        return rc;
+    }
+
+    /* the stream as the engine sees it */
+    bm_audio_stream_info *si = &b->info;
+    si->n_in = n_in;
+    si->n_out = b->dev[0].out_ch;
+    si->n_devices = b->n_dev;
+    for (uint32_t k = 0; k < b->n_dev; k++) {
+        const alsa_dev *d = &b->dev[k];
+        bm_strlcpy(si->device_ids[k], d->id, sizeof si->device_ids[k]);
+        for (uint32_t c = 0; c < d->in_ch; c++) {
+            si->in_map[d->first_in + c].device = (uint8_t)k;
+            si->in_map[d->first_in + c].channel = (uint16_t)c;
+        }
+        if (k == 0) {
+            si->in_latency_frames[0] = d->cap ? block : 0;
+        } else {
+            bm_drift_stats ds;
+            bm_drift_get_stats(d->drift, &ds);
+            si->in_latency_frames[k] = ds.latency_frames;
+        }
+        bm_log(BM_LOG_INFO, "alsa: %s %s: %u in (%s, of %u), %u out (%s, of %u), %u Hz, "
+               "period %u, buffer %u%s",
+               k == 0 ? "master" : "input ", d->id, (unsigned)d->in_ch, fmt_or_none(d, true),
+               (unsigned)d->cap_ch, (unsigned)d->out_ch, fmt_or_none(d, false),
+               (unsigned)d->play_ch, (unsigned)rate,
+               (unsigned)(d->cap ? d->cap_hw.period : d->play_hw.period),
+               (unsigned)(d->cap ? d->cap_hw.buffer : d->play_hw.buffer),
+               d->cap && d->play ? (d->linked ? ", linked" : ", not linked") : "");
+    }
+    si->out_latency_frames = b->dev[0].play ? PREFILL_BLOCKS * block : 0;
+
+    b->in_buf = calloc((size_t)(n_in ? n_in : 1) * block, sizeof(bm_sample_t));
+    b->out_buf = calloc((size_t)(si->n_out ? si->n_out : 1) * block, sizeof(bm_sample_t));
+    if (!b->in_buf || !b->out_buf) {
+        free_stream(b);
+        return BM_ERR_NOMEM;
+    }
+    for (uint32_t c = 0; c < n_in; c++) {
+        b->in_w[c] = b->in_buf + (size_t)c * block;
+        b->in_ptrs[c] = b->in_w[c];
+    }
+    for (uint32_t c = 0; c < si->n_out; c++) b->out_ptrs[c] = b->out_buf + (size_t)c * block;
+
+    b->opened = true;
+    if (info) *info = *si;
+    return BM_OK;
+}
+
+static int rt_to_err(int rc)
+{
+    return rc == 0 ? BM_OK : rc == ALSA_GONE ? BM_ERR_NOT_FOUND : BM_ERR_IO;
+}
+
+static int alsa_stop(bm_audio_backend *base);
+
+static int alsa_start(bm_audio_backend *base)
+{
+    alsa_backend *b = (alsa_backend *)base;
+    if (!b->opened || b->started) return BM_ERR_STATE;
+    alsa_dev *m = &b->dev[0];
+
+    /* a device lost during the previous run: try once more now */
+    for (uint32_t k = 0; k < b->n_dev; k++) {
+        alsa_dev *d = &b->dev[k];
+        d->reported_lost = false;
+        if (!d->cap && !d->play) {
+            int rc = dev_open_streams(d, d->in_ch, d->out_ch);
+            if (rc != BM_OK && k == 0) return rc;
+        }
+    }
+
+    b->blocks = 0;
+    b->last_time_ns = 0;
+    b->xrun_pending = false;
+    atomic_store(&b->frames, 0);
+    atomic_store(&b->xruns, 0);
+    atomic_store(&b->realtime, false);
+    memset(b->in_buf, 0, (size_t)(b->info.n_in ? b->info.n_in : 1) * b->info.block_frames *
+                             sizeof(bm_sample_t));
+
+    /* fresh drift correctors: nothing of an earlier run in them */
+    for (uint32_t k = 1; k < b->n_dev; k++) {
+        alsa_dev *d = &b->dev[k];
+        bm_drift *fresh = make_drift(b, d);
+        if (!fresh) return BM_ERR_NOMEM;
+        bm_drift_destroy(d->drift);
+        d->drift = fresh;
+        atomic_store(&d->restarts, 0);
+        const bool have = d->cap != NULL;
+        atomic_store(&d->present, have);
+        atomic_store(&d->state, have ? DEV_READY : DEV_FAILED);
+    }
+
+    /* the master starts here, so that a failure is an answer to start() */
+    int rc = rt_to_err(master_restart(b));
+    if (rc != BM_OK) return rc;
+    atomic_store(&m->present, true);
+    atomic_store(&m->state, DEV_RUN);
+
+    atomic_store(&b->run, true);
+    b->sup_stop = false;
+    b->started = true;
+    b->sup_thread = bm_thread_create("bm-alsa", BM_PRIO_NORMAL, supervisor_thread, b);
+    bool ok = b->sup_thread != NULL;
+    for (uint32_t k = 1; k < b->n_dev && ok; k++) {
+        char name[16];
+        snprintf(name, sizeof name, "bm-cap%u", (unsigned)k);
+        b->dev[k].thread = bm_thread_create(name, BM_PRIO_REALTIME, capture_thread, &b->dev[k]);
+        ok = b->dev[k].thread != NULL;
+    }
+    if (ok) {
+        b->audio_thread = bm_thread_create("bm-audio", BM_PRIO_REALTIME, audio_thread, b);
+        ok = b->audio_thread != NULL;
+    }
+    if (!ok) {
+        alsa_stop(base);
+        return BM_ERR;
+    }
+    atomic_store(&b->realtime, bm_thread_priority(b->audio_thread) == BM_PRIO_REALTIME);
+    return BM_OK;
+}
+
+static int alsa_stop(bm_audio_backend *base)
+{
+    alsa_backend *b = (alsa_backend *)base;
+    if (!b->started) return BM_OK;
+
+    atomic_store_explicit(&b->run, false, memory_order_release);
+    bm_thread_join(b->audio_thread);
+    b->audio_thread = NULL;
+    for (uint32_t k = 1; k < b->n_dev; k++) {
+        bm_thread_join(b->dev[k].thread);
+        b->dev[k].thread = NULL;
+    }
+    bm_mutex_lock(b->sup_mutex);
+    b->sup_stop = true;
+    bm_cond_signal(b->sup_cond);
+    bm_mutex_unlock(b->sup_mutex);
+    bm_thread_join(b->sup_thread);
+    b->sup_thread = NULL;
+
+    /* every thread is gone: the streams are ours again */
+    for (uint32_t k = 0; k < b->n_dev; k++) {
+        alsa_dev *d = &b->dev[k];
+        if (atomic_load(&d->state) == DEV_FAILED) {
+            dev_close_streams(d);       /* what the supervisor had not got to */
+        } else {
+            if (d->play) (void)b->io->drop(d->play);
+            if (d->cap) (void)b->io->drop(d->cap);
+        }
+    }
+    b->started = false;
+    return BM_OK;
+}
+
+static void alsa_close(bm_audio_backend *base)
+{
+    alsa_backend *b = (alsa_backend *)base;
+    alsa_stop(base);
+    if (b->opened) free_stream(b);
+}
+
+static void alsa_get_stats(bm_audio_backend *base, bm_audio_stats *out)
+{
+    alsa_backend *b = (alsa_backend *)base;
+    memset(out, 0, sizeof *out);
+    out->frames = atomic_load_explicit(&b->frames, memory_order_acquire);
+    out->xruns = atomic_load_explicit(&b->xruns, memory_order_relaxed);
+    out->realtime = atomic_load_explicit(&b->realtime, memory_order_relaxed);
+    if (!b->opened) return;
+    out->n_devices = b->n_dev;
+    for (uint32_t k = 0; k < b->n_dev; k++) {
+        alsa_dev *d = &b->dev[k];
+        out->dev[k].present = b->started
+                                  ? atomic_load_explicit(&d->present, memory_order_relaxed)
+                                  : (d->cap || d->play);
+        if (k > 0 && d->drift) {
+            bm_drift_stats ds;
+            bm_drift_get_stats(d->drift, &ds);
+            out->dev[k].drift_ppm = ds.drift_ppm;
+            out->dev[k].resyncs = ds.resyncs;
+            out->dev[k].buffer_frames = ds.fill_frames;
+        }
+    }
+}
+
+static void alsa_destroy(bm_audio_backend *base)
+{
+    alsa_backend *b = (alsa_backend *)base;
+    alsa_close(base);
+    bm_cond_destroy(b->sup_cond);
+    bm_mutex_destroy(b->sup_mutex);
+    free(b);
+}
+
+static const bm_audio_backend_vtbl k_alsa_vtbl = {
+    "alsa",
+    alsa_enumerate,
+    alsa_open,
+    alsa_start,
+    alsa_stop,
+    alsa_close,
+    alsa_get_stats,
+    alsa_destroy,
+};
+
+bm_audio_backend *bm_audio_alsa_create_io(const alsa_io *io)
+{
+    if (!io) return NULL;
+    alsa_backend *b = calloc(1, sizeof *b);
+    if (!b) return NULL;
+    b->base.vt = &k_alsa_vtbl;
+    b->io = io;
+    b->sup_mutex = bm_mutex_create();
+    b->sup_cond = bm_cond_create();
+    if (!b->sup_mutex || !b->sup_cond) {
+        bm_cond_destroy(b->sup_cond);
+        bm_mutex_destroy(b->sup_mutex);
+        free(b);
+        return NULL;
+    }
+    for (uint32_t k = 0; k < BM_MAX_DEVICES; k++) {
+        atomic_init(&b->dev[k].state, DEV_FAILED);
+        atomic_init(&b->dev[k].present, false);
+        atomic_init(&b->dev[k].restarts, 0);
+    }
+    atomic_init(&b->run, false);
+    atomic_init(&b->realtime, false);
+    atomic_init(&b->frames, 0);
+    atomic_init(&b->xruns, 0);
+    return &b->base;
+}
+
+bm_audio_backend *bm_audio_alsa_create(void)
+{
+    return bm_audio_alsa_create_io(bm_alsa_kernel_io());
+}
