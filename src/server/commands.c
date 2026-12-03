@@ -175,7 +175,9 @@ static int explain_state(cmd *k, int rc, bool needs_engine, bool needs_session)
     bm_app_get_model(k->s->app, k->s->model);
     if (needs_session && k->s->model->session_dir[0] == '\0')
         return explain(k, rc, "no session is open");
-    return rc;
+    /* Stopped as far as anyone can see, and still refused: a play is
+     * fading out, or a take is being closed. */
+    return explain(k, rc, "the transport is still stopping; try again in a moment");
 }
 
 /* Why the sound cards of the settings could not be opened, in words: the

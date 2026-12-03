@@ -356,6 +356,21 @@ static void serve(bm_server *s, int timeout_ms, bool accepting)
     bm_poll_item items[1 + BM_MAX_CONNS];
     const uint32_t n = s->n_conns;
     memset(items, 0, sizeof items);
+    /* A command can keep this thread for seconds (the end of a take, a
+     * session that is repaired as it is opened).  Nothing was read from
+     * any client meanwhile: that is our silence, not theirs, and no clock
+     * that measures a client runs against it. */
+    const uint64_t before = bm_time_ns();
+    if (s->awake_ns && before - s->awake_ns > 1000 * MS) {
+        const uint64_t busy = before - s->awake_ns;
+        for (uint32_t i = 0; i < n; i++) {
+            bm_conn *c = s->conns[i];
+            c->opened_ns += busy;
+            c->last_rx_ns += busy;
+            c->deadline_ns += busy;
+            if (c->blocked_ns) c->blocked_ns += busy;
+        }
+    }
     if (accepting && s->now_ns >= s->accept_after_ns) items[0].sock = s->listener;
     items[0].want = BM_POLL_READ;
     for (uint32_t i = 0; i < n; i++) {
@@ -364,7 +379,7 @@ static void serve(bm_server *s, int timeout_ms, bool accepting)
     }
     int rc = bm_socket_poll(items, 1 + n, timeout_ms);
     if (rc < 0) bm_sleep_ns(10 * MS);   /* cannot happen; must not spin */
-    s->now_ns = bm_time_ns();
+    s->now_ns = s->awake_ns = bm_time_ns();
 
     for (uint32_t i = 0; i < n; i++) {
         bm_conn *c = s->conns[i];

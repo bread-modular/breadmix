@@ -109,6 +109,7 @@ struct bm_server {
     uint32_t    next_id;
     uint64_t    now_ns;
     uint64_t    accept_after_ns;  /* pause after an accept that failed */
+    uint64_t    awake_ns;         /* when this thread last came back from its wait */
 
     bm_json_out *json;            /* the message being written */
     bm_model    *model;           /* scratch: the last copy taken */
