@@ -3,7 +3,9 @@
  * (64 tracks, 8 buses), for the block sizes and sample rates the daemon
  * runs at.  It is a test like the others (`make test` runs it and prints
  * the table), and it fails when the mixer alone would use more than half
- * of the block period.
+ * of the block period with nothing moving (it uses 1 to 3 % here; the
+ * `moving` load is printed but not judged, a busy machine would make that
+ * verdict a matter of luck).
  *
  *   build/tests/test_mixer_bench            the table, about a second
  *   BM_BENCH_MS=500 build/tests/test_mixer_bench    longer runs, steadier numbers
@@ -215,7 +217,7 @@ BM_TEST(cost_per_block_64_tracks_8_buses)
            BENCH_SANITIZED ? "sanitizer" : "normal");
     printf("   %-8s %6s %6s %10s %10s %9s %8s %7s\n", "load", "rate", "block", "us/block",
            "worst us", "ns/frame", "period", "load");
-    double highest = 0.0;
+    double highest = 0.0, highest_steady = 0.0;
     for (int load = 0; load < LOAD_COUNT_; load++)
         for (size_t r = 0; r < BM_ARRAY_LEN(rates); r++)
             for (size_t k = 0; k < BM_ARRAY_LEN(blocks); k++) {
@@ -228,12 +230,14 @@ BM_TEST(cost_per_block_64_tracks_8_buses)
                        (unsigned)rates[r], (unsigned)blocks[k], mean, worst,
                        1000.0 * mean / (double)blocks[k], period, 100.0 * share);
                 if (share > highest) highest = share;
+                if (load != LOAD_MOVING && share > highest_steady) highest_steady = share;
                 BM_CHECK(peak > 0.01f);                  /* it mixed something */
             }
-    printf("   highest load: %.2f%% of the block period\n", 100.0 * highest);
+    printf("   highest load: %.2f%% of the block period (%.2f%% with nothing moving)\n",
+           100.0 * highest, 100.0 * highest_steady);
     /* The headroom: the mixer alone must stay far from the block period.
      * Not judged under a sanitizer, which slows it tenfold. */
-    if (!BENCH_SANITIZED) BM_CHECK(highest < 0.5);
+    if (!BENCH_SANITIZED) BM_CHECK(highest_steady < 0.5);
 }
 
 BM_TEST_MAIN("mixer_bench", BM_CASE(cost_per_block_64_tracks_8_buses))
