@@ -584,10 +584,6 @@ static void transport_step_locked(bm_app *a)
             if (st.what == BM_TP_PLAY) {
                 m.aux = st.epoch;
                 m.data.u64 = st.frame;
-                bm_playback_stats ps;
-                bm_playback_get_stats(a->playback, &ps);
-                a->play_underruns = ps.underruns;
-                a->play_read_errors = ps.read_errors;
             }
             bool ok;
             if (st.what == BM_TP_RECORD) {
@@ -617,8 +613,14 @@ static void transport_step_locked(bm_app *a)
 
         case BM_TP_LOCATE: {
             int rc = open_take_locked(a, st.take);
-            if (rc == BM_OK)
+            if (rc == BM_OK) {
+                /* What goes wrong from here on belongs to this play. */
+                bm_playback_stats ps;
+                bm_playback_get_stats(a->playback, &ps);
+                a->play_underruns = ps.underruns;
+                a->play_read_errors = ps.read_errors;
                 rc = bm_playback_locate_begin(a->playback, st.frame, st.epoch, a->automation_replay);
+            }
             bm_tp_located(&a->tp, &st, rc);
             if (rc != BM_OK) {
                 notice_locked(a, BM_LOG_ERROR, "Take %u cannot be played: %s", (unsigned)st.take,
