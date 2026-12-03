@@ -1,0 +1,503 @@
+# BreadMix protocol
+
+How the web page (phase e) and the daemon's server (phase d) talk. Both are
+built from this document alone. Protocol number: **1**.
+
+- HTTP on `127.0.0.1`, default port **8686** (`BM_DEFAULT_PORT`).
+- One WebSocket, `/ws`: **text frames** carry JSON control messages, **binary
+  frames** carry meters.
+- The server is a thin layer over `bm_app.h`; the function each message maps
+  to is named with it.
+
+Conventions used throughout:
+
+- Levels are **dB** as JSON numbers. `-60` is the bottom of every fader and
+  means *off* (gain exactly 0; show "−∞"). The top is `+12`. Limits and the
+  fader taper come in `hello`.
+- `pan` is −1 (left) .. +1 (right).
+- Positions and lengths are **frames** (integers; divide by `sample_rate`
+  for seconds).
+- Strips are addressed by `t` (`"track"`, `"bus"`, `"master"`) and `id` (an
+  integer that is never reused within a session; the master needs no `id`).
+- Unknown members of a message are ignored by both sides (room to grow).
+  A change that old clients cannot ignore raises the protocol number.
+
+## 1. HTTP
+
+Only `GET` (anything else: `405`). Request line plus headers at most 8 KiB
+(`431` beyond). No request bodies. The server may answer `Connection: close`
+on everything except the WebSocket upgrade.
+
+| Path | Answer |
+|---|---|
+| `/` | `web/index.html`, `text/html; charset=utf-8`, `Cache-Control: no-cache` |
+| `/<file>` | a file under the web root. Path characters `A-Z a-z 0-9 . _ - /` only, no `..`, no leading dot in any segment; otherwise `404`. Content type by extension: `.html .css .js .json .svg .png .ico .woff2 .txt`; anything else `application/octet-stream`. `Cache-Control: no-cache`. |
+| `/ws` | WebSocket upgrade (section 2) |
+| `/api/version` | `{"name":"breadmix","version":"0.1.0","proto":1}` |
+| `/api/state` | the `state` message of section 4.2, as `application/json` |
+| `/api/status` | the `status` message of section 4.7 |
+| `/api/takes/<n>/automation.mid` | the take's MIDI export, `audio/midi`, with `Content-Disposition: attachment`; `404` if there is none |
+
+**Security.** The daemon controls sound cards and writes files, so a web page
+from elsewhere must not be able to drive it through the user's browser:
+
+- The listening socket is bound to `127.0.0.1` only.
+- Every request must have a `Host` header equal to `127.0.0.1:<port>` or
+  `localhost:<port>` (the port may be omitted when it is 80); otherwise
+  `403`. This defeats DNS rebinding.
+- A WebSocket upgrade with an `Origin` header must have the origin
+  `http://127.0.0.1:<port>` or `http://localhost:<port>`; otherwise `403`.
+  A request without `Origin` (a command-line client) is accepted.
+- No CORS headers are sent.
+
+## 2. WebSocket
+
+RFC 6455, version 13. No subprotocol, no extensions (no compression): the
+server ignores `Sec-WebSocket-Extensions`.
+
+- Client frames are masked, server frames are not. The server closes with
+  status 1002 on an unmasked client frame.
+- A client message may be fragmented; its total size is at most 64 KiB
+  (close 1009 beyond). Server messages are never fragmented.
+- The server answers `ping` frames with `pong`, sends a `ping` every 10 s
+  and closes a connection that has been silent for 30 s.
+- At most 8 connections; a ninth upgrade gets `503`.
+- Text frames are UTF-8 JSON, one object per frame. Binary frames are meter
+  frames (section 6). The client sends no binary frames.
+
+## 3. Message basics
+
+Every JSON message is an object with a string member `op`.
+
+**Client → server.** May carry `seq` (any integer chosen by the client).
+
+- With `seq`, the server answers exactly once: `ack` on success, `error`
+  otherwise.
+- Without `seq`, success is silent; a failure is still reported with an
+  `error` whose `seq` is `null`.
+
+```json
+{"op":"ack","seq":41}
+{"op":"ack","seq":42,"id":17}
+{"op":"error","seq":43,"code":"not_found","msg":"no track with id 99"}
+```
+
+`ack` carries extra members where a command says so (`id` of a new strip).
+
+Error codes (from `bm_err`): `bad_request` (not JSON, `op` missing, a member
+missing or of the wrong type), `unknown_op`, `invalid`, `not_found`, `state`
+(not allowed now, for example changing strips while recording), `busy`
+(device in use by another program), `unsupported`, `no_space`, `access`,
+`exists`, `io`, `full`, `not_implemented`, `internal`. `msg` is English text for a log
+or a toast.
+
+**Server → client** messages are pushed whenever something changes; several
+clients stay in step because each receives every change made by the others.
+
+**On connect** the server sends, in this order: `hello`, `state`,
+`transport`, `midi`, `devices`, `status`. After that meter frames start.
+
+## 4. Server → client
+
+### 4.1 `hello`
+
+```json
+{"op":"hello","proto":1,"version":"0.1.0","client":3,
+ "limits":{"tracks":64,"buses":8,"inserts":4,
+           "gain_min_db":-60,"gain_max_db":12,"fader_taper":2,
+           "meter_hz":30,"meter_floor_db":-120},
+ "sessions_root":"/home/user/BreadMix"}
+```
+
+`client` identifies this connection. `fader_taper`: a fader at position `x`
+(0 bottom .. 1 top) stands for
+`dB = gain_min_db + (gain_max_db − gain_min_db) · x^(1/fader_taper)`; MIDI
+controllers go through the same curve (`bm_fader_pos_to_db`).
+
+### 4.2 `state`
+
+The whole mixer. Sent on connect and after every change of structure or of
+many values at once: strip added, removed, renamed, moved or re-routed, bus
+added or removed, session opened or closed, engine started, stopped or
+reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
+`BM_APP_EVT_STATE`.)
+
+```json
+{"op":"state","rev":17,
+ "session":{"open":true,"name":"Friday rehearsal","dir":"/home/user/BreadMix/Friday rehearsal"},
+ "engine":{"running":true,"backend":"alsa",
+           "sample_rate":48000,"bit_depth":24,"block_frames":256,
+           "master":{"device":"alsa:Scarlett18i20:0","in_channels":0},
+           "extra":[{"device":"alsa:UMC1820:0","in_channels":0}],
+           "out":[0,1],
+           "inputs":[{"device":"alsa:Scarlett18i20:0","name":"Scarlett 18i20 USB","channels":18,"latency":256},
+                     {"device":"alsa:UMC1820:0","name":"UMC1820","channels":18,"latency":612}],
+           "outputs":20},
+ "tracks":[
+   {"id":3,"name":"Kick","channels":1,
+    "input":{"device":"alsa:Scarlett18i20:0","channel":0},
+    "gain":-3.5,"pan":0,"mute":false,"solo":false,
+    "arm":true,"to_master":true,"source":"live",
+    "sends":[{"bus":1,"level":-60,"pre":false},{"bus":2,"level":-12,"pre":false}]}
+ ],
+ "buses":[{"id":1,"name":"Bus 1","gain":0,"pan":0,"mute":false,"solo":false},
+          {"id":2,"name":"Bus 2","gain":0,"pan":0,"mute":false,"solo":false}],
+ "master":{"gain":0,"mute":false}}
+```
+
+- `rev`: the model's revision. It changes with every `state`; meter frames
+  carry it (section 6).
+- `tracks` and `buses` are in display order, left to right.
+- `engine.master`, `extra`, `out`, `sample_rate`, `bit_depth`,
+  `block_frames` are the settings (`bm_settings`); `device` `""` means the
+  backend's default device, `in_channels` `0` means all. `out` are the two
+  output channels of the master device that carry master left and right.
+- `engine.inputs` lists what is actually open while the engine runs (empty
+  when it is stopped): the choices for a track's input. `latency` is in
+  frames. `outputs` is the number of output channels of the master device.
+- `input.device` `""` = the track has no input. A stereo track takes
+  `channel` and `channel + 1`.
+- `source`: `"live"` or `"take"`.
+- Every track has one `sends` entry per bus, in bus order.
+
+### 4.3 `param`
+
+One parameter changed (`BM_APP_EVT_PARAM`).
+
+```json
+{"op":"param","t":"track","id":3,"p":"gain","v":-6.5,"src":"midi"}
+{"op":"param","t":"track","id":3,"p":"send","bus":2,"v":-12,"src":"ui"}
+{"op":"param","t":"bus","id":1,"p":"mute","v":1,"src":"auto"}
+{"op":"param","t":"master","p":"gain","v":-1,"src":"ui"}
+```
+
+| `p` | Strips | `v` |
+|---|---|---|
+| `gain` | track, bus, master | dB |
+| `pan` | track, bus | −1..1 |
+| `mute` | track, bus, master | 0 / 1 |
+| `solo` | track, bus | 0 / 1 |
+| `send` | track, with `bus` | dB |
+| `send_pre` | track, with `bus` | 0 post-fader / 1 pre-fader |
+| `to_master` | track | 0 / 1 |
+| `source` | track | 0 live / 1 take |
+| `arm` | track | 0 / 1 |
+
+`v` is always a number in `param` messages (booleans appear only in
+`state`). `src`: `"ui"`, `"midi"`, `"auto"` (replayed automation) or
+`"internal"`.
+
+The server does **not** send a `param` back to the connection that caused it
+(a fader being dragged must not be fought by its own echo), with one
+exception: if the stored value differs from the one requested (it was
+clamped), the originator gets it too.
+
+### 4.4 `transport`
+
+Sent when the transport changes (`BM_APP_EVT_TRANSPORT`,
+`bm_app_get_transport`). The running position is not sent this way: it is in
+every meter frame.
+
+```json
+{"op":"transport","state":"playing","frame":480000,
+ "take":4,"length":13824000,"recording_take":0,
+ "sample_rate":48000,"automation":true}
+```
+
+- `state`: `"stopped"`, `"recording"`, `"playing"`.
+- `frame`: take frame; while stopped, where play would start.
+- `take`: the selected take's number, `0` = none; `length` its frames.
+- `recording_take`: the number of the take being recorded, else `0`.
+- `automation`: whether playback replays the take's automation.
+
+### 4.5 `midi`
+
+Mappings or the learn state changed (`BM_APP_EVT_MIDI`).
+
+```json
+{"op":"midi",
+ "learn":{"t":"track","id":3,"p":"send","bus":2},
+ "mappings":[
+   {"port":"alsa:nanoKONTROL2:0","channel":0,"cc":0,"t":"track","id":3,"p":"gain"},
+   {"port":"alsa:nanoKONTROL2:0","channel":0,"cc":16,"t":"track","id":3,"p":"send","bus":2},
+   {"port":"","channel":0,"cc":7,"t":"master","p":"gain"}]}
+```
+
+`learn` is `null` when learn is not armed. `channel` is 0..15, `cc` 0..127,
+`port` `""` = any port. A parameter has at most one mapping and a controller
+maps to at most one parameter.
+
+### 4.6 `devices`
+
+Sent on connect, in answer to `devices.get`, and when a device or MIDI port
+appears or disappears.
+
+```json
+{"op":"devices",
+ "audio":[{"id":"alsa:PCH:0","name":"HDA Intel PCH: ALC287 Analog",
+           "in":2,"out":2,"rates":[44100,48000,96000,192000],
+           "default":true,"busy":false}],
+ "midi":[{"id":"alsa:nanoKONTROL2:0","name":"nanoKONTROL2"}]}
+```
+
+`busy`: another program holds the device now; opening it will fail.
+
+### 4.7 `status`
+
+Once a second, and at once when a counter that should stay at zero moves
+(`bm_app_get_status`).
+
+```json
+{"op":"status",
+ "engine":{"running":true,"backend":"alsa","realtime":true,
+           "sample_rate":48000,"block_frames":256,
+           "frames":1382400000,"xruns":0,
+           "load":0.07,"load_peak":0.21},
+ "devices":[{"id":"alsa:Scarlett18i20:0","present":true,"drift_ppm":0,"resyncs":0,"buffer":0},
+            {"id":"alsa:UMC1820:0","present":true,"drift_ppm":-14.2,"resyncs":0,"buffer":310}],
+ "rec":{"active":true,"frames":13824000,"bytes":1990656000,
+        "dropped_blocks":0,"dropped_frames":0,
+        "ring_fill":0.02,"ring_fill_peak":0.11,"error":null,
+        "armed_channels":16},
+ "disk":{"known":true,"free_bytes":214748364800,"seconds_left":93206.7},
+ "play":{"underruns":0,"ring_fill":0.5},
+ "queues":{"commands_dropped":0,"events_dropped":0,"automation_dropped":0}}
+```
+
+- `engine.realtime`: the audio thread has realtime priority. `false` is
+  worth a warning in the UI.
+- `engine.load`: time spent per block divided by the block's duration,
+  smoothed; `load_peak` is the highest since the previous `status`.
+- `engine.xruns`: blocks before which the master device lost samples.
+- `devices`: the open devices, master first. `drift_ppm`: that card's clock
+  against the master's. `resyncs`: times its drift buffer had to be
+  re-centred (a glitch on that card's tracks). `buffer`: frames buffered.
+- `rec.dropped_blocks` / `dropped_frames`: blocks the disk did not take in
+  time; they are silence in the files. `ring_fill` 0..1.
+  `error`: `null`, or an error code (`"no_space"`, `"io"`) that stopped the
+  recording.
+- `disk.seconds_left`: free space divided by what the armed tracks consume
+  at the session's format; `null` when unknown (no session open, nothing
+  armed). The UI warns below ten minutes.
+- `queues`: counters that stay 0 on a healthy system.
+
+Everything counts from the last engine start.
+
+### 4.8 `sessions`, `takes`
+
+Answers to `session.list` and `takes.get`; `takes` is also sent after a take
+was recorded or repaired.
+
+```json
+{"op":"sessions","root":"/home/user/BreadMix",
+ "sessions":[{"name":"Friday rehearsal","dir":"/home/user/BreadMix/Friday rehearsal","mtime_ms":1796262301000}]}
+
+{"op":"takes",
+ "takes":[{"take":1,"start_ms":1796259301000,"length":13824000,"sample_rate":48000,
+           "tracks":16,"recording":false,"recovered":false}]}
+```
+
+`sessions` is newest first, `takes` in ascending number. `recovered`: the
+take was cut short by a crash and repaired (its end is missing).
+`recording`: unfinished and not yet repaired, or being recorded now.
+
+### 4.9 `notice`
+
+Something the user should read (`BM_APP_EVT_NOTICE`).
+
+```json
+{"op":"notice","level":"warning","msg":"Take 4: the disk fell behind; 512 frames were replaced by silence"}
+```
+
+`level`: `"info"`, `"warning"`, `"error"`.
+
+### 4.10 `pong`
+
+```json
+{"op":"pong","t":1234.5}
+```
+
+Answer to the JSON `ping` (section 5.8), echoing its `t`.
+
+## 5. Client → server
+
+Each command lists its members, the `bm_app` call and the messages that
+follow on success (besides `ack`, when `seq` was given).
+
+### 5.1 Parameters
+
+```json
+{"op":"param","t":"track","id":3,"p":"gain","v":-6.5}
+```
+
+Members as in 4.3; `v` may also be `true` / `false` for the switches.
+→ `bm_app_set_param(..., BM_ORIGIN_UI, client)`. Broadcast: `param` to the
+other clients. A page should send at most one `param` per control every
+30 ms while it is dragged, and always the final value.
+
+Errors: `not_found` (strip or bus), `invalid` (the strip has no such
+parameter).
+
+### 5.2 Strips
+
+| Message | Members | Calls | Follows |
+|---|---|---|---|
+| `track.add` | `name`? (string), `channels` (1 or 2, default 1), `input`? (`{"device","channel"}`) | `bm_app_track_add` | `ack` with `id`; `state` |
+| `track.remove` | `id` | `bm_app_track_remove` | `state`, `midi` if mappings went |
+| `track.set` | `id`, any of `name`, `channels`, `input` | `bm_app_track_configure` | `state` |
+| `track.move` | `id`, `index` (new position from 0) | `bm_app_track_move` | `state` |
+| `bus.add` | `name`? | `bm_app_bus_add` | `ack` with `id`; `state` |
+| `bus.remove` | `id` | `bm_app_bus_remove` | `state`, `midi` if mappings went |
+| `bus.set` | `id`, `name` | `bm_app_bus_rename` | `state` |
+
+All fail with `state` while recording, `full` at the limits, `not_found` for
+an unknown id. Names are cut to 47 bytes of UTF-8.
+
+### 5.3 Engine and devices
+
+| Message | Members | Calls | Follows |
+|---|---|---|---|
+| `devices.get` | — | `bm_app_list_audio_devices`, `bm_app_list_midi_ports` | `devices` (to the asking client) |
+| `engine.set` | any of `sample_rate`, `bit_depth` (16 / 24), `block_frames`, `master` (`{"device","in_channels"}`), `extra` (array of the same), `out` (`[left, right]`) | `bm_app_set_settings` (members not given keep their value) | `state`; restarts a running engine |
+| `engine.start` | — | `bm_app_engine_start` | `state` |
+| `engine.stop` | — | `bm_app_engine_stop` | `state` |
+
+Errors: `state` (transport not stopped), `busy`, `not_found`, `unsupported`
+(rate or channel count the device cannot do). When a restart with new
+settings fails, the old settings are restored and the engine runs on.
+
+### 5.4 Transport
+
+| Message | Members | Calls | Follows |
+|---|---|---|---|
+| `transport.record` | — | `bm_app_record` | `transport` (recording) |
+| `transport.play` | `from`? (frame; default: where it stopped) | `bm_app_play` | `transport` (playing) |
+| `transport.stop` | — | `bm_app_stop` | `transport` (stopped), after a recording also `takes` |
+| `transport.seek` | `frame` | `bm_app_seek` | `transport` |
+| `transport.set` | `automation` (boolean) | `bm_app_set_automation_replay` | `transport` |
+| `take.select` | `take` | `bm_app_take_select` | `transport` |
+| `takes.get` | — | `bm_session_list_takes` | `takes` (to the asking client) |
+
+Errors: `state` (engine not running; recording while playing or playing
+while recording: there is no overdubbing; no session open for `record`),
+`invalid` (`record` with no armed track), `not_found` (no such take, or no
+take selected), `no_space`, `unsupported` (take of another sample rate).
+
+Recording stops by itself, with a `notice`, when the disk is full or fails.
+Playback stops by itself at the end of the take.
+
+### 5.5 MIDI
+
+| Message | Members | Calls | Follows |
+|---|---|---|---|
+| `midi.learn` | `t`, `id`, `p`, `bus`? | `bm_app_midi_learn` | `midi` with `learn` set; when a controller is moved, `midi` with the new mapping and `learn` null |
+| `midi.learn.cancel` | — | `bm_app_midi_learn_cancel` | `midi` |
+| `midi.unmap` | `t`, `id`, `p`, `bus`? | `bm_app_midi_unmap` | `midi` |
+
+The UI offers learn for `gain` and `send`; the server accepts any parameter
+of section 4.3 except `source` and `arm`. Learning a controller that was
+mapped elsewhere moves it; learning a second controller for a parameter
+replaces the first.
+
+### 5.6 Sessions
+
+| Message | Members | Calls | Follows |
+|---|---|---|---|
+| `session.list` | — | `bm_session_list` | `sessions` (to the asking client) |
+| `session.new` | `name` (placed under the sessions root) or `dir` (absolute path), `sample_rate`?, `bit_depth`? | `bm_app_session_new` | `state` |
+| `session.open` | `dir` | `bm_app_session_open` | `state`, `midi`, `transport`, `takes`; a `notice` if takes were repaired |
+| `session.save` | — | `bm_app_session_save` | — |
+| `session.close` | — | `bm_app_session_close` | `state` |
+
+Errors: `state` (transport not stopped; `save` with no session open),
+`exists` (`new`: the directory already holds something), `not_found`,
+`access`, `invalid` (a `name` with a slash, a relative `dir`),
+`bad_request` (neither `name` nor `dir`).
+
+The session is also saved without being asked: when a take starts, when it
+stops, when the session is closed and when the daemon exits.
+
+### 5.7 State on demand
+
+`{"op":"state.get"}` → `state`, `transport`, `midi`, `status` to the asking
+client (a page that suspects it missed something).
+
+### 5.8 `ping`
+
+`{"op":"ping","t":1234.5}` → `pong` with the same `t` (any JSON value). For
+measuring round-trip time; the WebSocket's own ping keeps the connection
+alive.
+
+## 6. Meter frames (binary)
+
+One binary WebSocket frame per snapshot, about 30 a second
+(`bm_meter_snapshot`, through `bm_app_read_meters`). The server sends only
+the newest snapshot and skips a client whose socket is not ready: meter
+frames are never queued.
+
+All integers are **little-endian**. Offsets in bytes.
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0 | 1 | u8 | `type` = 1 (meters) |
+| 1 | 1 | u8 | `version` = 1 |
+| 2 | 2 | u16 | `flags`: bits 0-1 transport state (0 stopped, 1 recording, 2 playing); other bits 0 |
+| 4 | 4 | u32 | `rev`: the `rev` of the `state` this frame's layout belongs to |
+| 8 | 2 | u16 | `n_tracks` |
+| 10 | 2 | u16 | `n_buses` |
+| 12 | 4 | u32 | reserved, 0 |
+| 16 | 8 | u64 | `engine_frame`: sample clock when the snapshot was taken |
+| 24 | 8 | u64 | `transport_frame`: take frame (position); 0 while stopped |
+| 32 | 8 × `n_tracks` | | track records, in the order of `state.tracks` |
+| … | 4 × `n_buses` | | bus records, in the order of `state.buses` |
+| … | 4 | | master record |
+
+Total length: `36 + 8·n_tracks + 4·n_buses` bytes.
+
+Track record (8 bytes), four `i16` levels:
+
+| Offset | Field |
+|---|---|
+| 0 | `in_l`: input level, left or only channel (before inserts and fader: what is recorded) |
+| 2 | `in_r`: input level, right channel |
+| 4 | `out_l`: after fader and pan, left |
+| 6 | `out_r`: after fader and pan, right |
+
+Bus record and master record (4 bytes): `out_l`, `out_r` (after the strip's
+fader).
+
+A **level** is the peak since the previous frame in **hundredths of a dB**
+relative to full scale: `round(100 · 20·log10(peak))`, limited to
+−12000..+2400. `0` is full scale; a value above 0 means the signal exceeds
+full scale (it would clip a file or the converter). **−32768** means
+silence (no signal at all, or below −120 dB) and is also what the unused
+right channel of a mono track carries.
+
+Rules for the page:
+
+- Ignore a frame whose `rev` differs from the last `state` received (the
+  strips changed and the new `state` is on its way).
+- Ignore frames with an unknown `type` or a larger `version` whose length
+  does not match.
+- Peak hold, decay and clip lamps are the page's business (the reference
+  page holds a peak for 1.5 s and a clip lamp for 2 s).
+- `transport_frame` drives the position display while recording or playing.
+
+Example, one mono track, two buses, stopped, track peaking at −6.02 dB in
+and −12.04 dB out, bus 1 at −20 dB, bus 2 silent, master at −12.04 dB
+(52 bytes):
+
+```
+01 01 00 00  11 00 00 00  01 00 02 00  00 00 00 00     type, version, flags, rev 17, 1 track, 2 buses
+00 5c 26 05  00 00 00 00  00 00 00 00  00 00 00 00     engine_frame 86400000, transport_frame 0
+a6 fd 00 80  4c fb 4c fb                               track: in -602, (mono) -32768, out -1204 / -1204
+30 f8 30 f8  00 80 00 80                               bus 1: -2000 / -2000, bus 2: silent
+4c fb 4c fb                                            master: -1204 / -1204
+```
+
+## 7. What v1 leaves out
+
+Deleting or renaming takes, downloading audio files, insert (effect)
+control, MIDI output and controller feedback, more than one master output
+pair, authentication (the socket is local only). The message names
+`take.delete`, `insert.*` and `midi.out.*` are reserved for them.
