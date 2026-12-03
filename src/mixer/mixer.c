@@ -409,13 +409,14 @@ static void track_update(bm_mixer *m, track *t, int32_t len)
 
     moving |= coef_set(&t->dir[0], coef_floor(direct * t->pan_l), len);
     moving |= coef_set(&t->dir[1], coef_floor(direct * t->pan_r), len);
-    moving |= coef_set(&t->to_mst, (on && t->to_master) ? 1.0f : 0.0f, len);
+    /* The switch alone: a strip that comes or goes fades on `dir`. */
+    moving |= coef_set(&t->to_mst, t->to_master ? 1.0f : 0.0f, len);
 
     uint32_t live = 0;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
+        /* A bus that is fading out keeps its sends: it fades by itself. */
         const bus *b = &m->bus[k];
-        const bool bus_on = b->state == ST_ON;
-        const bool pass = open && bus_on && (!any_solo || t->solo || b->solo);
+        const bool pass = open && b->state != ST_OFF && (!any_solo || t->solo || b->solo);
         const float s = pass ? t->send_gain[k] : 0.0f;
         float l, r;
         if (t->send_pre[k]) {
@@ -516,7 +517,12 @@ static void track_config(bm_mixer *m, uint32_t slot, uint32_t channels)
         track_update(m, t, m->ramp_fast);
         return;
     }
-    /* Off, or still fading out: a new strip, from wherever its gains are. */
+    /* A new strip.  From off its gains start at 0 and only `dir` has to
+     * move; one that was still fading out goes on from where its gains are. */
+    if (t->state == ST_OFF) {
+        memset(&t->to_mst, 0, sizeof t->to_mst);
+        t->to_mst.target = 1.0f;
+    }
     t->state = ST_ON;
     t->channels = (uint8_t)channels;
     track_defaults(t);
@@ -524,31 +530,37 @@ static void track_config(bm_mixer *m, uint32_t slot, uint32_t channels)
     track_update(m, t, m->ramp_fast);
 }
 
+/* The sends to a bus slot end with the bus: whoever uses the slot next
+ * starts with all of them off and post-fader. */
+static void bus_forget_sends(bm_mixer *m, uint32_t slot)
+{
+    for (uint32_t i = 0; i < BM_MAX_TRACKS; i++) {
+        m->trk[i].send_gain[slot] = 0.0f;
+        m->trk[i].send_pre[slot] = false;
+    }
+}
+
 static void bus_config(bm_mixer *m, uint32_t slot, bool on)
 {
     bus *b = &m->bus[slot];
     if (on) {
         if (b->state == ST_ON) return;
+        if (b->state == ST_CLOSING) bus_forget_sends(m, slot);   /* it never got to off */
         b->state = ST_ON;
         b->mute = b->solo = false;
         b->fader = 1.0f;
         b->bal_l = b->bal_r = 1.0f;
         m->bus_mask |= 1u << slot;
         bus_update(m, b, m->ramp_fast);
-        /* the tracks' sends to it open (they are off unless set since) */
+        /* the tracks' sends to it open (those set while it was away) */
         for (uint32_t i = 0; i < BM_MAX_TRACKS; i++)
             if (m->trk[i].state != ST_OFF) track_update(m, &m->trk[i], m->ramp_fast);
         return;
     }
     if (b->state != ST_ON) return;
+    /* Fades out on its own gain; mix_segment switches it off at the end. */
     b->state = ST_CLOSING;
     b->solo = false;
-    /* The sends to this slot end with the bus: whoever uses the slot next
-     * starts with all of them off. */
-    for (uint32_t i = 0; i < BM_MAX_TRACKS; i++) {
-        m->trk[i].send_gain[slot] = 0.0f;
-        m->trk[i].send_pre[slot] = false;
-    }
     solo_refresh(m);
     update_all(m, m->ramp_fast);
 }
@@ -930,8 +942,9 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
         if (b->state == ST_OFF) continue;
         mix_bus(m, b, k, n);
         if (b->state == ST_CLOSING && !b->moving) {
-            b->state = ST_OFF;
+            b->state = ST_OFF;          /* faded out */
             m->bus_mask &= ~(1u << k);
+            bus_forget_sends(m, k);
             closed = true;
         }
     }
