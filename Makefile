@@ -11,7 +11,9 @@
 #                   afterwards), hundreds of kill -9 runs, a real full disk;
 #                   and the automation log's: 8 h of constant controller
 #                   movement on 51 parameters (70 GB), kill -9;
-#                   and playback's: a take of that size played with seeks
+#                   and playback's: a take of that size played with seeks;
+#                   and the arrangement view on an 8 h take (75 GB, removed),
+#                   with frame times in Firefox when that and Node are there
 #   make clean      remove every build directory
 #
 # Sources are discovered with wildcards, so adding a .c file under src/ or a
@@ -126,11 +128,13 @@ soak: all
 # root.
 LONG_TMP   ?= $(abspath $(BUILD))/long-tmp
 LONG_TESTS := $(filter %/test_rf64 %/test_recover %/test_recover_crash %/test_recorder %/test_recorder_long \
-                       %/test_automation_kill %/test_automation_long %/test_playback_long,$(TEST_BINS))
+                       %/test_automation_kill %/test_automation_long %/test_playback_long \
+                       %/test_arrange_long,$(TEST_BINS))
+ARR_BROWSER := $(if $(and $(shell command -v node),$(shell command -v firefox)),node $(abspath tests/web/arrange.mjs))
 test-long: all
 	@mkdir -p $(LONG_TMP); fail=0; \
 	for t in $(LONG_TESTS); do \
-	  if ! BM_TEST_LONG=1 BM_TEST_TMPDIR=$(LONG_TMP) $$t; then echo "FAILED: $$t"; fail=1; fi; \
+	  if ! BM_TEST_LONG=1 BM_TEST_TMPDIR=$(LONG_TMP) BM_ARR_BROWSER="$(ARR_BROWSER)" $$t; then echo "FAILED: $$t"; fail=1; fi; \
 	done; \
 	rmdir $(LONG_TMP) 2>/dev/null || { echo "FAILED: test output left in $(LONG_TMP)"; fail=1; }; \
 	if unshare -Urm true 2>/dev/null; then \
