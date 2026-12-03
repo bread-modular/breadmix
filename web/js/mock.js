@@ -394,6 +394,7 @@ export class MockServer {
       Object.assign(this.tr, { take: t.take, length: t.length, frame: 0 });
       this.#broadcast(this.#transport());
     },
+    "take.export_midi": () => {},
     "takes.get": (m, c) => { this.#send(c, { op: "takes", takes: this.takes }); },
 
     "midi.learn": (m) => {

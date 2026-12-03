@@ -96,6 +96,16 @@ export class Panel {
         a.href = `/api/takes/${k.take}/automation.mid`;
         a.download = `take-${String(k.take).padStart(4, "0")}.mid`;
         a.title = "Download this take's fader moves as a MIDI file";
+        // A take that was repaired after a crash has none yet: have it made first.
+        a.onclick = async (e) => {
+          if (a.dataset.there) return;
+          e.preventDefault();
+          const r = await fetch(a.href).catch(() => null);
+          r?.body?.cancel();
+          if (!r?.ok && !await this.app.run("take.export_midi", { take: k.take }, "MIDI export")) return;
+          a.dataset.there = "1";
+          a.click();
+        };
         row.append(a);
       }
       return row;
