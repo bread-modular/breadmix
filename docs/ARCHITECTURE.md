@@ -69,7 +69,8 @@ development machine).
 | Thread | Priority | Created by | Does | Must not |
 |---|---|---|---|---|
 | **audio** (`bm-audio`) | realtime | audio backend | runs `bm_engine_process` once per block | block, lock, allocate, log |
-| **capture *n*** | realtime | audio backend (Linux, one per extra card) | reads a non-master card, pushes into its drift buffer | the same |
+| **capture *n*** (`bm-cap<n>`) | realtime | audio backend (Linux, one per extra card) | reads a non-master card, pushes into its drift buffer | the same |
+| **device supervisor** (`bm-alsa`) | normal | audio backend (Linux) | closes and re-opens a card that stopped responding (unplugged), hands it back to its realtime thread | touch a stream a realtime thread owns |
 | **disk writer** (`bm-rec`) | high | recorder (c) | ring → RF64 files, header flush, sync | hold anything the audio thread waits for (nothing can: the ring never blocks) |
 | **automation writer** (`bm-auto`) | normal | automation (f) | event queue → `automation.bmal` | |
 | **disk reader** (`bm-play`) | high | playback (g) | RF64 files → ring, automation log → timed queue | |
@@ -389,32 +390,49 @@ Aggregate Device does it):
 
 `bm_resample.h` (phase a, portable, `src/resample/`):
 
-- **Resampler.** Windowed-sinc polyphase interpolator with a continuously
-  variable ratio near 1 (0.99..1.01): a table of filter phases, linear
-  interpolation between neighbouring phases, 32 to 64 taps. Because the
-  ratio is so close to 1 no change of cut-off is needed. Its group delay is
-  constant and reported.
+- **Resampler.** Kaiser-windowed sinc with a continuously variable ratio
+  near 1 (0.99..1.01): 512 filter phases, linear interpolation between
+  neighbouring phases, 48 taps by default (16 to 128), cut-off at half the
+  sample rate. Because the ratio is so close to 1 no change of cut-off is
+  needed. The read position is fixed point (48 fractional bits), so the
+  input a block consumes is exact and known in advance. Its group delay is
+  constant (taps / 2) and reported. Measured: flat within 0.00001 dB and
+  114 dB signal-to-noise or better from 20 Hz to 20 kHz, 128 dB at 1 kHz.
 - **Controller.** The ratio is steered so that the ring stays at a target
-  fill (two capture periods plus a margin; a few milliseconds). The raw fill
-  jumps by a whole period whenever either side runs, so it is not used
-  directly: both sides note (frame count, `bm_time_ns()`) at every push and
-  pull, a delay-locked loop turns those into smooth estimates of both clocks,
-  and a slow PI controller on the smoothed fill error sets the ratio. The
-  ratio is limited to ±1000 ppm and its rate of change is limited so the
-  pitch modulation stays far below audibility.
-- **Loss of lock.** If the ring runs empty or full (the card stalled, was
-  unplugged, or the estimate was wrong) the pull delivers silence, counts a
-  `resync`, re-centres the ring and locks again. The master's timeline and
-  every other track are unaffected: the pull always returns exactly
-  `block_frames` frames.
+  fill: one master block plus one capture period plus a margin (half a
+  period, at least 2 ms); 640 frames with blocks of 256 at 48 kHz. The raw
+  fill jumps by a whole period whenever either side runs, so it is not used
+  directly: both sides give a time stamp with their frames (the capture
+  side: when the last frame of a period was captured, from the driver; the
+  master: the block's time stamp), a delay-locked loop per side turns those
+  into smooth estimates of both clocks, and a PI controller on the smoothed
+  fill error sets the ratio. Its bandwidth starts at 0.5 Hz, so it locks
+  within seconds, and narrows to 0.03 Hz; the integral term is the drift
+  estimate and is kept across a resync. The ratio is limited to ±1000 ppm
+  (the whole range is 1.7 cents) and its rate of change is limited too, so
+  the pitch modulation stays far below audibility.
+- **Loss of lock.** If the ring runs empty or far over its target (the card
+  stalled, was unplugged, had an xrun of its own, or the master stalled)
+  the pull delivers silence, counts a `resync`, re-centres the ring and
+  locks again with a one-block fade-in. The master's timeline and every
+  other track are unaffected: the pull always returns exactly
+  `block_frames` frames. A drift beyond ±1000 ppm cannot be held: it shows
+  as a resync every few seconds rather than as a delay that grows.
 - **Latency.** Inputs of an extra card are later than the master's by the
-  target fill plus the resampler delay. It is reported per device
-  (`bm_audio_stream_info.in_latency_frames`); v1 does not compensate.
+  target fill less one block, plus the resampler delay (408 frames, 8.5 ms,
+  with the defaults). What is reported per device
+  (`bm_audio_stream_info.in_latency_frames`) is the time from the converter
+  to the callback: one block for the master, target fill plus resampler
+  delay for the others. v1 does not compensate.
 - **Status.** Per device: present, drift in ppm, fill, resyncs
   (`bm_audio_stats`), shown in the UI.
 
-Tested without hardware by pushing a signal at a simulated rate offset and
-checking that the output has the master's rate and no discontinuity.
+Tested without hardware by two simulated clocks (`tests/test_resample_drift.c`):
+a tone pushed at a rate offset comes out with no discontinuity, a delay that
+stays within a frame or two of its nominal value for as many simulated hours
+as asked (`BM_TEST_DRIFT_HOURS`), and frame counts that add up. The same on
+the backend's real threads with simulated cards: `tests/os/linux/test_alsa_sim.c`.
+Numbers: `docs/notes/a-resampler.md`.
 
 ## 10. Audio and MIDI backends
 
@@ -422,24 +440,51 @@ checking that the output has the master's rate and no discontinuity.
 close, statistics. `bm_audio_dummy.h` documents the dummy backend.
 
 **Linux (phase a)**, `src/os/linux/audio/`: the ALSA *kernel* interface, no
-alsa-lib. Notes for that phase (verify against `/usr/include/sound/asound.h`
-on the build machine):
+alsa-lib. `alsa_kernel.c` is the only file with ioctls; `alsa_backend.c`
+(threads, recovery, the multi-card path) is written against a table of PCM
+operations (`alsa_io.h`), which the tests also implement with simulated
+cards. Details and measurements: `docs/notes/a-alsa.md`.
 
-- Devices: `/proc/asound/cards` and the control device `/dev/snd/controlC<n>`
+- Devices: the control device `/dev/snd/controlC<n>`
   (`SNDRV_CTL_IOCTL_CARD_INFO`, `SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE`,
-  `SNDRV_CTL_IOCTL_PCM_INFO`). Device ids are built from the card's id string
-  ("PCH", "USB"), not its number, so they survive a reboot.
-- Streams: `/dev/snd/pcmC<c>D<d>c` and `...p`, `SNDRV_PCM_IOCTL_HW_REFINE` /
-  `HW_PARAMS` / `SW_PARAMS` / `PREPARE` / `START`, transfer with
-  `READI_FRAMES` / `WRITEI_FRAMES` or mmap, `poll` for wake-ups. Capture and
-  playback of the master card are linked (`SNDRV_PCM_IOCTL_LINK`) so they
-  start on the same sample. Sample formats are converted with the helpers in
-  `bm_types.h` (one scale, so 24-bit goes through float unchanged).
-- An xrun (`EPIPE`) is recovered with `PREPARE`; the next block carries
-  `BM_BLOCK_XRUN` and the frame counter stays continuous.
+  `SNDRV_CTL_IOCTL_PCM_INFO`). A device id is `alsa:<card id>:<device>`,
+  built from the card's id string ("PCH", "USB"), not its number, so it
+  survives a reboot or a replug into another port. Channel counts and rates
+  are asked of each stream with `HW_REFINE`. The suggested master is the
+  first free device with inputs and outputs.
+- Streams: `/dev/snd/pcmC<c>D<d>c` and `...p`, opened `O_NONBLOCK`,
+  `SNDRV_PCM_IOCTL_HW_PARAMS` / `SW_PARAMS` / `PREPARE` / `START`, transfer
+  with `READI_FRAMES` / `WRITEI_FRAMES`, `poll` as the only wait, time stamps
+  from `SNDRV_PCM_IOCTL_STATUS` on the monotonic clock. The card's period is
+  the block where the card allows it; a card that does not is read in blocks
+  all the same. Formats: S32_LE, S24_LE, S24_3LE, S16_LE, the first the card
+  offers; conversion has one scale (`bm_types.h`), so 24-bit samples go
+  through float unchanged. Capture and playback of the master card are
+  linked (`SNDRV_PCM_IOCTL_LINK`) so they start on the same sample, with a
+  prefill of silence in the playback buffer: two blocks, at least one block
+  plus 4 ms. That prefill is the output latency
+  (`bm_audio_stream_info.out_latency_frames`).
+- An xrun (`EPIPE`) is recovered in place with `DROP`, `PREPARE`, prefill,
+  `START`; it is counted, the next block carries `BM_BLOCK_XRUN` (once,
+  however many xruns it took) and the frame counter stays continuous. An
+  xrun of an extra card is that card's business: silence on its channels and
+  one resync.
 - A device held by PipeWire or another program fails with `EBUSY` →
-  `BM_ERR_BUSY`, and is listed with `BM_AUDIO_DEV_BUSY`. BreadMix does not
-  talk to PipeWire (HOST.md).
+  `BM_ERR_BUSY`, and is listed with `BM_AUDIO_DEV_BUSY`; a direction that
+  could not be asked for its channels is listed as stereo. BreadMix does not
+  talk to PipeWire (HOST.md). A device that is missing when the stream is
+  opened is `BM_ERR_NOT_FOUND`, a rate or channel count it does not have
+  `BM_ERR_UNSUPPORTED`; nothing is left open after a failure.
+- A device unplugged while the stream runs: its realtime thread hands it to
+  the supervisor thread, which re-opens it by id when it is back
+  (`bm_audio_device_stats.present` meanwhile false). An extra card's
+  channels are silent until then. Without the **master** the audio thread
+  keeps calling the engine at the nominal rate on the monotonic clock, with
+  the master's inputs silent and its outputs discarded (one xrun counted and
+  flagged): the frame counter never stops, the other cards are still
+  recorded, and the stream resumes when the card returns. `start()` without
+  the master is an error (`BM_ERR_NOT_FOUND`); without an extra card it
+  starts and waits for it.
 
 **MIDI (phase f)**, `src/os/linux/midi/`: raw `read` on
 `/dev/snd/midiC<c>D<d>` with `poll`; every input port is opened and the
@@ -726,8 +771,10 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
 
 ## 16. Testing and soak
 
-- `make test`: lint, every `tests/test_*.c` binary, then `breadmixd` for ten
-  minutes of 16-track audio in fast mode.
+- `make test`: lint, every `tests/test_*.c` and `tests/os/<os>/test_*.c`
+  binary, then `breadmixd` for ten minutes of 16-track audio in fast mode.
+  The tests that open a real sound card (`tests/os/linux/test_alsa.c`) skip,
+  saying so, when the card is missing or held by another program.
 - `make san` (AddressSanitizer + UBSan) and `make tsan` (ThreadSanitizer)
   run the same. The two-thread tests of the ring, the control queue, the
   engine and the controller exist for `tsan`.

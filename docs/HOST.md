@@ -156,3 +156,29 @@ throttle is in effect once realtime is granted).
 - Realtime scheduling behaviour: not permitted for this user.
 - macOS and Windows builds: the POSIX platform layer has `__APPLE__`
   branches that were written but never compiled.
+
+## 7. What the ALSA backend found (phase a, 2026-12-03)
+
+The survey above opened nothing. Phase a opened the devices through the
+kernel interface (reading their capabilities, and running `alsa:PCH:0` in
+full duplex with silent outputs for a few seconds at a time). No mixer
+control was read or written; PipeWire and every other service were left
+alone.
+
+| Device id | Capture | Playback |
+|---|---|---|
+| `alsa:PCH:0` (ALC287 Analog) | 2 channels; S16_LE, S32_LE; 44100, 48000, 96000, 192000 Hz | 2 channels; S16_LE, S32_LE; **48000 Hz only** |
+| `alsa:PCH:3/7/8/9`, `alsa:NVidia:3/7/8/9` (HDMI) | none | 2..8 channels; S16_LE, S32_LE; 32000 .. 192000 Hz |
+
+- Full duplex on the analog device is therefore possible at 48000 Hz only;
+  asking for 44100 or 96000 gives `BM_ERR_UNSUPPORTED`.
+- The codec accepts a period of exactly the block for 32, 64, 128, 256 and
+  1024 frames, with a buffer of 16 periods, and links capture to playback.
+- Its capture samples have 16 significant bits (in S32_LE, on top). As
+  found, the capture level clips (some boost is on in the mixer).
+- PipeWire had the device closed during the tests. When it holds it, the
+  backend reports `BM_ERR_BUSY`; the hardware tests then skip.
+- `sudo` asks for a password here, so `snd-aloop` could not be loaded: no
+  second card, real or virtual.
+- Timing at normal priority: docs/notes/a-alsa.md.
+

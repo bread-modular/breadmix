@@ -45,6 +45,9 @@ another directory. One test: `build/tests/test_ring`; one case of it:
 build/breadmixd --help
 build/breadmixd --backend dummy --mode realtime --tracks 8          # until Ctrl-C
 build/breadmixd --backend dummy --mode fast --duration 3600 --tracks 16 --exercise
+build/breadmixd --backend alsa --list-devices                       # Linux sound cards
+build/breadmixd --backend alsa --device alsa:PCH:0 --tracks 2       # one card
+build/breadmixd --backend alsa --device alsa:A:0 --extra alsa:B:0   # a second card for inputs
 ```
 
 The dummy backend generates test signals and discards the output. In `fast`
