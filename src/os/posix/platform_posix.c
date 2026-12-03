@@ -218,6 +218,14 @@ static void *thread_trampoline(void *p)
 #endif
     bm_thread_prio got = bm_thread_set_self_priority(t->want);
 
+    /* A stack is mapped page by page as it is first used.  A realtime
+     * thread uses its own here, before it has anything to do, as deep as
+     * its work will go (and far beyond). */
+    if (t->want == BM_PRIO_REALTIME) {
+        volatile char stack[192 * 1024];
+        for (size_t i = 0; i < sizeof stack; i += 1024) stack[i] = 0;
+    }
+
     pthread_mutex_lock(&t->mu);
     t->got = got;
     t->started = true;

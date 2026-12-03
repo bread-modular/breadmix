@@ -124,10 +124,14 @@ BM_TEST(audio_thread_takes_no_page_fault_in_the_first_trip_round_the_recorder_ri
             }
         }
     }
-    bm_app_get_status(app, st);
+    for (int i = 0; i < 5000; i++) {        /* the disk thread writes what is left */
+        bm_app_get_status(app, st);
+        if (st->rec.frames_written >= 10000u * BLOCK) break;
+        bm_sleep_ns(1000000);
+    }
     BM_CHECK_EQ_U(st->rec.dropped_blocks, 0);
     BM_CHECK_EQ_U(st->engine.rec_dropped_blocks, 0);
-    BM_CHECK(st->rec.frames_written >= 9000u * BLOCK);
+    BM_CHECK_EQ_U(st->rec.frames_written, 10000u * BLOCK);
     printf("   10000 blocks of a 16-track take (%.0f s, once round the recorder's ring): "
            "%ld page faults on the audio thread (most in one block: %ld, block %llu)\n",
            10000.0 * BLOCK / 48000.0, took, worst, (unsigned long long)worst_at);

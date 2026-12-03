@@ -6,6 +6,7 @@
 #include "breadmix/bm_audio_dummy.h"
 
 #include "breadmix/bm_platform.h"
+#include "breadmix/bm_util.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -369,6 +370,12 @@ static int dummy_open(bm_audio_backend *b, const bm_audio_config *cfg,
         dummy_free_stream(d);
         return BM_ERR_NOMEM;
     }
+    /* calloc touches nothing; the callback's thread must not be the one to
+     * map these (and it would spoil every block time measured here). */
+    bm_mem_touch(d->in_buf, (size_t)(si.n_in ? si.n_in : 1) * block * sizeof(bm_sample_t));
+    bm_mem_touch(d->out_buf, (size_t)(si.n_out ? si.n_out : 1) * block * sizeof(bm_sample_t));
+    if (d->capture)
+        bm_mem_touch(d->capture, (size_t)si.n_out * d->opt.capture_frames * sizeof(bm_sample_t));
     for (uint32_t c = 0; c < si.n_in; c++) {
         d->in_ptrs[c] = d->in_buf + (size_t)c * block;
         d->phase_inc[c] = sine_phase_inc(rate, c);
