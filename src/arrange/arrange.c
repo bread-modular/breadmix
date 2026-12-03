@@ -233,6 +233,11 @@ static void take_refresh(bm_arrange *a, take *t, const bm_take_entry *e)
             tr->o->checked = false;             /* try once more */
         } else if (t->live && !live) {
             tr->o->checked = tr->o->b != NULL;     /* go on with the builder we have */
+        } else if (!e->recording && !tr->o->checked && tr->state == CACHE_NONE) {
+            /* Not looked at yet, which is not "unreadable". */
+            bm_mutex_lock(a->lock);
+            tr->state = CACHE_BUILDING;
+            bm_mutex_unlock(a->lock);
         }
     }
     bm_mutex_lock(a->lock);

@@ -174,6 +174,18 @@ static void counter_range(uint32_t in_ch, uint64_t from, uint64_t n, int32_t *lo
     }
 }
 
+/* Whether a reply has all its columns, of every track.  A service that has just
+ * started finds the caches one after the other. */
+static bool all_ready(const rec_engine *x, const bm_arrange_reply *r, uint32_t n)
+{
+    size_t at = 24;
+    for (uint32_t t = 0; t < TRACKS; t++) {
+        if (at + 24 > r->len || r->body[at + 5] != 2) return false;
+        at += 24 + (size_t)n * x->track_ch[t] * 4;
+    }
+    return at == r->len;
+}
+
 /* Every column of a reply to ask_peaks; the number of wrong ones. */
 static uint64_t wrong_columns(const rec_engine *x, const bm_arrange_reply *r, uint32_t k, uint64_t first,
                               uint32_t n, uint64_t frames)
@@ -356,7 +368,7 @@ BM_TEST(long_take_in_the_arrangement)
         const bool ok = ask(a, q, &r);
         free(q);
         first_ms = ms_since(t2);
-        if (ok && r.body[24 + 5] == 2) break;
+        if (ok && all_ready(&x, &r, 1500)) break;
         free(r.body);
         if (first_ms > 60000) break;
         bm_sleep_ns(1000000);

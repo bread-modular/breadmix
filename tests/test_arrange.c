@@ -334,6 +334,44 @@ BM_TEST(rebuilds_what_is_missing)
 
 /* A take cut short by a crash: nothing to show until it is repaired, then
  * the cache that was half done is replaced. */
+/* A session is opened and recording starts before the service has looked at the
+ * older takes' caches, which it then does only afterwards: until then they are
+ * being worked on, not unreadable. */
+BM_TEST(older_takes_wait_for_the_recording)
+{
+    rig r;
+    char dir1[BM_PATH_LEN];
+    BM_REQUIRE(rig_open(&r, NULL));
+    bm_strlcpy(dir1, r.dir, sizeof dir1);
+    BM_REQUIRE(alw_make_take(dir1, 100000, 3));
+    take_path(r.dir, sizeof r.dir, r.root, 2);
+    BM_REQUIRE(rec_engine_open(r.x, 3, 4, BM_DUMMY_PACE_REALTIME, 0, 0, 400));
+    rec_engine_spec(r.x, r.spec, r.dir, 24);
+    BM_REQUIRE(bm_recorder_start(r.x->rec, r.spec) == BM_OK);
+    BM_REQUIRE(r.x->backend->vt->start(r.x->backend) == BM_OK);
+    BM_REQUIRE(rec_engine_transport(r.x, BM_CTL_TRANSPORT_RECORD));
+    r.st.recording_take = 2;
+    bm_arrange_update(r.a, &r.st);
+    const bm_json *t = NULL;
+    for (int i = 0; i < 500 && !t; i++) {
+        bm_json *v = layout(r.a);
+        t = take_of(v, 2) ? take_of(v, 1) : NULL;
+        if (t) BM_CHECK_STR(track_state(t, 0), "building");
+        bm_json_free(v);
+        if (!t) bm_sleep_ns(10 * 1000000ull);
+    }
+    BM_CHECK(t != NULL);
+    uint64_t frames = 0;
+    BM_CHECK(rig_stop(&r, &frames));
+    BM_CHECK(settle(r.a, 20));
+    bm_json *v = layout(r.a);
+    BM_CHECK_STR(track_state(take_of(v, 1), 0), "ready");
+    BM_CHECK_STR(track_state(take_of(v, 2), 0), "ready");
+    bm_json_free(v);
+    BM_CHECK(compare(r.a, dir1, 1, 2, 8, 0, 300));
+    rig_close(&r);
+}
+
 BM_TEST(after_a_crash)
 {
     rig r;
@@ -571,5 +609,6 @@ BM_TEST(life_cycle)
 }
 
 BM_TEST_MAIN("arrange", BM_CASE(life_cycle), BM_CASE(follows_a_recording), BM_CASE(rebuilds_what_is_missing),
-             BM_CASE(after_a_crash), BM_CASE(cache_cannot_be_created), BM_CASE(cache_fails_half_way),
+             BM_CASE(older_takes_wait_for_the_recording), BM_CASE(after_a_crash),
+             BM_CASE(cache_cannot_be_created), BM_CASE(cache_fails_half_way),
              BM_CASE(nearly_full_disk), BM_CASE(automation_while_recording_and_after))
