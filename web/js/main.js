@@ -1,5 +1,6 @@
 // Start-up and the wiring between the connection, the store and the views.
 
+import { Arrange, Views } from "./arrange.js";
 import { Client } from "./client.js";
 import { Controls } from "./controls.js";
 import { Mixer } from "./strips.js";
@@ -25,6 +26,7 @@ const app = {
   // Scrolls a control into view and marks it for a moment.
   reveal(key) {
     if (document.body.classList.contains("drawer")) app.panel.open(false);
+    app.views.show("mixer");                                           // faders and knobs are there
     const n = document.querySelector(`[data-map="${CSS.escape(key)}"]`);
     if (!n) return;
     n.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
@@ -73,9 +75,9 @@ $("learnBarClear").onclick = async () => {
 
 // In learn mode the controls do not work: a press arms them.  The long press of a touch
 // screen and the right button open the control's menu in any mode.
-const main = $("mixer");
 const mapped = (e) => e.target.closest?.("[data-map]");
 let press = null, swallow = false;
+for (const main of [$("mixer"), $("arrange")]) {
 main.addEventListener("pointerdown", (e) => {
   swallow = false;
   const n = mapped(e);
@@ -106,6 +108,7 @@ main.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   if (e.pointerType !== "touch") controlMenu(n.dataset.map, { x: e.clientX, y: e.clientY });
 });
+}
 
 function controlMenu(key, at) {
   const m = app.store.mapByKey.get(key), l = app.store.midi.learn, armed = l && paramKey(l) === key;
@@ -119,6 +122,13 @@ function controlMenu(key, at) {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
+  }
+  // V switches between the mixer and the arrangement (Tab stays what it is in every page: the
+  // way from control to control).  The arrangement's own keys work where no control wants them.
+  const typing = e.target.closest?.("input, select, textarea, dialog, .popover, [role=slider]");
+  if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")) {
+    if ((e.key === "v" || e.key === "V") && !e.repeat) { e.preventDefault(); app.views.toggle(); return; }
+    if (app.views.current === "arrange" && app.arrange.key(e)) { e.preventDefault(); return; }
   }
   // Space plays and stops a take; it never ends a recording.
   if (e.key === " " && !e.repeat && e.target === document.body && app.client.link === "synced") {
@@ -137,7 +147,7 @@ const LINK = {
 };
 function showLink(link) {
   // the take list is not among the messages sent on connect (PROTOCOL.md 3): ask for it
-  if (link === "synced" && linkBefore !== "quiet") app.client.call("takes.get").catch(() => {});
+  if (link === "synced" && linkBefore !== "quiet") { app.client.call("takes.get").catch(() => {}); app.arrange?.refresh(); }
   linkBefore = link;
   const [text, cls] = LINK[link], rec = app.store.transport.state === "recording";
   for (const id of ["link", "barLink"]) $(id).className = `badge ${cls}`;
@@ -145,7 +155,7 @@ function showLink(link) {
   $("barLink").title = text;
   document.body.classList.toggle("offline", link !== "synced" && link !== "quiet");
   const usable = link === "synced" || link === "quiet";
-  for (const id of ["mixer", "controlsBox", "tabs"]) $(id).inert = !usable;
+  for (const id of ["mixer", "arrange", "controlsBox", "tabs"]) $(id).inert = !usable;
   $("banner").hidden = usable || (link === "connecting" && !app.store.state);
   setText($("banner"), link === "incompatible"
     ? `The daemon speaks protocol ${app.store.hello?.proto}, this page another one. Reload the page.`
@@ -157,7 +167,7 @@ function showLink(link) {
 
 let limitsSeen = "", diskWarned = false;
 function onMessage(r, m) {
-  const { store, controls, mixer, transport, panel, learn } = app;
+  const { store, controls, mixer, transport, panel, learn, arrange } = app;
   controls.changed(r.keys);
   switch (m.op) {
     case "hello": {
@@ -170,6 +180,7 @@ function onMessage(r, m) {
     }
     case "state":
       mixer.update(m);
+      arrange.update(m);
       panel.session();
       panel.audio();
       panel.midi();
@@ -178,9 +189,10 @@ function onMessage(r, m) {
       transport.text = "";
       break;
     case "param":
-      if (m.p === "mute" || m.p === "solo") mixer.solo();
+      if (m.p === "mute" || m.p === "solo") { mixer.solo(); arrange.dirty = true; }
       break;
-    case "transport": transport.update(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
+    case "arrange": arrange.message(m); break;
+    case "transport": transport.update(); arrange.dirty = true; panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
     case "midi": controls.tagAll(); panel.midi(); learn.show(); break;
     case "devices": if (store.state) { panel.audio(); mixer.update(store.state); } panel.midi(); controls.tagAll(); break;
     case "status": {
@@ -204,6 +216,7 @@ async function boot() {
     const num = (k, d) => (query.has(k) ? Number(query.get(k)) : d);
     app.mock = new MockServer({ tracks: num("tracks", 8), buses: num("buses", 2), session: num("session", 1) === 1, engine: num("engine", 1) === 1 });
     connect = () => app.mock.socket();
+    app.fetch = (path, init) => app.mock.fetch(path, init);
     $("mockTag").hidden = false;
     window.breadmix = app;                                             // for tests/web/browser.mjs
   }
@@ -212,7 +225,7 @@ async function boot() {
     connect, store: app.store,
     on: {
       message: onMessage, link: showLink,
-      meters: (f) => { app.mixer.frame(f); app.transport.position(f); },
+      meters: (f) => { app.mixer.frame(f); app.arrange.frame(f); app.transport.position(f); },
       error: (e, op) => { toast(`${op === "param" ? "A control could not be set" : "The daemon reports"}: ${e.message}`, "error"); },
     },
   });
@@ -220,11 +233,13 @@ async function boot() {
   app.mixer = new Mixer(app);
   app.panel = new Panel(app);
   app.transport = new Transport(app);
+  app.arrange = new Arrange(app);
+  app.views = new Views(app);
   $("addTrack").onclick = () => app.run("track.add", { channels: 1 }, "Add track");
   $("addBus").onclick = () => app.run("bus.add", {}, "Add bus");
   // mute and solo of this page change what is dimmed too
   const set = app.controls.set.bind(app.controls);
-  app.controls.set = (key, v, from) => { set(key, v, from); if (key.endsWith(":mute") || key.endsWith(":solo")) app.mixer.solo(); };
+  app.controls.set = (key, v, from) => { set(key, v, from); if (key.endsWith(":mute") || key.endsWith(":solo")) { app.mixer.solo(); app.arrange.dirty = true; } };
 
   let last = performance.now();
   const loop = (now) => {
@@ -232,6 +247,7 @@ async function boot() {
     last = now;
     app.controls.tick(dt);
     app.mixer.tick(now, dt);
+    app.arrange.tick(now, dt);
     app.transport.draw();
     requestAnimationFrame(loop);
   };

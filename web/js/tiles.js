@@ -110,6 +110,9 @@ export class TileStore {
   peaks(take, track, k, i) { return this.#look(0, take, `${track}`, k, i); }
   auto(take, lane, k, i) { return this.#look(1, take, lane, k, i); }
 
+  // Only if it is here already: for what stands in until the right tile has come.
+  peek(kind, take, item, k, i) { return this.tiles.get(`${kind}:${take.take}:${k}:${i}:${item}`); }
+
   #look(kind, take, item, k, i) {
     const key = `${kind}:${take.take}:${k}:${i}:${item}`, tile = this.tiles.get(key);
     if (tile) {
@@ -129,9 +132,9 @@ export class TileStore {
 
   endFrame() {
     this.tick = (this.tick || 0) + 1;
-    for (const [g, a] of this.active) if (!this.wanted.has(g) && !a.overview) { a.abort.abort(); this.active.delete(g); }
-    // the finest level first: that is what is on the screen; overviews (the fallback) come last
-    const todo = [...this.wanted.entries()].filter(([g]) => !this.active.has(g)).sort((a, b) => (a[1].overview ? 1 : 0) - (b[1].overview ? 1 : 0) || a[1].k - b[1].k);
+    for (const [g, a] of this.active) if (!this.wanted.has(g)) { a.abort.abort(); this.active.delete(g); }
+    // the coarsest first: an overview is one small answer and fills the whole picture
+    const todo = [...this.wanted.entries()].filter(([g]) => !this.active.has(g)).sort((a, b) => b[1].k - a[1].k);
     for (const [g, w] of todo) { if (this.active.size >= MAX_ACTIVE) break; this.#fetch(g, w); }
   }
 

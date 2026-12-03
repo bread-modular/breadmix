@@ -8,6 +8,7 @@
 
 import { PROTO, PARAMS, encodeMeters, keyTarget, paramKey, peakToLevel, stateValues } from "./protocol.js";
 import { DEFAULT_LIMITS, Taper, clamp } from "./levels.js";
+import { mockFetch } from "./mock_arrange.js";
 
 const ROOT = "/home/user/BreadMix";
 const CARDS = [
@@ -101,6 +102,9 @@ export class MockServer {
     return sock;
   }
 
+  // What fetch() would give for the arrangement routes (PROTOCOL.md 9).
+  fetch(path) { return new Promise((r) => setTimeout(() => r(mockFetch(this, path)), 3)); }
+
   // Test hook: every connection breaks.
   drop() { for (const c of [...this.clients]) c.close(); }
 
@@ -157,6 +161,8 @@ export class MockServer {
 
   #tick() {
     const now = performance.now(), dt = (now - this.last) / 1000, e = this.state.engine, t = (now - this.t0) / 1000;
+    const sig = `${this.state.session.dir} ${this.takes.length} ${this.tr.recording_take} ${this.state.tracks.length}`;
+    if (sig !== this.arrangeSig) { this.arrangeSig = sig; this.arrangeRev = (this.arrangeRev ?? 0) + 1; this.#broadcast({ op: "arrange", rev: this.arrangeRev }); }
     this.last = now;
     if (!e.running) return;
     this.engineFrame += dt * e.sample_rate;

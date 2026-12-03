@@ -31,6 +31,7 @@
       <button class="tg" id="learnBtn" title="MIDI learn: click a control, then move a knob or fader on the MIDI controller">LEARN</button>
       <button class="bbtn warn" id="soloOff" hidden>SOLO</button>
     </div>
+    <div class="seg" id="viewSeg" role="group" aria-label="View"><button id="viewMixer" title="Mixer view (V)">MIXER</button><button id="viewArrange" title="Arrangement view: the takes on a timeline (V)">ARRANGE</button></div>
     <span class="bsp"></span>
     <span id="mockTag" hidden title="Test aid: no daemon, no audio. Everything on this page is invented.">MOCK</span>
     <button class="stat" id="sEngine" title="Audio engine"><span>ENGINE</span><b>&ndash;</b></button>
@@ -52,6 +53,25 @@
     <div id="buses"><button class="adder" id="addBus" title="Add a bus: every track gets a send to it">+<span>Bus</span></button></div>
     <div id="master"></div>
   </main>
+  <section id="arrange" aria-label="Arrangement" hidden>
+    <div id="arrTools">
+      <button class="mini" id="arrFit" title="The whole session in sight (0)">FIT</button>
+      <button class="mini" id="arrOut" aria-label="Zoom out" title="Zoom out (&minus;; Ctrl + wheel)">&minus;</button>
+      <button class="mini" id="arrIn" aria-label="Zoom in" title="Zoom in (+; Ctrl + wheel)">+</button>
+      <span class="arrsep"></span>
+      <button class="mini tog" id="arrFollow" title="Turn the page with the playhead (F)">FOLLOW</button>
+      <button class="mini tog" id="arrAuto" title="Show or hide every strip's automation lanes (A)">AUTO LANES</button>
+      <span class="arrsep"></span>
+      <span class="arrcap">LANES</span>
+      <button class="mini" id="arrLess" aria-label="Lower lanes" title="Lower lanes (Alt + wheel)">&minus;</button>
+      <button class="mini" id="arrMore" aria-label="Higher lanes" title="Higher lanes (Alt + wheel)">+</button>
+      <span class="bsp"></span>
+      <span id="arrSpan"></span>
+    </div>
+    <div id="arrTop"><div id="arrCorner"></div><div id="arrRulerBox"><canvas id="arrRuler" tabindex="-1" aria-label="Time ruler"></canvas></div></div>
+    <div id="arrScroll"><div id="arrHeads"></div><div id="arrSide"><div id="arrView"><canvas id="arrCanvas"></canvas><div id="arrMark" hidden></div><div id="arrLine" hidden></div></div></div></div>
+    <div id="arrFoot"><div id="arrFootPad"></div><div id="arrOver" title="The whole session: drag to scroll"><div id="arrOverWin"></div></div></div>
+  </section>
   <div id="learnBar" hidden><span class="dot"></span><span id="learnBarText"></span><button class="mini" id="learnBarClear" hidden></button><button class="mini" id="learnBarCancel" hidden>Cancel</button><button class="mini" id="learnBarDone">Done</button></div>
 </div>
 <div id="scrim"></div>

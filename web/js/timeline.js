@@ -10,6 +10,7 @@ import { clamp } from "./levels.js";
 export const TILE = 1024;                          // columns per tile of peaks or automation
 export const MIN_FPP = 0.02;                       // frames per CSS pixel: 32 frames on 1600 pixels
 export const MAX_K = 30;
+const SMALLEST = 60 * 48000;                       // an empty timeline shows a minute
 export const AUTO_MIN_K = 6;                       // automation tiles: never finer than 64 frames a column
 
 // ---- the window on the timeline
@@ -22,7 +23,7 @@ export class Window {
 
   // total: the length of the timeline; a little air stays to the right of it (the same at
   // every zoom, so zooming in never moves what is under the pointer)
-  #air(total) { return Math.max(total, 48000) * 1.08; }
+  #air(total) { return Math.max(total, SMALLEST) * 1.08; }
   limit(total) {
     this.fpp = clamp(this.fpp, MIN_FPP, Math.max(this.#air(total) / this.w, MIN_FPP));
     this.t0 = clamp(this.t0, 0, Math.max(0, this.#air(total) - this.span));
@@ -34,7 +35,7 @@ export class Window {
     this.t0 = at - x * this.fpp;
     this.limit(total);
   }
-  fit(total) { this.t0 = 0; this.fpp = Math.max(MIN_FPP, Math.max(total, 48000) / Math.max(1, this.w)); this.limit(total); }
+  fit(total) { this.t0 = 0; this.fpp = (total > 0 ? Math.max(total * 1.005, 4800) : SMALLEST) / Math.max(1, this.w); this.limit(total); }
 }
 
 // Columns of 2^k frames: the coarsest that are not wider than a device pixel (0..30).
@@ -74,17 +75,19 @@ export function ticks(win, rate, gap = 96) {
 //
 // Fills lo[], hi[] (per pixel, from pixel 0) for one channel.  `from` and `perPixel` are take
 // frames at pixel 0 and per pixel.  Where the tiles of level k are not there yet a coarser one
-// stands in.  Returns false when nothing at all was known.
-export function waveColumns(get, k, channel, from, perPixel, count, lo, hi) {
+// stands in: the levels k + ups[...] are tried in turn.  Returns false when nothing at all was
+// known.
+const UPS = [1, 2, 3, 4, 5, 6, 7, 8];
+export function waveColumns(get, k, channel, from, perPixel, count, lo, hi, ups = UPS) {
   const cols = 2 ** k;
   let any = false;
   for (let x = 0; x < count; x++) {
     const a = (from + x * perPixel) / cols, b = (from + (x + 1) * perPixel) / cols;
     let mn = 32767, mx = -32768, c = Math.floor(a), end = Math.max(c, Math.ceil(b) - 1), level = k, scale = 1;
     let t = c < 0 ? undefined : get(k, Math.floor(c / TILE));
-    for (let up = 1; !t && c >= 0 && up <= 8; up++) {
-      level = k + up;
-      scale = 2 ** up;
+    for (let u = 0; !t && c >= 0 && u < ups.length; u++) {
+      level = k + ups[u];
+      scale = 2 ** ups[u];
       const w = Math.floor(c / scale);
       t = get(level, Math.floor(w / TILE));
       if (t) { c = w; end = Math.floor(end / scale); }
@@ -126,7 +129,7 @@ export function sampleLine(get, channel, from, perPixel, count, out) {
 //   { mode: 0 } no such parameter;  { mode: 1, start, ev: Float64Array frame,value,... };
 //   { mode: 2, d: Float32Array min,max,last per column }.
 // lo[], hi[]: the lowest and highest value inside each pixel, NaN where it is not known.
-export function autoColumns(get, k, from, perPixel, count, lo, hi) {
+export function autoColumns(get, k, from, perPixel, count, lo, hi, ups = UPS) {
   const size = 2 ** k, tileFrames = TILE * size;
   let t, ti = -2, level = k, at = 0, ev = null, value = NaN;
   for (let x = 0; x < count; x++) {
@@ -137,7 +140,7 @@ export function autoColumns(get, k, from, perPixel, count, lo, hi) {
       ti = i;
       level = k;
       t = get(k, i);
-      for (let up = 1; !t && up <= 8; up++) { level = k + up; t = get(level, Math.floor(i / 2 ** up)); }
+      for (let u = 0; !t && u < ups.length; u++) { level = k + ups[u]; t = get(level, Math.floor(i / 2 ** ups[u])); }
       ev = t && t.mode === 1 ? t.ev : null;
       at = 0;
       value = t ? t.start : NaN;
