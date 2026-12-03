@@ -309,9 +309,11 @@ Once a second, and at once when a counter that should stay at zero moves
   time; they are silence in the files. `ring_fill` 0..1.
   `error`: `null`, or an error code (`"no_space"`, `"io"`) that stopped the
   recording.
-- `disk.seconds_left`: free space divided by what the armed tracks consume
-  at the session's format; `null` when unknown (no session open, nothing
-  armed). The UI warns below ten minutes.
+- `disk.seconds_left`: how long a take can still run before the recorder ends
+  it: free space less the recorder's reserve (64 MiB plus ten seconds of the
+  take), divided by what the armed tracks consume at the session's format.
+  `null` when unknown (no session open, nothing armed). The UI warns below ten
+  minutes.
 - `play.underruns`: blocks of a playing take that the disk did not deliver
   in time; they were silence (`underrun_frames`: the same in frames), and
   the take went on in sync when the data came. `read_errors`: reads of a
@@ -473,6 +475,10 @@ that follows a command shows the wanted state at once.
 - A track plays the take only where its `source` is `take` (4.3) and the
   take has a file for it; a track on `live` is heard live at all times,
   also while a take plays. Throwing the switch crossfades over 10 ms.
+- **If no track's `source` is `take`** when a play starts from a stop, the
+  daemon switches every track the take has a file for to `take` and back to
+  `live` when the transport has stopped. Each switch is a `param` with `src`
+  `"internal"`. A switch set by a client meanwhile stays as set.
 - A track file that is missing, damaged or shorter than the take plays as
   silence where there is nothing; a `notice` names the first such file when
   the take is selected. A read error or a disk that is too slow gives
@@ -528,7 +534,9 @@ Errors: `state` (transport not stopped; `save` with no session open),
 `bad_request` (neither `name` nor `dir`).
 
 The session is also saved without being asked: when a take starts, when it
-stops, when the session is closed and when the daemon exits.
+stops, when the session is closed, when another one is opened or made, and when
+the daemon exits. `session.open` of the session that is open reads it again as
+it was saved last; changes since then are given up.
 
 ### 5.7 State on demand
 

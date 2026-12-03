@@ -107,8 +107,9 @@ What that means:
 
 ## 4. Who holds the devices
 
-- **PipeWire 1.6.11** runs in the user session with **WirePlumber** and
-  **pipewire-pulse** (all three `active`). There is no separate PulseAudio
+- **PipeWire 1.6.11** runs in the user session with **WirePlumber**.
+  `pipewire-pulse` was `active` at the time of the survey and is not now
+  (`docs/notes/hardware.md`, section 4). There is no separate PulseAudio
   daemon and no JACK server. `rtkit-daemon` is not running.
 - PipeWire lists both cards as devices; its default sink and source are the
   PCH analog device.

@@ -3,11 +3,12 @@
 BreadMix is a multi-track audio recorder and live mixer with MIDI automation:
 a C daemon (`breadmixd`) and a web page it serves on `127.0.0.1`.
 
-This document is the contract between the phases that build it. Phase 1 (this
-repository as first committed) contains the shared interfaces, the lock-free
-primitives, a dummy backend, the realtime engine glue and stubs for everything
-else. The later phases replace the stubs. Read section 14 ("Module map")
-before touching a file.
+This document was the contract between the phases that built it. Phase 1
+contained the shared interfaces, the lock-free primitives, a dummy backend,
+the realtime engine glue and stubs for everything else; the later phases
+replaced the stubs. All of them are done, and no stub is left. What is planned
+is in [ROADMAP.md](ROADMAP.md). Read section 14 ("Module map") before touching
+a file.
 
 Companion documents: [PROTOCOL.md](PROTOCOL.md) (HTTP and WebSocket),
 [SESSION_FORMAT.md](SESSION_FORMAT.md) (files on disk),
@@ -194,13 +195,10 @@ nothing is allocated or freed while audio runs.
 - A configuration message that repeats what the slot already is (the
   controller re-sends it when the input routing changes) changes nothing.
 - A bus switched off fades out and takes the sends to its slot with it.
-- A track switched off fades out in the mixer, but the engine withdraws its
-  source in the same block, so in the daemon a removed track ends at the
-  block boundary. The same goes for a change of a track's input or of its
-  channel count: the gains move on ramps, the signal itself changes with
-  the block. These are edits of the session, not moves on the desk; making
-  them click-free is the engine's job (it would have to keep the old source
-  coming for 10 ms) and is not done in v1.
+- A track switched off fades out in the mixer, and the engine keeps its source
+  coming for those 10 ms. A change of a track's input or of its channel count
+  crossfades from the old input to the new one (section 11.4, "Sample
+  accuracy and fades").
 
 ### 5.1 Solo
 
@@ -716,6 +714,11 @@ While nothing moves the mixer is handed the buffers themselves.
 **Live listening.** A track plays the take only if its source is `take`,
 a take is playing and the take has a file for it; a track on `live` gets
 its input at all times: stopped, recording, and while a take plays.
+When a play starts from a stop and **no** track stands on `take`, `bm_app`
+switches every track the take has a file for to `take` and back to `live`
+when the transport has stopped (`monitor_take_locked`, `monitor_inputs_locked`
+in `app.c`). A switch the user throws meanwhile stays as it is. The session
+file is saved with the switches as the user left them.
 
 ## 12. Insert slots
 
@@ -745,8 +748,7 @@ of retired processors already exist and are tested.
 ## 13. Orchestration
 
 What `bm_app` (`src/engine/app.c`) does for the operations that span modules.
-The code is written against the modules' entry points; it starts to work as
-the stubs are replaced. Items marked **(h)** are not coded yet.
+The code is written against the modules' entry points.
 
 **Engine start** (`bm_app_engine_start`): create engine → backend `open` with
 `bm_engine_process` → create mixer, recorder, automation, playback for the
@@ -759,17 +761,20 @@ ascending slot order, which is the order the engine uses) →
 `bm_recorder_start` (creates directory, marker, `take.json`, files; syncs
 them, the directory and `takes/`) → `bm_automation_start` (given the same
 take uuid and start time; writes the log header and the key frame at 0;
-syncs the log and the take directory) → push `BM_CTL_TRANSPORT_RECORD`. **(h)** save
-`session.json` first, so a crash during the take still has the mixer state.
+syncs the log and the take directory) → save `session.json`, so a crash during the take still has the mixer state →
+push `BM_CTL_TRANSPORT_RECORD`. A take that cannot be started is deleted again
+(`bm_recorder_cancel`).
 
 **Stop after recording**: push `BM_CTL_TRANSPORT_STOP` → the engine answers
 with `BM_EVT_TRANSPORT` carrying the take length it counted →
 `bm_automation_stop(length)` (the recorder's length if it ended the take
 early) → `bm_recorder_stop(length)`, which removes the marker, last of all →
 `bm_automation_export_mid` (given the model for names and bus order) →
-select the new take for playback → `BM_APP_EVT_TAKES`. **(h)** run
-the finalising off the server thread; save `session.json`; stop automatically
-when `bm_recorder_stats.error` is set or the disk is nearly full.
+select the new take for playback → `BM_APP_EVT_TAKES` → save `session.json`.
+The `.mid` export of a log above 4 MiB runs on a thread of its own (`bm-mid`).
+The rest of the finalising runs where the stop is noticed, usually the server
+thread. The transport stops by itself when `bm_recorder_stats.error` is set,
+which is also how a nearly full disk ends a take.
 
 **Play** (`bm_app_play`): `bm_playback_locate(from, ++epoch)` → push
 `BM_CTL_TRANSPORT_PLAY`. **Seek while playing**: stop, and when the engine
@@ -937,6 +942,12 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
   5100 moves a second on 51 parameters with the recorder running, every
   record checked (70 GB on the disk meanwhile); `make test` runs two minutes
   of it.
+- The whole daemon as one product (phase h): `test_integration` (to the
+  sample), `test_integration_kill` (`kill -9` of `breadmixd`, a full disk under
+  it), `test_integration_long` (8 h 20 min, 16 tracks, in `make test-long`),
+  `tests/os/linux/test_rt_faults` (the audio thread takes no page fault), and
+  `tests/web/acceptance.mjs` (the page on a real daemon). Results:
+  `docs/notes/integration.md`.
 - Tests that write large files use `BM_TEST_TMPDIR` to choose the disk.
 
 ## 17. Decisions taken in phase 1
@@ -970,7 +981,8 @@ not by accident.
 11. **No take deletion, no rename and no file export in the protocol** of v1
     (deleting hours of recordings should not be one WebSocket message away).
 12. **No lock file.** One daemon per machine is enforced by the listening
-    port.
+    port. This does not hold for two daemons on different ports (`--port`): see
+    ROADMAP.md, "Known problems".
 13. **PipeWire is not negotiated with** (that would need D-Bus). A device it
     holds is reported busy; see HOST.md.
 
@@ -988,8 +1000,8 @@ Taken in phase b (the mixer):
 17. **The meter snapshot carries RMS and clip counts** besides the peaks.
     Version 1 of the binary meter frame still sends the peaks only.
 18. **Strips fade in** over 10 ms when they are added, the master over 20 ms
-    when the engine starts, and a removed bus fades out. A removed track
-    does not: see the end of section 5.
+    when the engine starts, and a removed bus fades out. (A removed track
+    fades too since phase g: see the end of section 5.)
 
 Taken in phase f (MIDI and automation):
 
