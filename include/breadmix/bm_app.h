@@ -325,6 +325,7 @@ typedef struct bm_status {
     bm_recorder_stats rec;
     bm_playback_stats play;
     uint64_t automation_dropped;
+    float    automation_fill;        /* 0..1: the automation log's queue */
     uint32_t armed_channels;         /* channels the next take would have */
     bool     disk_known;             /* a session is open and its disk answers */
     uint64_t disk_free_bytes;

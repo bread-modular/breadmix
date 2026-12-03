@@ -99,6 +99,7 @@ struct bm_playback {
     bm_frames_t origin;          /* where the play started: records are at */
                                  /* origin + k * block                     */
     bm_frames_t pos;             /* next frame to read */
+    bm_frames_t auto_pos;        /* the automation before this frame is queued */
     uint32_t    epoch;
     bool        auto_on;
     uint32_t    margin_blocks;   /* how far ahead of the realtime thread to */
@@ -262,7 +263,10 @@ static bool push_automation_locked(bm_playback *pb, bm_frames_t horizon)
     while (pb->state_i < pb->state_n) {
         bm_ctl_msg m;
         if (event_to_msg_locked(pb, &pb->state[pb->state_i], &m)) {
-            if (!timed_has_room(pb)) return false;
+            if (!timed_has_room(pb)) {
+                pb->auto_pos = pb->origin;
+                return false;
+            }
             push_timed_locked(pb, &m);
         }
         pb->state_i++;
@@ -276,13 +280,20 @@ static bool push_automation_locked(bm_playback *pb, bm_frames_t horizon)
                        bm_strerror(rc));
                 pb->auto_on = false;
             }
+            pb->auto_pos = pb->take_len;          /* the log has no more */
             return true;
         }
-        if (ev.frame >= horizon) return true;
+        if (ev.frame >= horizon) {
+            if (horizon > pb->auto_pos) pb->auto_pos = horizon;
+            return true;
+        }
         bm_ctl_msg m;
         /* Events at or past the end of the audio are never reached. */
         if (ev.frame < pb->take_len && event_to_msg_locked(pb, &ev, &m)) {
-            if (!timed_has_room(pb)) return false;
+            if (!timed_has_room(pb)) {
+                pb->auto_pos = ev.frame;
+                return false;
+            }
             push_timed_locked(pb, &m);
         }
         bm_replay_log_advance(pb->log);
@@ -324,6 +335,7 @@ static void reader_locate_locked(bm_playback *pb)
         pb->margin_blocks = 4;
         pb->state_n = pb->state_i = 0;
         pb->auto_on = pb->req_replay && pb->log && pb->cfg.timed_queue;
+        pb->auto_pos = pb->origin;
 
         /* The realtime thread is not reading: the transport is stopped, and
          * it is not told to play before this request has been taken up
@@ -1019,6 +1031,7 @@ void bm_playback_get_stats(bm_playback *pb, bm_playback_stats *out)
         out->queued_frames = queued_frames(pb);
     }
     out->read_pos = pb->active ? pb->pos : 0;
+    out->auto_pos = !pb->active ? 0 : pb->auto_on ? pb->auto_pos : pb->take_len;
     bm_mutex_unlock(pb->lock);
     out->underruns = atomic_load_explicit(&pb->st_underruns, memory_order_relaxed);
     out->underrun_frames = atomic_load_explicit(&pb->st_underrun_frames, memory_order_relaxed);

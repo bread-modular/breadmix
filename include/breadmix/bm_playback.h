@@ -100,6 +100,9 @@ typedef struct bm_playback_stats {
                                  /* locate, once the play had its prefill:   */
                                  /* the reader's headroom.  1 before a play  */
     uint64_t queued_frames;      /* frames waiting in the ring now           */
+    bm_frames_t auto_pos;        /* every automation event before this take  */
+                                 /* frame is queued (the take's end when it  */
+                                 /* has none): what read_pos is for the audio */
     bm_frames_t read_pos;        /* the reader's position: every frame of    */
                                  /* the play before it has been delivered    */
     uint64_t frames_read;        /* frames read from disk, per track file    */

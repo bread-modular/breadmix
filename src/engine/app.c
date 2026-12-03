@@ -2413,6 +2413,7 @@ void bm_app_get_status(bm_app *a, bm_status *out)
         bm_recorder_get_stats(a->recorder, &out->rec);
         bm_playback_get_stats(a->playback, &out->play);
         out->automation_dropped = bm_automation_dropped(a->automation);
+        out->automation_fill = bm_automation_queue_fill(a->automation);
     }
     for (uint32_t i = 0; i < a->model.n_tracks; i++)
         if (a->model.tracks[i].rec_arm) out->armed_channels += a->model.tracks[i].channels;
