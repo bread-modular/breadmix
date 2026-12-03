@@ -151,6 +151,8 @@ static int explain_target(cmd *k, int rc)
     if (rc == BM_ERR_NOT_FOUND)
         return explain(k, rc, "no %s with id %u", bm_strip_kind_name((uint8_t)k->kind),
                        (unsigned)k->strip_id);
+    if (rc == BM_ERR_INVALID && k->kind == BM_STRIP_TRACK && k->param == BM_PARAM_SOURCE)
+        return explain(k, rc, "the source follows the selected take (take.select)");
     if (rc == BM_ERR_INVALID)
         return explain(k, rc, "a %s has no \"%s\"", bm_strip_kind_name((uint8_t)k->kind),
                        bm_param_name((uint8_t)k->param));

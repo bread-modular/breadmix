@@ -98,6 +98,8 @@ try {
     await open();
     await step("the long session: time to the first whole picture", async () => {
       const t0 = Date.now();
+      await f.click("#modeTake");
+      await f.until("!document.getElementById('viewArrange').disabled", "the take");
       await f.click("#viewArrange");
       await settled(600000);
       const ms = Date.now() - t0;
@@ -137,6 +139,12 @@ try {
     await f.eval("localStorage.clear()");
     await open();
     await f.eval("breadmix.run('session.new', { name: 'arr' }, 'x')");
+    // LIVE has no arrangement: a short take for what comes before the real ones, deleted again
+    await f.click("#rec");
+    await f.until("breadmix.store.transport.state === 'recording'", "the recording");
+    await sleep(500);
+    await f.click("#stop");
+    await f.until("breadmix.store.transport.state === 'stopped' && breadmix.store.transport.take === 1", "a take");
     await step("switching: a button and V; Tab stays Tab", async () => {
       ok(await f.eval("!document.getElementById('mixer').hidden && document.getElementById('arrange').hidden"), "starts in the mixer");
       await f.click("#viewArrange");
@@ -160,7 +168,7 @@ try {
     });
     await step("the same controls in both views", async () => {
       const id = await arr("a.order[0].id");
-      for (const p of ["mute", "solo", "arm"]) {
+      for (const p of ["mute", "solo"]) {
         const before = await f.eval(`breadmix.store.value("track:${id}:${p}")`);
         await f.eval(`document.querySelector("#arrange .ahead .mb.${p === "mute" ? "off" : p}").click()`);
         await sleep(80);
@@ -169,16 +177,16 @@ try {
         await sleep(80);
         is(await f.eval(`document.querySelector("#arrange .ahead .mb.${p === "mute" ? "off" : p}").classList.contains("on")`), !!before, `${p} back, shown here`);
       }
-      await f.click("#arrange .ahead .seg button:last-child");
-      await sleep(80);
-      is(await f.eval(`breadmix.store.value("track:${id}:source")`), 1, "source");
-      await f.click("#arrange .ahead .seg button:first-child");
+      is(await f.eval(`document.querySelectorAll("#arrange .ahead .seg, #tracks .strip .seg").length`), 0, "no source switch");
+      await f.eval("breadmix.run('take.delete', { take: 1 }, 'x')");
+      await f.until("breadmix.store.transport.take === 0 && document.getElementById('viewArrange').disabled && document.getElementById('arrange').hidden", "LIVE, when the last take is gone");
     });
     await step("recording: clips and automation grow while it runs", async () => {
       await f.eval("breadmix.arrange.allLanes(true)");
       await f.eval("breadmix.arrange.setFollow(true)");
       await f.click("#rec");
       await f.until("breadmix.store.transport.state === 'recording'", "the recording to start");
+      await f.click("#viewArrange");
       // a fader ride, as if by hand: 0 .. -20 dB and back
       await f.eval(`(() => { let i = 0; const id = breadmix.arrange.order[0].id; window.ride = setInterval(() => { i++; breadmix.client.set("track:" + id + ":gain", -10 + 10 * Math.sin(i / 12)); }, 25); return 1; })()`);
       const count = async () => { const w = await painted(0, null, "wave"), e = await painted(0, 0, "env"); return [w.filter(Boolean).length, e.filter(Boolean).length]; };
@@ -188,6 +196,8 @@ try {
       await shot("recording-early");
       await sleep(2500);
       const b = await count();
+      // shown for the first time when it has some seconds already
+      ok(await arr("(a.placed = null, a.transport(), w.span) > 50"), "a page for a take that has just begun");
       ok(a[0] > 0 && b[0] > a[0] + 20, `waveform columns ${a[0]} -> ${b[0]}`);
       ok(a[1] > 0 && b[1] > a[1] + 20, `automation columns ${a[1]} -> ${b[1]}`);
       const late = await arr("({ shown: s.take(t.recording_take).tracks[0].frames, at: breadmix.transport.frame })");
@@ -448,6 +458,8 @@ try {
       await f.until("breadmix.client.link === 'synced'", "the page to reconnect", 15000);
       await f.until("(() => { const t = breadmix.arrange.store.take(3); return !!t && t.recovered && t.length > 48000 && t.tracks.every((x) => x.peaks === 'ready' && x.frames === t.length); })()", "the repaired take", 15000);
       const sec = await arr("s.take(3).length / 48000");
+      is(await f.eval("[breadmix.store.transport.take, document.getElementById('arrange').hidden]"), [0, true], "a session opens in LIVE");
+      await f.eval("breadmix.modes.openTake(3).then(() => breadmix.views.show('arrange'))");
       await f.eval("(breadmix.arrange.scrollY(-1e6), breadmix.arrange.fit(), 1)");
       await f.until("breadmix.arrange.store.layout.takes.every((t) => t.auto === 'ready')", "the automation", 5000);
       await settled();

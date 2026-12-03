@@ -284,7 +284,9 @@ BM_TEST(deleting)
 
     /* A whole take: not while it plays; then both pages see it go, its
      * files and its waveforms as well. */
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.select\",\"take\":1"), "ack");
     BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.play\""), "ack");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.select\",\"take\":0"), "state");
     BM_CHECK_STR(tc_result(a, "{\"op\":\"take.delete\",\"take\":1"), "state");
     BM_CHECK_STR(tc_result(a, "{\"op\":\"transport.stop\""), "ack");
     char cache[BM_PATH_LEN], take[BM_PATH_LEN];

@@ -26,12 +26,24 @@ export class Views {
   constructor(app) {
     this.app = app;
     this.current = "mixer";
+    this.live = false;
     $("viewMixer").onclick = () => this.show("mixer");
     $("viewArrange").onclick = () => this.show("arrange");
     this.show(localStorage.getItem("bm-view") === "arrange" ? "arrange" : "mixer", false);
   }
   toggle() { this.show(this.current === "mixer" ? "arrange" : "mixer"); }
+  // LIVE has the mixer only.  Back in a take the view is the one from before; a recording that
+  // starts from LIVE stays where it is.
+  mode(live, recording) {
+    if (live === this.live) return;
+    this.live = live;
+    $("viewArrange").disabled = live;
+    setTitle($("viewArrange"), live ? "LIVE is the mixer only: choose a take to see its arrangement" : "Arrangement view: one take on a timeline (V)");
+    if (live) this.show("mixer", false);
+    else if (!recording && localStorage.getItem("bm-view") === "arrange") this.show("arrange", false);
+  }
   show(which, remember = true) {
+    if (which === "arrange" && this.live) return;
     this.current = which;
     const arr = which === "arrange";
     document.body.classList.toggle("view-arrange", arr);
@@ -63,9 +75,6 @@ class Head {
     if (kind !== "master") put(controls.toggle(this.k("solo"), "mb solo", "S", "Solo"));
     if (kind === "track") {
       put(controls.toggle(this.k("arm"), "mb arm", "R", "Record arm: the next take records this track"));
-      const seg = controls.seg(this.k("source"), ["IN", "TAKE"], ["Hear the live input", "Hear the recorded take"]);
-      this.parts.push(seg);
-      row.append(seg.node);
     }
     this.main = el("div", "amain", top, row);
     this.meterBox = el("div", "ameter");
@@ -299,7 +308,11 @@ export class Arrange {
       this.win.fpp = s.fpp * (s.w > 0 ? s.w / this.win.w : 1);
       this.win.limit(this.total());
       this.restoreY = this.y = s.y;
-    } else this.win.fit(this.total());
+    } else {
+      // a take that has just begun gets the room of an empty one, not a page per blink
+      const total = this.total();
+      this.win.fit(t.state === "recording" && total < 60 * this.app.transport.rate ? 0 : total);
+    }
     if (known) { this.placed = key; this.restored ||= n > 0; }
     this.dirty = true;
   }
@@ -500,7 +513,7 @@ export class Arrange {
       q.y = e.clientY;
     });
     const up = (e) => {
-      if (e.type === "pointerup") { this.sel.up(); if (tap && p.has(e.pointerId)) this.sel.tap(...at(e)); } else this.sel.cancel();
+      if (e.type === "pointerup") { this.sel.up(); if (tap && p.has(e.pointerId)) this.sel.click(...at(e)); } else this.sel.cancel();
       tap = null;
       p.delete(e.pointerId);
       if (!p.size) v.classList.remove("grab");

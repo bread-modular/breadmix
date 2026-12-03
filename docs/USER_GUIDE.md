@@ -90,7 +90,6 @@ default. You can also click the number and type a value.
 | M | mute: the track and all its sends are silent |
 | S | solo |
 | R | record arm: the next take records this track. On for new tracks. |
-| IN / TAKE | what you hear on this track: the live input or the recorded take ([section 3](#3-live-input-or-take)) |
 | MST | the track goes to the master directly, besides its sends. On by default. Switch it off to hear the track only through buses. |
 | Pan | on a stereo track this is a balance |
 | Level | the fader, from −60 dB to +12 dB. The bottom means off. |
@@ -128,39 +127,37 @@ or preamp.
 
 ## 3. Live input or take
 
-The switch **IN / TAKE** on each track decides what you hear.
+**LIVE / TAKE** in the top bar (key **T**) decides what you hear, for all tracks together.
 
-- **IN**: you hear the live input at all times, also while a take plays. So you
-  can play along with a take. What you play then is not recorded.
-- **TAKE**: while a take plays you hear the recorded track. At other times the
-  track is silent.
+- **LIVE**: no take is selected. Every track is its live input. There is only the mixer.
+- **TAKE**: a take is selected. Every track is what was recorded. With the transport
+  stopped the tracks are silent, and so is a track that the take did not record.
 
-You do not have to throw the switches to hear a take. If no track is on TAKE when you
-start to play, BreadMix switches every track that the take recorded to TAKE, and
-back to IN when the transport stops. As soon as you have put one track on TAKE
-yourself, nothing is switched for you.
+TAKE goes back to the take you were in, or to the newest. Choosing a take in the list on the
+Session tab goes to TAKE too, and going to LIVE deselects it. You cannot go to LIVE while a
+take plays or is recorded: stop first.
 
-When a recording starts, an armed track that stands on TAKE goes back to IN.
+While you record you hear the live inputs. The new take is selected from the start, so you can
+watch it in the arrangement view. A session opens in LIVE. Every open page is in the same mode.
 
 ## 4. The arrangement view
 
 Switch with **MIXER / ARRANGE** in the top bar or the key **V**. The browser
-remembers the view.
+remembers the view. In LIVE there is only the mixer: ARRANGE is disabled.
 
 The arrangement view shows **one take**: the selected one, or the one that is being
 recorded. Choose it in the list at the left end of the toolbar, or in the list of takes on
 the Session tab, which also switches to this view. Each track has a lane with its
-waveform. The mixer view has no choice of take: it shows the session's strips, with the live
-mix or that of the selected take (LIVE / TAKE, section 8).
+waveform. The mixer view has no choice of take: it shows the session's strips, with the mix of
+the selected take.
 Play plays the selected take in both views.
 
-Each lane's header has the same M, S, R and IN / TAKE as the mixer, and meters.
+Each lane's header has the same M, S and R as the mixer, and meters.
 
 | To | Do |
 |---|---|
 | go to a position | click the ruler at the top. Not while recording. |
 | scroll along the time | Shift + wheel, ← and →, drag with the middle mouse button or one finger, or drag the bar at the bottom |
-| change the mix of the take (TAKE, section 8) | click a clip: the page goes to TAKE |
 | scroll the lanes | wheel, or ↑ and ↓ |
 | zoom | Ctrl + wheel, or + and − |
 | see everything | FIT, or the key 0 |
@@ -180,7 +177,7 @@ nothing behind it moves.
 
 | To select | Do |
 |---|---|
-| a clip | click it. The page also switches to TAKE (section 8). |
+| a clip | click it |
 | a track, from start to end | click its header |
 | a range, on one track or several | drag over the lanes. It snaps to the ends of clips, the ends of the take and the playhead. |
 | more of it | Shift + click: up to there. Ctrl + click: one track more or less. |
@@ -232,7 +229,7 @@ What to know:
   released, set it to toggle on the controller.
 - Only control change (CC) messages 0 to 119 work. Notes, pitch bend, 14-bit
   controllers and NRPN do not.
-- R, IN / TAKE and MST cannot be learned in the page.
+- R and MST cannot be learned in the page.
 - There can be 256 bindings.
 
 **Where bindings are stored:** in the session, in `session.json`
@@ -291,21 +288,20 @@ track (R). Click stop to end the take. Space does not stop a recording.
   silence there ([SOUND_CARDS.md](SOUND_CARDS.md)).
 - There is no overdubbing. REC is refused while a take plays.
 
-Each recording makes a new take. Nothing is ever overwritten.
+Each recording makes a new take, which is selected at once. Nothing is ever overwritten.
 
 ## 8. Playback
 
 Choose a take in the arrangement view or in the list of takes on the Session tab. After a
 recording the new take is the selected one. Then click the play button.
 
-**LIVE / TAKE** in the top bar (key **T**) chooses what the mixer and the arrangement
-view show:
+What the controls show (LIVE / TAKE, [section 3](#3-live-input-or-take)):
 
-- **LIVE**: the mixer as it is: your own faders, mutes and solos. MIDI controllers move
-  these, and the next take records them. A take that plays does not move them.
+- **LIVE**: your own faders, mutes and solos. MIDI controllers move these, and the next take
+  records them. A take that plays does not move them.
 - **TAKE**: the mix of the chosen take: the faders, pans, sends, mutes and solos as they
-  were recorded, at the current position. They move while the take plays. Choosing a
-  take or clicking one of its clips switches to TAKE. While you record, the page is on LIVE.
+  were recorded, at the current position. They move while the take plays. While you record,
+  the controls are the live ones.
 
 In TAKE you can change the take:
 
@@ -315,17 +311,18 @@ In TAKE you can change the take:
 - Changes are kept with the take (`mix.json`). The recording itself is not changed.
 - **BACK TO RECORDED** takes all changes of the take back. For a single one, right-click
   the control and choose "Back to the recorded value".
-- R, MST, PRE / POST and IN / TAKE are not part of a take. Change them in LIVE.
+- R, MST and PRE / POST are not part of a take. Change them in LIVE.
 
 What you hear:
 
 - The take plays through the mixer, with its buses and master.
 - **AUTOMATION** on: you hear the take with its own mix, the one TAKE shows. After the
   stop you hear your live mix again.
-- If you move a control in LIVE or on a controller while such a take plays, LIVE has it
-  at once. You hear it when the take has stopped. This is also true for the master.
+- If you move a MIDI controller while such a take plays, LIVE has it at once. You hear it
+  when you are back in LIVE. This is also true for the master.
 - **AUTOMATION** off: the take plays through the live mix, and you hear every move there
-  at once. The changes made in TAKE are not heard. The switch counts from the next play or seek.
+  at once. The changes made in TAKE are not heard. The switch counts from the next play or seek. The controls on the page are still the
+  take's: move the live mix with a controller, or in LIVE before you play.
 - Nothing you do during playback is recorded.
 - Play stops at the end of the take. It does not go on with the next take.
 - A take with another sample rate than the engine's is refused.

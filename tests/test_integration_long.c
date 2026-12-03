@@ -532,6 +532,7 @@ BM_TEST(hours_through_the_whole_daemon)
     BM_REQUIRE(ir_read_model(&r, m));
     ir_cc_table(&r);
     BM_CHECK_EQ_U(m->n_mappings, r.n_cc);
+    BM_CHECK_EQ_I(bm_app_take_select(r.app, 1), BM_OK);
     bm_app_get_transport(r.app, &ti);
     BM_CHECK_EQ_U(ti.take, 1);
     BM_CHECK_EQ_U(ti.take_length, frames);

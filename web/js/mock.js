@@ -67,7 +67,7 @@ export class MockServer {
       { take: 2, start_ms: Date.now() - 25 * 3600e3, length: 48000 * (11 * 3600 + 1834), sample_rate: 48000, tracks: 8, recording: false, recovered: true },
       { take: 3, start_ms: Date.now() - 3 * 3600e3, length: 44100 * 61, sample_rate: 44100, tracks: 2, recording: false, recovered: false },
     ] : [];
-    this.tr = { state: "stopped", frame: 0, take: session ? 2 : 0, length: session ? this.takes[1].length : 0, recording_take: 0, automation: true };
+    this.tr = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, automation: true };
     this.edits = new Map();                 // take -> Map(key -> value): changes to its mix
     this.sessions = [
       { name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, mtime_ms: Date.now() - 3 * 3600e3 },
@@ -149,7 +149,10 @@ export class MockServer {
 
   // ---- messages
 
-  #transport() { return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate }; }
+  #transport() {
+    for (const t of this.state.tracks) t.source = this.tr.take && this.tr.state !== "recording" ? "take" : "live";
+    return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate };
+  }
   // The mix of the selected take: an invented recording (#recorded) and the edits.
   #takeMix() {
     const edits = this.#edits(), keys = new Set([...edits.keys(), ...(this.tr.take ? stateValues(this.state).keys() : [])].filter(isTakeKey));
@@ -216,7 +219,7 @@ export class MockServer {
     let sum = 0, k = 0;
     heard.forEach((s, i) => {
       const beat = 0.5 + 0.5 * Math.abs(Math.sin(t * (1.1 + (i % 7) * 0.37) + i)) ** 6, hit = Math.random() < 0.004 ? 1.6 : 1;
-      const dead = !s.input.device && s.source === "live";
+      const dead = s.source === "live" ? !s.input.device : this.tr.state !== "playing";
       const amp = dead ? 0 : Math.min(1, beat * (0.25 + ((i * 7) % 10) / 14) * (0.8 + 0.2 * Math.random()) * hit);
       const on = !s.mute && (!solo || s.solo), out = on ? amp * gain(s.gain) : 0, th = ((s.pan + 1) * Math.PI) / 4;
       levels[k++] = peakToLevel(amp);
@@ -264,8 +267,9 @@ export class MockServer {
       put = (x) => { if (p === "send") d.level = x; else d.pre = !!x; };
     } else {
       if (!PARAMS[target.t].includes(p)) throw new Fail("invalid", `a ${target.t} has no ${p}`);
-      now = p === "source" ? Number(strip.source === "take") : Number(strip[p]);
-      put = (x) => { strip[p] = p === "source" ? (x ? "take" : "live") : p === "gain" || p === "pan" ? x : !!x; };
+      if (p === "source") throw new Fail("invalid", "the source follows the selected take (take.select)");
+      now = Number(strip[p]);
+      put = (x) => { strip[p] = p === "gain" || p === "pan" ? x : !!x; };
     }
     const val = p === "gain" || p === "send" ? clamp(asked, -60, 12) : p === "pan" ? clamp(asked, -1, 1) : asked ? 1 : 0;
     if (val === now) return;
@@ -435,8 +439,8 @@ export class MockServer {
     "take.select": (m) => {
       this.#stopped();
       const t = this.takes.find((x) => x.take === m.take);
-      if (!t) throw new Fail("not_found", `no take ${m.take}`);
-      Object.assign(this.tr, { take: t.take, length: t.length, frame: 0 });
+      if (!t && m.take) throw new Fail("not_found", `no take ${m.take}`);
+      Object.assign(this.tr, { take: t?.take ?? 0, length: t?.length ?? 0, frame: 0 });
       this.#broadcast(this.#transport());
       this.#broadcast(this.#takeMix());
     },
@@ -516,7 +520,7 @@ export class MockServer {
       if (!s) throw new Fail("not_found", `${m.dir} is not a session`);
       this.state.session = { open: true, name: s.name, dir: s.dir };
       this.takes = [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
-      Object.assign(this.tr, { take: 1, length: this.takes[0].length, frame: 0 });
+      Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
       this.edits.clear();
       this.#changed();
       this.#broadcast(this.#midi());

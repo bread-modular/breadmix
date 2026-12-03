@@ -1,37 +1,39 @@
-// LIVE / TAKE: which of the two mixes the page shows and edits.
+// LIVE / TAKE: with no take selected the page is LIVE, with one it is in that take.
 //
-// LIVE is the mixer itself: what the inputs go through, what the controllers move and what the
-// next take records.  TAKE is the mix of the selected take: the recorded faders, pans, sends,
-// mutes and solos at the transport's position, and the edits made to them afterwards.  The
-// choice is this page's alone; what is heard is the transport's business.
+// LIVE is the mixer and nothing else: the tracks are their inputs.  In a take the tracks are
+// what was recorded, and the controls are the take's mix: the recorded faders, pans, sends,
+// mutes and solos at the transport's position, and the edits made to them afterwards.  A take
+// that is being recorded is selected too, but its mix is the live one: that is what it records.
+//
+// The selection is the daemon's (take.select; 0 = none), so every page is in the same mode.
 
 import { $, setText, setTitle } from "./ui.js";
 
 export class Modes {
   constructor(app) {
     this.app = app;
+    this.last = 0;                                   // the take that was selected before LIVE
     $("modeLive").onclick = () => this.show("live");
     $("modeTake").onclick = () => this.show("take");
     $("takeReset").onclick = () => app.run("take.reset", {}, "Back to the recorded mix");
     this.update();
   }
 
-  get current() { return this.app.store.mode; }
-  get possible() { const t = this.app.store.transport; return t.take > 0 && t.state !== "recording"; }
+  // The selected take; while recording, the new one.
+  get selected() { const t = this.app.store.transport; return t.state === "recording" ? t.recording_take : t.take; }
+  get current() { return this.selected ? "take" : "live"; }
   toggle() { this.show(this.current === "live" ? "take" : "live"); }
+  // What TAKE goes to: the take from before, or the newest.
+  #back() {
+    const list = this.app.store.takes.filter((k) => !k.recording).map((k) => k.take);
+    return list.includes(this.last) ? this.last : Math.max(0, ...list);
+  }
 
-  show(mode) {
-    const { store, client, controls } = this.app;
-    if (mode === "take" && !this.possible) mode = "live";
-    if (mode !== store.mode) {
-      document.activeElement?.closest?.(".vbox")?.querySelector("input").blur();      // what is being typed belongs to the mix it was typed in
-      client.letGo();
-      store.mode = mode;
-      controls.refreshAll();
-      this.app.mixer.solo();
-      this.app.arrange.dirty = true;
-    }
-    this.update();
+  async show(mode) {
+    const { store, run } = this.app;
+    if (mode === this.current || store.transport.state !== "stopped") return;
+    if (mode === "live") await run("take.select", { take: 0 }, "Live");
+    else if (this.#back()) await this.openTake(this.#back());
   }
 
   // A take was chosen: it is the one that plays, and its mix is shown.
@@ -39,21 +41,36 @@ export class Modes {
     const { store, run } = this.app;
     if (take !== store.transport.take && !(await run("take.select", { take }, "Take"))) return false;
     for (let i = 0; i < 40 && store.transport.take !== take; i++) await new Promise((r) => setTimeout(r, 25));      // the ack comes before the `transport`
-    this.show("take");
-    return true;
+    return store.transport.take === take;
+  }
+
+  // Whose values the controls show.
+  #values(mode) {
+    const { store, client, controls, mixer, arrange } = this.app;
+    if (mode === store.mode) return;
+    document.activeElement?.closest?.(".vbox")?.querySelector("input").blur();      // what is being typed belongs to the mix it was typed in
+    client.letGo();
+    store.mode = mode;
+    controls.refreshAll();
+    mixer.solo();
+    arrange.dirty = true;
   }
 
   // After every message that says something about the transport, the takes or the take's mix.
   update() {
-    const { store } = this.app, t = store.transport;
-    if (store.mode === "take" && !this.possible) { this.show("live"); return; }
-    const on = store.mode === "take", n = store.edited.size;
+    const { store, views } = this.app, t = store.transport, live = this.current === "live", rec = t.state === "recording", n = store.edited.size;
+    if (t.take) this.last = t.take;
+    const on = !live && !rec;
+    this.#values(on ? "take" : "live");
+    if (store.state) views.mode(live, rec);          // not before the daemon has said what is selected
     document.body.classList.toggle("takemode", on);
-    for (const [id, sel] of [["modeLive", !on], ["modeTake", on]]) { $(id).classList.toggle("sel", sel); $(id).setAttribute("aria-pressed", sel); }
-    setText($("modeTake"), t.take ? `TAKE ${t.take}` : "TAKE");
-    $("modeTake").disabled = !this.possible;
-    setTitle($("modeTake"), t.state === "recording" ? "Recording: the live mix is what is recorded"
-      : t.take ? `The mix of take ${t.take}: as recorded, with your changes (T)` : "No take is selected");
+    for (const [id, sel] of [["modeLive", live], ["modeTake", !live]]) { $(id).classList.toggle("sel", sel); $(id).setAttribute("aria-pressed", sel); }
+    $("modeLive").disabled = t.state !== "stopped";
+    setTitle($("modeLive"), rec ? "Can't go to LIVE while recording: stop first" : t.state === "playing" ? "Can't go to LIVE while playing: stop first"
+      : "The mixer with the live inputs (T)");
+    $("modeTake").disabled = live && !this.#back();
+    setTitle($("modeTake"), rec ? `Take ${t.recording_take} is being recorded` : !live ? `Take ${t.take}: as recorded, with your changes (T)`
+      : this.#back() ? `Back to take ${this.#back()} (T)` : "There is no take yet");
     $("takeBar").hidden = !on;
     if (!on) return;
     setText($("takeBarText"), n ? `Take ${t.take}: ${n} change${n === 1 ? "" : "s"} to the recorded mix` : `Take ${t.take}: the recorded mix`);

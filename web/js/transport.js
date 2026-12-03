@@ -50,7 +50,7 @@ export class Transport {
     $("rec").disabled = t.state !== "stopped";
     $("play").disabled = rec || !t.take;
     $("toStart").disabled = !this.canSeek;
-    setTitle($("play"), t.take ? `Play take ${t.take} (Space)` : "Play (Space): there is no take");
+    setTitle($("play"), t.take ? `Play take ${t.take} (Space)` : "Play (Space): no take is selected");
     $("take").disabled = t.state !== "stopped";
     $("takeDel").disabled = t.state !== "stopped" || !t.take;
     $("auto").classList.toggle("on", t.automation);
@@ -64,10 +64,10 @@ export class Transport {
   }
 
   takes() {
-    const { takes, transport: t } = this.app.store, list = takes.map((x) => [x.take, takeLabel(x), x.recording]);
-    if (!t.take) list.unshift([0, takes.length ? "Choose a take" : "No takes"]);
-    else if (!takes.some((x) => x.take === t.take)) list.push([t.take, `Take ${t.take}`]);
-    fillSelect($("take"), list, t.take);
+    const { takes, transport: t } = this.app.store, list = takes.map((x) => [x.take, takeLabel(x), x.recording]), chosen = t.state === "recording" ? t.recording_take : t.take;
+    if (!chosen) list.unshift([0, takes.length ? "Choose a take" : "No takes"]);
+    else if (!takes.some((x) => x.take === chosen)) list.push([chosen, `Take ${chosen}`]);
+    fillSelect($("take"), list, chosen);
   }
 
   status() {

@@ -211,7 +211,12 @@ int bm_app_seek_timeline(bm_app *app, bm_frames_t timeline_frame);
 /* Chooses the take to play (and to show) and moves to its start; while
  * playing, playback continues there.  Not while recording.  Works without a
  * running engine, and with a take of another sample rate: bm_app_play is
- * what refuses those.  BM_ERR_NOT_FOUND when there is no such take. */
+ * what refuses those.  BM_ERR_NOT_FOUND when there is no such take.
+ *
+ * 0 selects no take: LIVE.  Only from a stop (BM_ERR_STATE).  Every track is
+ * its input in LIVE and while recording, and the take otherwise: nobody else
+ * sets BM_PARAM_SOURCE (bm_app_set_param: BM_ERR_INVALID).  A session opens
+ * in LIVE; a take that was recorded is selected. */
 int bm_app_take_select(bm_app *app, uint32_t take_number);
 
 /*

@@ -166,7 +166,7 @@ reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
   frames. `outputs` is the number of output channels of the master device.
 - `input.device` `""` = the track has no input. A stereo track takes
   `channel` and `channel + 1`.
-- `source`: `"live"` or `"take"`.
+- `source`: `"live"` or `"take"`; it follows the selected take (5.4).
 - Every track has one `sends` entry per bus, in bus order.
 
 ### 4.3 `param`
@@ -189,7 +189,7 @@ One parameter changed (`BM_APP_EVT_PARAM`).
 | `send` | track, with `bus` | dB |
 | `send_pre` | track, with `bus` | 0 post-fader / 1 pre-fader |
 | `to_master` | track | 0 / 1 |
-| `source` | track | 0 live / 1 take |
+| `source` | track | 0 live / 1 take; only from the daemon, a client's is `invalid` |
 | `arm` | track | 0 / 1 |
 
 `v` is always a number in `param` messages (booleans appear only in
@@ -229,7 +229,7 @@ every meter frame.
 - `frame`: take frame; while stopped, where play would start. While
   playing: where this play started (the running position is
   `transport_frame` of the meter frames, section 6).
-- `take`: the selected take's number, `0` = none; `length` its frames.
+- `take`: the selected take's number, `0` = none (LIVE); `length` its frames.
 - `recording_take`: the number of the take being recorded, else `0`.
 - `automation`: whether a take is heard with its automation (4.3).
 - `take_start`: where frame 0 of `take` (while recording: of
@@ -543,13 +543,13 @@ that follows a command shows the wanted state at once.
   goes on with that take from its start. It also works while the engine is
   stopped, and for a take of another sample rate: the selected take is the one
   the arrangement view shows (9.6). `transport.play` refuses those.
-- A track plays the take only where its `source` is `take` (4.3) and the
-  take has a file for it; a track on `live` is heard live at all times,
-  also while a take plays. Throwing the switch crossfades over 10 ms.
-- **If no track's `source` is `take`** when a play starts from a stop, the
-  daemon switches every track the take has a file for to `take` and back to
-  `live` when the transport has stopped. Each switch is a `param` with `src`
-  `"internal"`. A switch set by a client meanwhile stays as set.
+- `take.select` with `take` 0 selects none: LIVE. Only with the transport
+  stopped, else `state`. A session opens with no take selected; a take that
+  was recorded is selected when it is finished.
+- **Every track's `source` is `live` while no take is selected and while
+  recording, else `take`.** The daemon switches them, each as a `param` with
+  `src` `"internal"`, crossfading over 10 ms. A track on `take` is silent
+  unless the take plays and has a file for it.
 - A track file that is missing, damaged or shorter than the take plays as
   silence where there is nothing; a `notice` names the first such file when
   the take is selected. A read error or a disk that is too slow gives

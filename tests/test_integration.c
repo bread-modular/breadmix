@@ -175,14 +175,14 @@ BM_TEST(record_play_quit_open_play)
     BM_CHECK_EQ_U(m->n_buses, 3);
 
     /* ---- played back: the mix that was heard ---- */
-    BM_CHECK_EQ_U(sources_on_take(&r, m), 0);
+    BM_CHECK_EQ_U(sources_on_take(&r, m), TRACKS);                       /* the new take is selected */
     BM_CHECK_EQ_I(bm_app_seek(r.app, 0), BM_OK);
     BM_REQUIRE(ir_steps(&r, 16));
     r.tap_mode = IR_TAP_COMPARE;
     BM_CHECK_EQ_I(bm_app_play(r.app, BM_FRAME_NOW), BM_OK);
     BM_CHECK_EQ_I(bm_app_record(r.app), BM_ERR_STATE);                 /* no overdubbing */
-    /* nobody threw a switch: the recorded tracks listen to the take by themselves */
-    BM_CHECK_EQ_U(sources_on_take(&r, m), TRACKS - 1);
+    BM_CHECK_EQ_U(sources_on_take(&r, m), TRACKS);
+    BM_CHECK_EQ_I(bm_app_take_select(r.app, 0), BM_ERR_STATE);           /* no LIVE while it plays */
     BM_REQUIRE(play_runs(&r));
     play_on(&r, frames, TAKE_BLOCKS + 64);
     BM_REQUIRE(ir_step_until(&r, ir_is_stopped, NULL, 4000));
@@ -190,9 +190,15 @@ BM_TEST(record_play_quit_open_play)
     BM_CHECK_EQ_U(r.differ, 0);
     BM_CHECK_EQ_U(r.unaligned, 0);
     const uint64_t whole = r.checked;
-    /* and the room is heard again */
+    /* LIVE: the room is heard again */
     BM_REQUIRE(ir_steps(&r, 8));
+    BM_CHECK_EQ_U(sources_on_take(&r, m), TRACKS);
+    BM_CHECK_EQ_I(bm_app_take_select(r.app, 0), BM_OK);
     BM_CHECK_EQ_U(sources_on_take(&r, m), 0);
+    bm_app_get_transport(r.app, &ti);
+    BM_CHECK_EQ_U(ti.take, 0);
+    BM_CHECK_EQ_I(bm_app_take_select(r.app, 1), BM_OK);
+    BM_CHECK_EQ_U(sources_on_take(&r, m), TRACKS);
     bm_app_get_transport(r.app, &ti);
     BM_CHECK_EQ_U(ti.frame, 0);                                          /* back at the start */
 
@@ -258,7 +264,11 @@ BM_TEST(record_play_quit_open_play)
     BM_CHECK(m->tracks[1].mute);
     BM_CHECK(!m->tracks[TRACKS - 1].rec_arm);
     bm_app_get_transport(r.app, &ti);
-    BM_CHECK_EQ_U(ti.take, 1);                                           /* the newest take is chosen */
+    BM_CHECK_EQ_U(ti.take, 0);                                           /* a session opens in LIVE */
+    BM_CHECK_EQ_U(sources_on_take(&r, m), 0);
+    BM_CHECK_EQ_I(bm_app_take_select(r.app, 1), BM_OK);
+    bm_app_get_transport(r.app, &ti);
+    BM_CHECK_EQ_U(ti.take, 1);
     BM_CHECK_EQ_U(ti.take_length, frames);
     /* the controller is still bound */
     BM_REQUIRE(ir_send_cc(&r, 0, 127));
