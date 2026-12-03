@@ -36,6 +36,7 @@ typedef struct alsa_dev_desc {
     char name[BM_NAME_LEN];
     bool has_capture;
     bool has_playback;
+    bool forbidden;            /* this user may not open the card's devices */
 } alsa_dev_desc;
 
 /* What an open stream can do. */

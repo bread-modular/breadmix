@@ -811,9 +811,20 @@ static void probe_device(const alsa_io *io, const alsa_dev_desc *desc, bm_audio_
     alsa_caps cc, pc;
     memset(&cc, 0, sizeof cc);
     memset(&pc, 0, sizeof pc);
-    int rc_c = desc->has_capture ? probe_stream(io, desc->id, ALSA_CAPTURE, &cc) : BM_ERR_NOT_FOUND;
-    int rc_p = desc->has_playback ? probe_stream(io, desc->id, ALSA_PLAYBACK, &pc)
-                                  : BM_ERR_NOT_FOUND;
+    int rc_c = !desc->has_capture ? BM_ERR_NOT_FOUND
+               : desc->forbidden  ? BM_ERR_ACCESS
+                                  : probe_stream(io, desc->id, ALSA_CAPTURE, &cc);
+    int rc_p = !desc->has_playback ? BM_ERR_NOT_FOUND
+               : desc->forbidden   ? BM_ERR_ACCESS
+                                   : probe_stream(io, desc->id, ALSA_PLAYBACK, &pc);
+    /* The device list has one flag for "opening it will fail"; why is in
+     * the name when another program is not the reason, as the MIDI ports
+     * say it. */
+    if (rc_c == BM_ERR_ACCESS || rc_p == BM_ERR_ACCESS) {
+        char full[BM_NAME_LEN + 20];
+        snprintf(full, sizeof full, "%s (no permission)", di->name);
+        bm_strlcpy(di->name, full, sizeof di->name);
+    }
 
     if (rc_c == BM_OK) di->in_channels = (uint16_t)(cc.ch_max > BM_MAX_INPUTS ? BM_MAX_INPUTS : cc.ch_max);
     if (rc_p == BM_OK) di->out_channels = (uint16_t)(pc.ch_max > BM_MAX_OUTPUTS ? BM_MAX_OUTPUTS : pc.ch_max);

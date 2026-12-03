@@ -958,11 +958,22 @@ BM_TEST(kernel_enumerate)
     BM_CHECK((di[2].flags & BM_AUDIO_DEV_BUSY) != 0);
     BM_CHECK(strstr(di[2].name, "no permission") == NULL);
 
+    /* a card this user may not open says so in its name: "busy" alone
+     * would send the user looking for another program */
+    atomic_store(&cards[3].forbidden, true);
+    n = b->vt->enumerate(b, di, 8);
+    BM_REQUIRE(n == 4);
+    BM_CHECK(strcmp(di[3].id, "alsa:Shut:0") == 0);
+    BM_CHECK((di[3].flags & BM_AUDIO_DEV_BUSY) != 0);
+    BM_CHECK(strstr(di[3].name, "(no permission)") != NULL);
+
     /* and opening them gives the errors the page has words for */
     probe p;
     probe_init(&p, 256, 0, false);
     bm_audio_config cfg = make_cfg(&p, 256, "alsa:Taken:0");
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, NULL), BM_ERR_BUSY);
+    cfg = make_cfg(&p, 256, "alsa:Shut:0");
+    BM_CHECK_EQ_I(b->vt->open(b, &cfg, NULL), BM_ERR_ACCESS);
     cfg = make_cfg(&p, 256, "alsa:Nowhere:0");
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, NULL), BM_ERR_NOT_FOUND);
     cfg = make_cfg(&p, 256, "alsa:Eight:0");

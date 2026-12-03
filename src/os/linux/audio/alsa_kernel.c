@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -169,13 +170,105 @@ static bool pcm_exists(int ctl, int device, int stream, struct snd_pcm_info *inf
     return g_sys->ioctl(ctl, SNDRV_CTL_IOCTL_PCM_INFO, info) == 0;
 }
 
+/* A small text file as a string; false when it cannot be read. */
+static bool read_text(const char *path, char *buf, size_t len)
+{
+    int fd = g_sys->open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    size_t n = 0;
+    for (;;) {
+        long k = g_sys->read(fd, buf + n, len - 1 - n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k <= 0) break;
+        n += (size_t)k;
+        if (n == len - 1) break;
+    }
+    g_sys->close(fd);
+    buf[n] = '\0';
+    return n > 0;
+}
+
+/* The id of a card whose control device we may not open: /proc/asound says. */
+static bool forbidden_card_id(int card, char *id, size_t len)
+{
+    char path[48];
+    snprintf(path, sizeof path, "/proc/asound/card%d/id", card);
+    if (!read_text(path, id, len)) return false;
+    id[strcspn(id, "\r\n")] = '\0';
+    return id[0] != '\0';
+}
+
+/*
+ * A card this user has no permission for (not in the group `audio`, and no
+ * session at the machine that logind gave the devices to: a login over
+ * ssh, a service).  Its control device cannot be asked, but /proc/asound
+ * is readable by everybody, so the card is listed all the same, marked:
+ * "no sound card found" would send the user looking for a missing driver.
+ * /proc/asound/pcm has one line per device:
+ *     01-00: ALC287 Analog : ALC287 Analog : playback 1 : capture 1
+ */
+static int list_forbidden(int card, alsa_dev_desc *out, int max, int n)
+{
+    static atomic_uint warned;
+    char card_id[20];
+    if (!forbidden_card_id(card, card_id, sizeof card_id)) return 0;
+    if (!(atomic_fetch_or(&warned, 1u << card) & (1u << card)))
+        bm_log(BM_LOG_WARN,
+               "alsa: no permission to open the sound card \"%s\" (/dev/snd/controlC%d): the user "
+               "has to be in the group \"audio\" or logged in at the machine itself",
+               card_id, card);
+
+    char *text = malloc(8192);
+    if (!text) return 0;
+    int found = 0;
+    if (read_text("/proc/asound/pcm", text, 8192)) {
+        for (char *line = text; line && *line;) {
+            char *next = strchr(line, '\n');
+            if (next) *next++ = '\0';
+            int c = -1, dev = -1, used = 0;
+            if (sscanf(line, "%d-%d:%n", &c, &dev, &used) == 2 && c == card && used > 0) {
+                /* the second field is the device's name */
+                char name[40] = "";
+                const char *f = strchr(line + used, ':');
+                if (f) {
+                    f++;
+                    while (*f == ' ') f++;
+                    size_t len = strcspn(f, ":");
+                    while (len && f[len - 1] == ' ') len--;
+                    if (len >= sizeof name) len = sizeof name - 1;
+                    memcpy(name, f, len);
+                    name[len] = '\0';
+                }
+                if (n + found < max) {
+                    alsa_dev_desc *d = &out[n + found];
+                    memset(d, 0, sizeof *d);
+                    snprintf(d->id, sizeof d->id, "alsa:%s:%d", card_id, dev);
+                    char full[96];
+                    snprintf(full, sizeof full, "%s: %s", card_id, name);
+                    bm_strlcpy(d->name, full, sizeof d->name);
+                    d->has_capture = strstr(line + used, ": capture") != NULL;
+                    d->has_playback = strstr(line + used, ": playback") != NULL;
+                    d->forbidden = true;
+                }
+                found++;
+            }
+            line = next;
+        }
+    }
+    free(text);
+    return found;
+}
+
 static int kernel_list(void *ctx, alsa_dev_desc *out, int max)
 {
     (void)ctx;
     int n = 0;
     for (int card = 0; card < MAX_CARDS; card++) {
         int ctl = open_control(card);
-        if (ctl < 0) continue;
+        if (ctl < 0) {
+            if (errno == EACCES || errno == EPERM) n += list_forbidden(card, out, max, n);
+            continue;
+        }
         struct snd_ctl_card_info ci;
         memset(&ci, 0, sizeof ci);
         if (g_sys->ioctl(ctl, SNDRV_CTL_IOCTL_CARD_INFO, &ci) != 0) {
@@ -228,7 +321,11 @@ static int resolve_id(const char *id, int *card_out, int *dev_out)
     for (int card = 0; card < MAX_CARDS; card++) {
         int ctl = open_control(card);
         if (ctl < 0) {
-            if (errno == EACCES || errno == EPERM) rc = BM_ERR_ACCESS;
+            /* not ours to ask: is it the card that is meant? */
+            char cid[20];
+            if ((errno == EACCES || errno == EPERM) && forbidden_card_id(card, cid, sizeof cid) &&
+                strlen(cid) == len && memcmp(cid, card_id, len) == 0)
+                return BM_ERR_ACCESS;
             continue;
         }
         struct snd_ctl_card_info ci;
