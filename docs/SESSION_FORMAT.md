@@ -57,16 +57,18 @@ directory that contains the file.
 3. **While recording**, every 2 seconds (the recorder's flush interval) each
    track file's header is rewritten with the sizes so far and the file is
    synced; the automation log is synced on the same schedule.
-4. **At a clean stop**: track files finalised (section 5.3), log closed,
-   `automation.mid` written, everything synced, and last of all `RECORDING`
-   removed and the directory synced.
+4. **At a clean stop**: log closed and synced, track files finalised
+   (section 5.3) and synced, and last of all `RECORDING` removed and the
+   directory synced. `automation.mid` is written after that, from the
+   finished log: it can be made again at any time, so a take without it is
+   complete.
 
 5. **A take the recorder had to end early** (the disk ran low, or a write
    failed) is finalised by the recorder itself, at once: every track file
    is cut to the length all of them share and closed as in 4. When the
    control side then stops the take the marker is removed as usual; the
    take is complete, only shorter than what was played (the automation log
-   may hold events past its end, which a reader ignores). Only if closing
+   is cut at the same frame). Only if closing
    the files failed as well does the marker stay, and the take is repaired
    the next time the session is opened.
 
@@ -304,9 +306,23 @@ Rules:
   frame number. To find the state at frame *F* a reader goes to the last key
   frame group at or before *F* and applies the records up to *F*. Because
   records are fixed-size and ordered, the group is found by binary search.
+  At a clean stop the groups stand at every interval up to the end of the
+  take. A crash may leave the last ones out, and a reader must not count on
+  them: it takes the last group there is at or before *F*.
+- **Frame 0.** The key frame at frame 0 is written before the recording
+  starts. Faders that moved in the meantime are in ordinary records at
+  frame 0 behind it. The state at frame 0 is therefore the key frame *and*
+  the records at frame 0, like at any other frame.
 - Only changes made while recording are logged, as they are applied by the
   realtime thread (PROTOCOL sources `ui`, `midi`); replayed automation is
-  not logged.
+  not logged. Every change is one record: several moves of one fader
+  within a block are several records with the same frame, the last one
+  counts.
+- A change that repeats the value a parameter has is not a change.
+- **Overload.** When the writer cannot keep up, changes are dropped and
+  counted (`queues.automation_dropped`, a notice at the end of the take).
+  The newest value of every parameter concerned is logged as soon as there
+  is room, stamped with the frame at that moment.
 - Strips are named by id. An event for a strip that no longer exists is
   skipped on replay.
 - A record whose flags byte has bit 7 clear is not a record: the file ends
@@ -324,6 +340,13 @@ programs; BreadMix itself never reads it.
 - Then one MIDI track per strip that has events, in the order tracks, buses,
   master, each with a track name event (`FF 03`) carrying the strip's name.
   All events are on MIDI channel 1.
+- **The table below holds for every parameter, whether it has a MIDI
+  mapping or not.** The controller a fader was moved with (or that it was
+  moved with the mouse) does not appear in the file: the controllers are
+  always the ones of the table, each strip on its own MIDI track.
+- To line up with the audio, import the file at the start of the take in a
+  project at 120 BPM (or let the program take the tempo from the file). The
+  error is at most half a tick, 0.26 ms.
 - Names and the order of the buses are not in the log (it holds ids). They
   come from the session model given to `bm_automation_export_mid`: at stop
   that is the model the take was recorded with. A strip the model no longer
@@ -363,8 +386,10 @@ touched.
 4. `automation.bmal`, if present and its header is valid: cut the file to
    `64 + 24 × floor((size − 64) ÷ 24)` bytes; then, scanning from the end,
    drop every record that is not valid (flags bit 7 clear), whose frame is
-   `≥ L`, or whose frame is smaller than its predecessor's; cut the file
-   there and sync. If the header is not valid the log is renamed
+   `≥ L`, or whose frame is smaller than its predecessor's; then, scanning
+   from the start, cut at the first record that is not valid or whose frame
+   is smaller than its predecessor's (a power cut can leave a hole of zeros
+   between records that did reach the disk); cut the file there and sync. If the header is not valid the log is renamed
    `automation.bmal.damaged` and the take has no automation.
 5. Write `RECOVERED` (atomically): a short text file, for people:
 
@@ -385,8 +410,8 @@ has no effect when repeated or is completed by repeating it. A take that
 ends up with `L = 0` or with no readable track file is left in place (empty
 but valid) and reported.
 
-`automation.mid` is not written by recovery; `bm_automation_export_mid`
-can be run on a repaired take afterwards. The log holds ids, not names, so
+`automation.mid` is not written by recovery; `take.export_midi` (PROTOCOL
+5.4, `bm_automation_export_mid`) makes it for a repaired take afterwards. The log holds ids, not names, so
 an export made later takes the strips' names and the order of the buses
 from the session as it is at that time (section 8).
 

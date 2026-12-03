@@ -250,6 +250,10 @@ afresh each time; it keeps no device cache.
 
 `busy`: another program holds the device now; opening it will fail.
 
+A MIDI port's `name` carries a remark when it is silent: `(in use)`, `(no
+permission)`, `(not working)`. The daemon keeps trying; `devices` comes again
+when that changes.
+
 ### 4.7 `status`
 
 Once a second, and at once when a counter that should stay at zero moves
@@ -388,11 +392,18 @@ settings fails, the old settings are restored and the engine runs on.
 | `transport.set` | `automation` (boolean) | `bm_app_set_automation_replay` | `transport` |
 | `take.select` | `take` | `bm_app_take_select` | `transport` |
 | `takes.get` | — | `bm_session_list_takes` | `takes` (to the asking client) |
+| `take.export_midi` | `take` | `bm_app_take_export_mid` | — |
 
 Errors: `state` (engine not running; recording while playing or playing
 while recording: there is no overdubbing; no session open for `record`),
 `invalid` (`record` with no armed track), `not_found` (no such take, or no
 take selected), `no_space`, `unsupported` (take of another sample rate).
+
+`take.export_midi` writes the take's `automation.mid` again (section 1 of
+this document serves it, SESSION_FORMAT section 7 describes it): for a take
+that recovery repaired or whose export failed. `state` for a take that is
+being recorded or not repaired yet, `not_found` for one that does not exist
+or has no automation. The `ack` comes when the file is complete.
 
 Recording stops by itself, with a `notice`, when the disk is full or fails.
 Playback stops by itself at the end of the take.
@@ -405,10 +416,31 @@ Playback stops by itself at the end of the take.
 | `midi.learn.cancel` | — | `bm_app_midi_learn_cancel` | `midi` |
 | `midi.unmap` | `t`, `id`, `p`, `bus`? | `bm_app_midi_unmap` | `midi` |
 
-The UI offers learn for `gain` and `send`; the server accepts any parameter
-of section 4.3 except `source` and `arm`. Learning a controller that was
-mapped elsewhere moves it; learning a second controller for a parameter
-replaces the first.
+The UI offers learn for `gain`, `send`, `pan`, `mute` and `solo`; the
+server accepts any parameter of section 4.3 except `source` and `arm`.
+
+- **A controller that is mapped elsewhere** moves to the new parameter; the
+  old one loses it. **A parameter that has a mapping** takes the new
+  controller in its place.
+- The controller move that is learned is not applied. From the next move on
+  the parameter follows the controller, *jumping* to its position: there is
+  no pick-up (soft takeover) in v1.
+- **Learn stays armed** until a controller moves, it is cancelled, it is
+  armed for something else, the strip or bus is removed, or another session
+  is opened. A page that goes away does not cancel it.
+- Controllers 120 to 127 are channel mode messages ("all notes off"), not
+  controllers: they are neither learned nor applied. Other messages (notes,
+  pitch bend) are ignored.
+- **Values.** Gain and send follow the fader taper (section 4.1), so a
+  controller at two thirds of its travel shows a fader at two thirds. Pan:
+  0 is −1, 64 the centre, 127 is +1. Switches: 64 and above is on; a button
+  that sends 127 when pressed and 0 when released therefore has to be set
+  to toggle at the controller to work as a switch.
+- A mapping names its port; one with `port` `""` (only possible by editing
+  `session.json`) serves every port without a mapping of its own.
+- Mappings are kept when the device is unplugged and work again when it is
+  back, also under another number. A removed track, bus or send takes its
+  mappings with it.
 
 ### 5.6 Sessions
 

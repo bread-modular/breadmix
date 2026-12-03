@@ -74,7 +74,7 @@ development machine).
 | **disk writer** (`bm-rec`) | high | recorder (c) | ring → RF64 files, header flush, sync | hold anything the audio thread waits for (nothing can: the ring never blocks) |
 | **automation writer** (`bm-auto`) | normal | automation (f) | event queue → `automation.bmal` | |
 | **disk reader** (`bm-play`) | high | playback (g) | RF64 files → ring, automation log → timed queue | |
-| **MIDI** (`bm-midi`) | high | MIDI backend (f) | raw bytes → parser → `bm_app_set_param` | call into the audio thread |
+| **MIDI** (`bm-midi`) | high | MIDI backend (f) | raw bytes → parser → mapping → control queue, through `bm_app` (section 8) | call into the audio thread; wait for an operation in progress |
 | **server** (`bm-http`) | normal | server (d) | HTTP, WebSocket, `bm_app_poll`, meters | block on a slow client |
 | **main** | normal | — | start-up, signals, shutdown | |
 
@@ -99,7 +99,8 @@ Who talks to whom:
 ```
 
 Every arrow into or out of the audio thread is a lock-free SPSC queue. The
-control side (`bm_app`) uses one mutex; the audio thread never sees it.
+control side (`bm_app`) uses mutexes (section 8); the audio thread never sees
+them.
 
 ## 4. Data flow in one picture
 
@@ -338,6 +339,15 @@ realtime entry points with spies at link time).
  server, next poll:         event ─> "param" message to the other clients
 ```
 
+- **The locks of `bm_app`.** `lock` serialises whole operations and may be
+  held for seconds (finishing a take, opening a session). `vlock` covers
+  what a move needs, the strips in the model and the producing end of the
+  control queue, and is held for memory operations only. Everything that
+  changes strips holds both; a move from a MIDI controller takes `vlock`
+  alone, so a hardware fader works on while the rest waits for a disk.
+  `src/engine/app.c` has the exact rules at its head. Measured: 10 µs for
+  the slowest of 900 moves while a take was being started on a disk that
+  took 0.4 s for every sync.
 - **`bm_model`** (`bm_model.h`) is the control side's single source of truth:
   strips, values, routing, MIDI mappings, settings. Plain data, copied whole
   for the `state` message and for `session.json`.
@@ -486,9 +496,14 @@ cards. Details and measurements: `docs/notes/a-alsa.md`.
   the master is an error (`BM_ERR_NOT_FOUND`); without an extra card it
   starts and waits for it.
 
-**MIDI (phase f)**, `src/os/linux/midi/`: raw `read` on
-`/dev/snd/midiC<c>D<d>` with `poll`; every input port is opened and the
-directory is re-scanned for hot-plug. The backend delivers raw bytes; the
+**MIDI (phase f, done)**, `src/os/linux/midi/`: raw `read` on
+`/dev/snd/midiC<c>D<d>`; every input port is opened. One thread sleeps in
+`poll` on the ports, an inotify watch of `/dev/snd` and a wake-up pipe, so it
+costs nothing while nothing moves. A port's id is
+`alsa:<card id>:<device>[:<subdevice>]` with the card's id string, which the
+kernel derives from the device's name: a controller that returns on another
+card number keeps its id. Two identical controllers get ids by the order in
+which they were plugged in (`X`, `X_1`). The backend delivers raw bytes; the
 parser is portable (`bm_midi.h`).
 
 **The dummy backend (phase 1)**: test signals that are a pure function of
@@ -573,10 +588,20 @@ SESSION_FORMAT.md.
 ### 11.3 Automation (phase f)
 
 - **Capture.** `bm_automation_rt_capture` (audio thread) pushes
-  (take frame, message) into a queue; a writer thread appends 24-byte records
-  to `automation.bmal`, by strip id. At take start the value of every
+  (take frame, message) into a queue (131072 places); a writer thread
+  empties it every 20 ms and appends 24-byte records to `automation.bmal`,
+  by strip id; every 2 s it syncs. At take start the value of every
   automatable parameter is written as a key frame at frame 0, and again once
   a minute, so a seek never reads more than a minute of log.
+- **The state at frame 0.** The key frame is written while the take's files
+  are created, and a controller may move meanwhile. At the moment the engine
+  is told to record, `bm_automation_update_start` queues what has changed
+  since, with `vlock` held, so nothing can slip in between.
+- **Overload.** A full queue never blocks: the audio thread notes the newest
+  value of the parameter, counts the change as dropped, and queues the noted
+  values when the queue is half empty again.
+- **Disk errors.** A write that fails is tried again; the queue takes what
+  comes meanwhile. What is lost in the end is counted and said.
 - **Sources.** UI and MIDI changes are captured alike (they arrive through
   the same control queue). Replayed automation is never re-captured.
 - **`.mid` export** on stop: a Standard MIDI File made from the log
@@ -648,7 +673,8 @@ syncs the log and the take directory) → push `BM_CTL_TRANSPORT_RECORD`. **(h)*
 
 **Stop after recording**: push `BM_CTL_TRANSPORT_STOP` → the engine answers
 with `BM_EVT_TRANSPORT` carrying the take length it counted →
-`bm_recorder_stop(length)` → `bm_automation_stop(length)` →
+`bm_automation_stop(length)` (the recorder's length if it ended the take
+early) → `bm_recorder_stop(length)`, which removes the marker, last of all →
 `bm_automation_export_mid` (given the model for names and bus order) →
 select the new take for playback → `BM_APP_EVT_TAKES`. **(h)** run
 the finalising off the server thread; save `session.json`; stop automatically
@@ -666,9 +692,10 @@ mappings to `bm_midi_control`.
 the MIDI module reports the next controller through its sink; `bm_app`
 stores the mapping (one controller per parameter, one parameter per
 controller) and passes the table back with `bm_midi_control_set_mappings`.
-A mapped controller arrives through the sink as
-`bm_app_set_param(..., BM_ORIGIN_MIDI)`: same path as a UI change, so it is
-smoothed, broadcast and recorded as automation alike.
+A mapped controller arrives through the sink and takes the same path as a UI
+change (model, control queue, event), so it is smoothed, broadcast and
+recorded as automation alike; only the first lock is left out (section 8).
+Learn ends when its strip or bus is removed or another session is opened.
 
 ## 14. Module map
 
@@ -684,7 +711,7 @@ wildcard, so nobody needs to edit it.
 | **c** recorder, RF64, recovery | `include/breadmix/bm_recorder.h`, `bm_rf64.h`, `src/recorder/`, `tests/test_rf64*.c`, `tests/test_recorder*.c`, `tests/test_recover*.c` | `src/recorder/recorder_stub.c` |
 | **d** server, JSON, sessions | `include/breadmix/bm_server.h`, `bm_json.h`, `bm_session.h`, `src/server/`, `src/json/`, `src/session/`, `tests/test_json*.c`, `test_session*.c`, `test_http*.c`, `test_ws*.c`, `test_sha1*.c`, `test_base64*.c`, `test_server*.c` | `src/server/server_stub.c`, `src/json/json_stub.c`, `src/session/session_stub.c` |
 | **e** web UI | `web/` | `web/index.html` (placeholder) |
-| **f** MIDI, learn, automation, `.mid` | `include/breadmix/bm_midi.h`, `bm_automation.h`, `src/midi/`, `src/automation/`, `src/os/linux/midi/`, `tests/test_midi*.c`, `tests/test_automation*.c`, `tests/os/linux/test_rawmidi*.c` | `src/midi/midi_stub.c`, `src/automation/automation_stub.c`, `src/os/linux/midi/rawmidi_stub.c` |
+| **f** MIDI, learn, automation, `.mid` (done) | `include/breadmix/bm_midi.h`, `bm_automation.h`, `src/midi/`, `src/automation/`, `src/os/linux/midi/`, `tests/test_midi*.c`, `tests/test_automation*`, `tests/os/linux/test_rawmidi*.c`, `tests/os/posix/test_automation*.c` | — (replaced) |
 | **g** playback | `include/breadmix/bm_playback.h`, `src/playback/`, `tests/test_playback*.c` | `src/playback/playback_stub.c` |
 | **h** integration, soak | `src/engine/`, `src/daemon/`, `include/breadmix/bm_engine.h`, `bm_app.h`, `tests/test_engine.c`, `tests/test_app.c`, `tests/test_integration*.c`, `tests/test_soak*.c`, `tools/`, and from then on the Makefile and the shared headers | — |
 
@@ -799,6 +826,15 @@ What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
   removed); hundreds of `kill -9` runs with recovery; the full-disk tests
   on a real 32 MiB file system. `make test` runs the same test binaries in
   their short form.
+- The MIDI and automation tests: `test_midi_parser` (with a fuzz run),
+  `test_midi_control`, `test_rawmidi` (the Linux thread on named pipes),
+  `test_automation_log`, `test_automation_mid`, `test_midi_e2e` (learn and a
+  take over the real WebSocket), `test_automation_replay` (a replayed log
+  gives the recorded mix bit for bit), `test_automation_kill` (kill -9 and
+  recovery). `test_automation_long` is in `make test-long`: eight hours of
+  5100 moves a second on 51 parameters with the recorder running, every
+  record checked (70 GB on the disk meanwhile); `make test` runs two minutes
+  of it.
 - Tests that write large files use `BM_TEST_TMPDIR` to choose the disk.
 
 ## 17. Decisions taken in phase 1
@@ -852,3 +888,16 @@ Taken in phase b (the mixer):
 18. **Strips fade in** over 10 ms when they are added, the master over 20 ms
     when the engine starts, and a removed bus fades out. A removed track
     does not: see the end of section 5.
+
+Taken in phase f (MIDI and automation):
+
+19. **A controller move takes its own short lock** (section 8) and never
+    waits for an operation in progress.
+20. **Learn and mapping rules** for the edge cases are in PROTOCOL.md, 5.5:
+    the last one learned wins on both sides; no pick-up mode; mute, solo and
+    pan can be learned too, switches are on from 64.
+21. **The `.mid` ignores the mappings**: every parameter has a fixed
+    controller, every strip its own MIDI track (SESSION_FORMAT.md, 7).
+22. **The event log keeps every change**, also several in one block. 24 bytes
+    for each: a session with constant movement on 51 parameters writes 5 % of
+    the size of its audio.
