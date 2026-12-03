@@ -26,10 +26,11 @@
       <button id="time" title="Position (h:mm:ss): click to type one">0:00:00.0</button>
       <input id="timeInput" hidden aria-label="Go to position" autocomplete="off">
       <b id="recTag" hidden></b>
-      <button class="tg" id="auto" title="Automation: playing a take moves the faders as they were moved while recording">AUTOMATION</button>
+      <button class="tg" id="auto" title="Automation: a take is heard with the fader, mute and solo moves it was recorded with; the mixer stays where you have it">AUTOMATION</button>
       <button class="tg" id="learnBtn" title="MIDI learn: click a control, then move a knob or fader on the MIDI controller">LEARN</button>
       <button class="bbtn warn" id="soloOff" hidden>SOLO</button>
     </div>
+    <div class="seg" id="modeSeg" role="group" aria-label="Mix"><button id="modeLive" title="The live mix: what the inputs go through, and what the next take records (T)">LIVE</button><button id="modeTake">TAKE</button></div>
     <div class="seg" id="viewSeg" role="group" aria-label="View"><button id="viewMixer" title="Mixer view (V)">MIXER</button><button id="viewArrange" title="Arrangement view: one take on a timeline (V)">ARRANGE</button></div>
     <span class="bsp"></span>
     <span id="mockTag" hidden title="Test aid: no daemon, no audio. Everything on this page is invented.">MOCK</span>
@@ -43,6 +44,7 @@
   </header>
   <div id="seek" class="off" role="slider" tabindex="0" aria-label="Position in the take"><div id="seekFill"></div><span id="seekTip" hidden></span></div>
   <div id="banner" role="alert" hidden></div>
+  <div id="takeBar" hidden><b id="takeBarText"></b><span id="takeBarHint"></span><button class="mini" id="takeReset" title="Forget every change made to this take's mix: it sounds as it was recorded">BACK TO RECORDED</button></div>
   <main id="mixer" inert>
     <div id="tracks">
       <div class="empty" id="empty" hidden>No tracks yet.<br>Add one, choose its input, arm it.</div>

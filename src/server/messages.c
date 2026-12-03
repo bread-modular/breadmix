@@ -212,6 +212,39 @@ void bm_msg_transport(bm_server *s, const bm_transport_info *t)
     bm_json_end_object(o);
 }
 
+/* The members that tell a value of the take's mix, into the open object. */
+static void put_take_value(bm_json_out *o, const bm_take_value *v)
+{
+    bm_json_put_target(o, v->strip_kind, v->strip_id, v->param, v->bus_id);
+    bm_json_key(o, "v");
+    if (v->source == BM_TAKE_NONE) bm_json_put_null(o);
+    else bm_json_put_float(o, v->value);
+    key_bool(o, "edited", v->source == BM_TAKE_EDITED);
+}
+
+void bm_msg_take_mix(bm_server *s)
+{
+    bm_app_get_take_mix(s->app, s->take);
+    bm_json_out *o = begin(s, "take_mix");
+    key_uint(o, "take", s->take->take);
+    bm_json_key(o, "values");
+    bm_json_begin_array(o);
+    for (uint32_t i = 0; i < s->take->n; i++) {
+        bm_json_begin_object(o);
+        put_take_value(o, &s->take->v[i]);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+    bm_json_end_object(o);
+}
+
+void bm_msg_take_param(bm_server *s, const bm_take_value *v)
+{
+    bm_json_out *o = begin(s, "take_param");
+    put_take_value(o, v);
+    bm_json_end_object(o);
+}
+
 void bm_msg_midi(bm_server *s)
 {
     bm_midi_mapping target;

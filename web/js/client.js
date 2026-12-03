@@ -157,18 +157,25 @@ export class Client {
 
   // ---- parameters
 
+  // Keys in here are those of store.wire(): "@..." is a value of the take's mix.
   #unsettled(key) { const q = this.out.get(key); return !!q && (q.dirty || q.inflight > 0); }
 
   // A control is being touched / was let go.  In between, the daemon's values are not shown.
-  hold(key) { this.held.set(key, (this.held.get(key) || 0) + 1); }
-  release(key) {
+  hold(name) { const key = this.store.wire(name); this.held.set(key, (this.held.get(key) || 0) + 1); }
+  release(name) {
+    const key = this.store.wire(name);
     const n = (this.held.get(key) || 0) - 1;
     if (n > 0) this.held.set(key, n); else this.held.delete(key);
     this.#settle(key);
   }
 
+  // The page changes between the live mix and the take's: a hand that is on a control then has
+  // let go of it (what it had set is still sent).
+  letGo() { const keys = [...this.held.keys()]; this.held.clear(); for (const k of keys) this.#settle(k); }
+
   // Sets a parameter: at once on the page, at most every 30 ms on the wire, the last value always.
-  set(key, v) {
+  set(name, v) {
+    const key = this.store.wire(name);
     this.store.setLocal(key, v);
     let q = this.out.get(key);
     if (!q) this.out.set(key, q = { v, dirty: false, last: -Infinity, timer: 0, inflight: 0 });
@@ -183,8 +190,8 @@ export class Client {
   #flush(key, q) {
     q.dirty = false;
     q.last = performance.now();
-    const seq = ++this.seq;
-    if (!this.#raw(encode("param", { ...keyTarget(key), v: q.v }, seq))) return;
+    const seq = ++this.seq, take = key[0] === "@";
+    if (!this.#raw(encode(take ? "take.param" : "param", { ...keyTarget(take ? key.slice(1) : key), v: q.v }, seq))) return;
     q.inflight++;
     const done = () => { q.inflight--; if (this.out.get(key) === q) this.#settle(key); };
     this.waiting.set(seq, {

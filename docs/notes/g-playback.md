@@ -27,21 +27,20 @@ phases need to know. The description of the design is in ARCHITECTURE.md
 
 ## Decisions
 
-- **A fader that is grabbed while it is replayed** (page or mapped MIDI
-  controller): that one parameter belongs to the user from that moment. The
-  take's later changes of it are dropped until the next play or seek, which
-  begin with the take's values again. Everything else goes on being
-  replayed. No "touch / latch / write" modes: there is no overdubbing, so
-  nothing the user does during a play is recorded.
+- **The take has the mixer, the user has the controls** (changed after the
+  phases; before, the controls followed the take and a grabbed fader left the
+  replay). A control moved during a play is shown at once and heard after the
+  stop: ARCHITECTURE.md, "Automation replay". No "touch / latch / write"
+  modes: there is no overdubbing, so nothing the user does during a play is
+  recorded.
 - **A take at another sample rate than the engine**: refused with
   `unsupported` and a sentence that says why (`take.select`, `play`,
   `seek`). Nothing is converted.
 - **Record during playback**: refused with `state`. Record is accepted only
   from a full stop (also not while a stop is still being carried out); play
   and seek are refused while recording.
-- **Seek while stopped** moves the position *and* the faders: every
-  parameter of the take's log takes the value it has at that place at once.
-  `take.select` is a seek to frame 0 of that take.
+- **Seek while stopped** moves the position and no fader. `take.select` is a
+  seek to frame 0 of that take.
 - **Seek while playing** is stop, locate, play: 10 ms fade-out, the ring is
   refilled, all tracks start on the same frame with a 10 ms fade-in.
 - **End of take**: the transport stops by itself and the position goes back
@@ -131,9 +130,6 @@ the 24 bytes would be the part worth sharing in the integration phase.
   One difference to check: a take that is being recorded, or whose files
   cannot be read, takes no room on my timeline.
 - The playback stand-ins in `test_arrange_rig.c` can go (your note 5).
-- A seek while stopped now sends `param` messages (`src` = `auto`) for the
-  faders that differ at that place: automation lanes and faders agree
-  without a play.
 - `web/js/main.js` has your `?test=1` line (same text) because
   `tests/web/transport.mjs` needs it; `tests/web/README.md` is yours and
   does not list `transport.mjs` yet.
@@ -142,8 +138,8 @@ the 24 bytes would be the part worth sharing in the integration phase.
 
 - Replayed changes reach the engine with `BM_ORIGIN_AUTOMATION` and are not
   handed to `bm_automation_rt_capture`. A controller move during a play
-  (`midi_set_param` → `set_param_v`, `BM_ORIGIN_MIDI`) takes the parameter
-  out of the replay like a move from the page (see Decisions).
+  (`midi_set_param` → `set_param_v`, `BM_ORIGIN_MIDI`) is treated like a move
+  from the page (see Decisions).
 - `app.c` after the rebase onto your merge: the transport functions no
   longer keep a state of their own (`tstate`, `tframe`, `take`, `epoch`,
   `seek_pending` are gone; `a->tp` is all there is). Your block in
@@ -153,16 +149,11 @@ the 24 bytes would be the part worth sharing in the integration phase.
   `finish_take_locked` has both sides: your notices and the copy of the
   model for the `.mid`, my "stopped early" sentence.
 - Your note that "a replayed move that was reported late can have put an
-  older value into the model than the mixer has" has a fix at the root now:
-  `held_*` (under `vlock`, set in `set_param_v`): a report of a replayed
-  change is dropped once the user has moved that parameter. `sync_all_v`
-  before a recording is still there.
-- `replayed_param_locked` and `strips_changed_locked` read and write strip
-  values: the first takes `vlock` for its look-and-write, the second is
-  only called between `structure_begin` and `structure_end`.
-- Soft takeover of a controller after a replay moved its fader is yours;
-  the model has the replayed value, so it should work as it does after a
-  move from the page.
+  older value into the model than the mixer has" no longer applies: replayed
+  moves do not go into the model. `sync_all_v` before a recording is still
+  there.
+- `strips_changed_locked` reads strip values: it is only called between
+  `structure_begin` and `structure_end`.
 
 ## Left for the integration phase
 

@@ -102,6 +102,17 @@ body.recording #seekFill { background: var(--critical); opacity: 1 !important; }
 #seekTip { position: absolute; top: 14px; transform: translateX(-50%); background: var(--surface-3); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; font-size: 11px; font-variant-numeric: tabular-nums; z-index: 8; pointer-events: none; }
 #banner { flex: 0 0 auto; background: var(--critical); color: #fff; font-weight: 600; font-size: 12px; padding: 7px 14px; }
 
+/* ---- the mix of the take (modes.js) */
+#takeBar { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; min-height: 28px; padding: 3px 12px; font-size: 12px; background: color-mix(in srgb, var(--accent) 14%, var(--surface-1)); border-bottom: 1px solid var(--accent-dim); }
+#takeBar b { white-space: nowrap; }
+#takeBarHint { color: var(--text-muted); font-size: 11px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#takeBarHint.warn { color: var(--warning); }
+body.takemode .strip { border-color: color-mix(in srgb, var(--accent-dim) 60%, var(--line)); }
+.mb.edited::before { content: ""; position: absolute; left: 3px; top: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--surface-1); }
+.fader.edited .fthumb::after { background: var(--accent); }
+.knob.edited .kbody { stroke: var(--accent); }
+.vbox.edited input, .aval.edited { color: var(--accent); }
+
 /* ---- the mixer */
 #mixer { flex: 1 1 auto; min-height: 0; display: flex; padding: 10px 0 10px 12px; align-items: stretch; overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 #mixer[inert] { opacity: 0.5; }
@@ -240,8 +251,9 @@ body.fx-open .slots { display: grid; }
 }
 
 /* ---- the arrangement */
-#viewSeg { flex: 0 0 auto; margin-left: 4px; }
-#viewSeg button { height: 22px; font-weight: 600; letter-spacing: 0.04em; }
+#modeSeg, #viewSeg { flex: 0 0 auto; margin-left: 4px; }
+#modeSeg button { font-variant-numeric: tabular-nums; }
+#modeSeg button, #viewSeg button { height: 22px; font-weight: 600; letter-spacing: 0.04em; }
 #arrange { --head-w: 204px; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 #arrange[inert] { opacity: 0.5; }
 #arrTools { display: flex; align-items: center; gap: 5px; flex: 0 0 30px; padding: 0 12px; background: var(--surface-1); border-bottom: 1px solid var(--line); }
@@ -401,13 +413,14 @@ dialog::backdrop { background: #0009; }
 .sesslist .slotrow:hover { border-color: var(--text-muted); }
 
 /* ---- less room: the bar sheds words before numbers */
+@media (max-width: 1400px) { #viewSeg button { font-size: 0; padding: 0 6px; } #viewSeg button::after { font-size: 11px; } #viewMixer::after { content: "MIX"; } #viewArrange::after { content: "ARR"; } #auto { font-size: 0; } #auto::after { content: "AUTO"; font-size: 11px; } #auto, #viewSeg button { display: inline-flex; align-items: center; justify-content: center; text-box: normal; } #modeSeg button { padding: 0 6px; } }
 @media (max-width: 1240px) { #sEngine { display: none; } }
-@media (max-width: 1080px) { #viewSeg button { font-size: 0; padding: 0 6px; } #viewSeg button::after { font-size: 11px; } #viewMixer::after { content: "MIX"; } #viewArrange::after { content: "ARR"; } #auto { font-size: 0; } #auto::after { content: "AUTO"; font-size: 11px; } }
+@media (min-width: 1101px) and (max-width: 1200px) { body.side-open #sCpu, body.side-open #sDrop { display: none; } }
 @media (max-width: 1100px) { .arrcap { display: none; } #arrTools { gap: 4px; } #arrTools .arrsep { margin: 0 1px; } }
-@media (max-width: 1000px) { #take { flex-basis: 110px; width: 110px; } .tg { padding: 0 7px; } .stat { padding: 2px 3px; } }
-@media (max-width: 860px) { #sCpu, #sXrun { display: none; } #auto { font-size: 0; } #auto::after { content: "AUTO"; font-size: 11px; } #toStart { display: none; } #recTag { font-size: 0; padding: 0; } #take { flex-basis: 96px; width: 96px; } }
-@media (max-width: 700px) { #sXrun, #sDrop, #sCpu { display: none; } }
-@media (max-width: 560px) { #sDisk, #take, #mockTag { display: none; } }
+@media (max-width: 1000px) { #sCpu { display: none; } #take { flex-basis: 110px; width: 110px; } .tg { padding: 0 7px; } .stat { padding: 2px 3px; } }
+@media (max-width: 860px) { #sCpu, #sXrun, #sDrop { display: none; } #toStart { display: none; } #recTag { font-size: 0; padding: 0; } #take { flex-basis: 96px; width: 96px; } }
+@media (max-width: 740px) { #learnBtn { display: none; } }
+@media (max-width: 560px) { #takeBarHint { visibility: hidden; } #sDisk, #take, #mockTag { display: none; } }
 @media (max-height: 640px) { .strip { min-height: 300px; } #mixer { overflow-y: auto; } }
 
 /* ---- fingers */

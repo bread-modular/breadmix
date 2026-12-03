@@ -56,6 +56,10 @@ export function paramKey(m) {
   return m.p === "send" || m.p === "send_pre" ? `${strip}:${m.p}:${m.bus}` : `${strip}:${m.p}`;
 }
 
+// What a take has a value of its own for; everything else is the live mixer's alone.
+const TAKE_KEY = /:(gain|pan|mute|solo|send)(:|$)/;
+export const isTakeKey = (key) => TAKE_KEY.test(key);
+
 export function keyTarget(key) {
   const [t, id, p, bus] = key.split(":");
   const m = t === "master" ? { t, p } : { t, id: Number(id), p };

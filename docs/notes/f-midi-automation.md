@@ -41,8 +41,9 @@ This file has what was measured, what was changed elsewhere and what is open.
   `a->model` to something slow, or reads a fader value, needs
   `copy_model_locked`; a push to the control queue is `push_locked` as
   before, or `push_v` with `vlock` held.
-- A MIDI move while a take plays goes to the mixer like any other; the next
-  replayed event of that parameter overrides it. Nothing latches.
+- A MIDI move while a take plays goes into the model like any other. If the
+  take has automation for the parameter it is heard after the stop
+  (ARCHITECTURE.md, "Automation replay").
 
 ## Measurements (development machine, 2026-12-03)
 

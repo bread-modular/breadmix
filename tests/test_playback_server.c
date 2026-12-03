@@ -313,4 +313,84 @@ BM_TEST(deleting)
     teardown(&f);
 }
 
-BM_TEST_MAIN("pb-server", BM_CASE(two_pages_drive_the_transport), BM_CASE(deleting))
+/* The mix of the take as two pages see it (PROTOCOL.md 4.11, 5.4). */
+BM_TEST(two_pages_edit_the_take)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *a = tc_client(f.port), *b = tc_client(f.port);
+    BM_REQUIRE(a && b);
+    char cmd[160];
+
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.select\",\"take\":1"), "ack");
+    bm_json *m = tc_wait(b, "take_mix", 3000);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK_NEAR(tc_num(m, "take"), 1, 0);
+    bm_json_free(m);
+
+    /* An edit: the other page hears of it, the live strip stays. */
+    snprintf(cmd, sizeof cmd, "{\"op\":\"take.param\",\"t\":\"track\",\"id\":%u,\"p\":\"mute\",\"v\":true",
+             (unsigned)f.id[1]);
+    BM_CHECK_STR(tc_result(a, cmd), "ack");
+    m = tc_wait(b, "take_param", 3000);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK_STR(tc_str(m, "t"), "track");
+    BM_CHECK_NEAR(tc_num(m, "id"), f.id[1], 0);
+    BM_CHECK_STR(tc_str(m, "p"), "mute");
+    BM_CHECK_NEAR(tc_num(m, "v"), 1, 0);
+    BM_CHECK(bm_json_bool(tc_path(m, "edited"), false));
+    bm_json_free(m);
+    BM_REQUIRE(tc_ws_text(b, "{\"op\":\"state.get\"}"));
+    m = tc_wait(b, "state", 3000);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK(!bm_json_bool(tc_path(m, "tracks.1.mute"), true));
+    bm_json_free(m);
+    m = tc_wait(b, "take_mix", 3000);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(m, "values")), 1);
+    BM_CHECK_STR(tc_str(m, "values.0.p"), "mute");
+    BM_CHECK(bm_json_bool(tc_path(m, "values.0.edited"), false));
+    bm_json_free(m);
+
+    /* A clamped value comes back to the sender, also the second time. */
+    for (int i = 0; i < 2; i++) {
+        BM_CHECK_STR(tc_result(a, "{\"op\":\"take.param\",\"t\":\"master\",\"p\":\"gain\",\"v\":99"), "ack");
+        m = tc_wait(a, "take_param", 3000);
+        BM_REQUIRE(m != NULL);
+        BM_CHECK_STR(tc_str(m, "t"), "master");
+        BM_CHECK_NEAR(tc_num(m, "v"), 12, 0);
+        bm_json_free(m);
+    }
+
+    /* Taken back: one by one (everyone hears it, v is null: the take of
+     * this test has no automation), and all. */
+    snprintf(cmd, sizeof cmd, "{\"op\":\"take.reset\",\"t\":\"track\",\"id\":%u,\"p\":\"mute\"",
+             (unsigned)f.id[1]);
+    BM_CHECK_STR(tc_result(b, cmd), "ack");
+    m = tc_wait(a, "take_param", 3000);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK(tc_path(m, "v") && bm_json_typeof(tc_path(m, "v")) == BM_JSON_NULL);
+    BM_CHECK(!bm_json_bool(tc_path(m, "edited"), true));
+    bm_json_free(m);
+    BM_CHECK_STR(tc_result(b, cmd), "not_found");
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"take.reset\""), "ack");
+    m = tc_wait(a, "take_mix", 3000);
+    BM_REQUIRE(m != NULL);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(m, "values")), 0);
+    bm_json_free(m);
+
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.param\",\"t\":\"track\",\"id\":999,\"p\":\"mute\",\"v\":1"), "not_found");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.param\",\"t\":\"master\",\"p\":\"gain\""), "bad_request");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"take.param\",\"t\":\"master\",\"p\":\"solo\",\"v\":1"), "invalid");
+    snprintf(cmd, sizeof cmd, "{\"op\":\"take.param\",\"t\":\"track\",\"id\":%u,\"p\":\"arm\",\"v\":1",
+             (unsigned)f.id[1]);
+    BM_CHECK_STR(tc_result(a, cmd), "invalid");
+
+    BM_CHECK(!a->bad && !b->bad);
+    tc_ws_free(a);
+    tc_ws_free(b);
+    teardown(&f);
+}
+
+BM_TEST_MAIN("pb-server", BM_CASE(two_pages_drive_the_transport), BM_CASE(deleting),
+             BM_CASE(two_pages_edit_the_take))

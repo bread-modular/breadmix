@@ -104,7 +104,7 @@ English text for a log or a toast.
 clients stay in step because each receives every change made by the others.
 
 **On connect** the server sends, in this order: `hello`, `state`,
-`transport`, `midi`, `devices`, `status`. After that meter frames start.
+`transport`, `take_mix`, `midi`, `devices`, `status`. After that meter frames start.
 
 ## 4. Server → client
 
@@ -193,17 +193,17 @@ One parameter changed (`BM_APP_EVT_PARAM`).
 | `arm` | track | 0 / 1 |
 
 `v` is always a number in `param` messages (booleans appear only in
-`state`). `src`: `"ui"`, `"midi"`, `"auto"` (replayed automation) or
-`"internal"`.
+`state`). `src`: `"ui"`, `"midi"` or `"internal"`.
 
-`"auto"` comes while a take plays with `automation` on (4.4), and after a
-seek or `take.select` with the transport stopped: every parameter of the
-take's log then takes the value it has at that place, and those that
-changed are sent. A parameter that a page or a MIDI controller moves
-**while it is being replayed** belongs to the user from that moment: no
-`"auto"` follows for it, and the take's later changes of it are not applied,
-until the next `transport.play` or `transport.seek`, which begin with the
-take's values again. The other parameters go on being replayed.
+**These are the values of the live mixer**, and replayed automation never
+changes them: the mix of the take has messages of its own (4.11). While a
+take plays with `automation` on (4.4), its faders, pans, sends, mutes and
+solos are heard, and the values of `state` and `param` stay the user's. A parameter that a page or a MIDI
+controller moves meanwhile is stored and sent to the other clients as
+always, but if the take has automation for it the change is not heard until
+the play ends; then the mixer goes to the values the controls have. A
+parameter the take has no automation for is heard at once. A seek or
+`take.select` with the transport stopped changes no parameter.
 
 The server does **not** send a `param` back to the connection that caused it
 (a fader being dragged must not be fought by its own echo), with one
@@ -231,7 +231,7 @@ every meter frame.
   `transport_frame` of the meter frames, section 6).
 - `take`: the selected take's number, `0` = none; `length` its frames.
 - `recording_take`: the number of the take being recorded, else `0`.
-- `automation`: whether playback replays the take's automation.
+- `automation`: whether a take is heard with its automation (4.3).
 - `take_start`: where frame 0 of `take` (while recording: of
   `recording_take`) lies on the session timeline; `take_start` + the take
   frame is the position on the timeline. `timeline_end`: where the last
@@ -378,6 +378,38 @@ notices say when it went and when it is back.
 
 Answer to the JSON `ping` (section 5.8), echoing its `t`.
 
+### 4.11 `take_mix`, `take_param`
+
+The mix of the selected take, beside the live one of `state` and `param`:
+what it is heard with when it plays with `automation` on. For the five
+parameters the automation log holds (`gain`, `pan`, `mute`, `solo`, `send`)
+it has the recorded value at the transport's position, or, if the parameter
+was changed afterwards (an **edit**, 5.4), the edited value, which stands for
+the whole take.
+
+```json
+{"op":"take_mix","take":4,
+ "values":[{"t":"track","id":3,"p":"gain","v":-6.5,"edited":false},
+           {"t":"track","id":3,"p":"mute","v":1,"edited":true},
+           {"t":"track","id":3,"p":"send","bus":2,"v":-12,"edited":false}]}
+
+{"op":"take_param","t":"track","id":3,"p":"gain","v":-7.25,"edited":false}
+```
+
+- `take_mix` replaces everything a client knows of it. It is sent when
+  another take is selected, when the position moves other than by playing,
+  at the end of a play and when all edits are taken back
+  (`BM_APP_EVT_TAKE_MIX`). `take` 0: none is selected.
+- `take_param`: one value changed (`BM_APP_EVT_TAKE_PARAM`): by the
+  automation of the take that plays, or by an edit. An edit is not sent back
+  to the connection that made it unless it was clamped (as in 4.3); one that
+  is taken back is sent to everyone.
+- A parameter that is not in `values`, or whose `take_param` has `v` null,
+  has no value in the take (a strip that is newer than the take, a take
+  without a log): the live mixer's is heard.
+- With `automation` off nothing of this is heard, and no `take_param` comes
+  from the automation.
+
 ## 5. Client → server
 
 Each command lists its members, the `bm_app` call and the messages that
@@ -433,9 +465,11 @@ settings fails, the old settings are restored and the engine runs on.
 | `transport.record` | — | `bm_app_record` | `transport` (recording) |
 | `transport.play` | `from`? (frame; default: where it stopped) | `bm_app_play` | `transport` (playing) |
 | `transport.stop` | — | `bm_app_stop` | `transport` (stopped), after a recording also `takes` |
-| `transport.seek` | `frame` (of the selected take), or `timeline` (a frame of the session timeline; selects the take that lies there) | `bm_app_seek`, `bm_app_seek_timeline` | `transport`; `param`s (`"auto"`) |
+| `transport.seek` | `frame` (of the selected take), or `timeline` (a frame of the session timeline; selects the take that lies there) | `bm_app_seek`, `bm_app_seek_timeline` | `transport`, `take_mix` |
 | `transport.set` | `automation` (boolean) | `bm_app_set_automation_replay` | `transport` |
-| `take.select` | `take` | `bm_app_take_select` | `transport`; `param`s (`"auto"`) |
+| `take.select` | `take` | `bm_app_take_select` | `transport`, `take_mix` |
+| `take.param` | `t`, `id`, `p`, `bus`?, `v` (as `param`) | `bm_app_take_set_param` | `take_param` (to the others) |
+| `take.reset` | `t`, `id`, `p`, `bus`? of one edit; nothing = all of them | `bm_app_take_reset_param`, `bm_app_take_reset` | `take_param` / `take_mix` |
 | `takes.get` | — | `bm_session_list_takes` | `takes` (to the asking client) |
 | `take.export_midi` | `take` | `bm_app_take_export_mid` | — |
 | `take.delete` | `take` | `bm_app_take_delete` | `takes`, `transport` |
@@ -448,6 +482,15 @@ while recording: there is no overdubbing; no session open for `record`),
 take selected), `no_space`, `unsupported` (take of another sample rate than
 the engine runs at: it is refused, not converted), `bad_request` (`seek`
 with both or neither of `frame` and `timeline`).
+
+`take.param` edits the mix of the selected take (4.11), at any time but
+while recording (`state`). It never touches the live mixer, and no MIDI
+controller edits a take. A playing take is heard with the change at once.
+`invalid` for a parameter the log does not hold. `take.reset` takes an edit
+back; the take is then as recorded there (`not_found`: it was not edited).
+The edits are in the take's directory (SESSION_FORMAT 7.1), written
+half a second after the last change; the log is never changed, and
+`automation.mid` has what was recorded.
 
 `take.export_midi` writes the take's `automation.mid` again (section 1 of
 this document serves it, SESSION_FORMAT section 7 describes it): for a take
@@ -489,8 +532,8 @@ that follows a command shows the wanted state at once.
   is still being carried out: `state`.
 - `transport.stop`: always accepted. After a play the position is where it
   stopped.
-- `transport.seek`, stopped: the position moves and every parameter of the
-  take's automation takes the value it has there (4.3). Playing: the take
+- `transport.seek`, stopped: the position moves and no parameter does
+  (4.3). Playing: the take
   goes on from there; all its tracks fade out over 10 ms and start again on
   the same frame, fading in over 10 ms, typically 15 ms after the command.
   A position beyond the end is the end. `timeline` beyond the last take is the end of the last take; a take that
@@ -570,7 +613,7 @@ it was saved last; changes since then are given up.
 
 ### 5.7 State on demand
 
-`{"op":"state.get"}` → `state`, `transport`, `midi`, `status` to the asking
+`{"op":"state.get"}` → `state`, `transport`, `take_mix`, `midi`, `status` to the asking
 client (a page that suspects it missed something).
 
 ### 5.8 `ping`

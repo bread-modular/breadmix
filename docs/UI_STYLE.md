@@ -443,6 +443,9 @@ Where the page in `web/` departs from or adds to the text above:
   arms it. Pan, mute and solo can be learned too.
 - **Recording** tints the whole bar, frames the mixer in `--critical`, shows
   "RECORDING TAKE n" and changes the window title and icon.
+- **LIVE / TAKE** is a `.seg` in the bar, before MIXER / ARRANGE. In TAKE an
+  amber line under the bar names the take, changed controls have an amber
+  mark, and what a take does not have is disabled.
 - **Side panel** has four tabs (Session, Audio, MIDI, Status) and can be
   closed; below 1101 px it is the drawer of section 2. The numbers that
   matter during a take are also at the right end of the bar.
@@ -457,7 +460,7 @@ only what is new is described here. Not a copy of another program's look:
 dark surfaces, grey sound, amber for what was set.
 
 **Switching.** A `.seg` MIXER / ARRANGE at the end of the transport bar's
-controls (MIX / ARR below 1080 px), and the key **V**. Not Tab: in a web page
+controls (MIX / ARR below 1400 px), and the key **V**. Not Tab: in a web page
 Tab is the way from control to control, and a page that takes it away cannot
 be used from the keyboard. Transport bar, side panel, recording frame, learn
 mode and the right-click menu of a control are the same in both views.
@@ -465,8 +468,8 @@ mode and the right-click menu of a control are the same in both views.
 **Page.** Top to bottom: a 30 px tool row (`--surface-1`, `.mini` buttons:
 the take `select` and DELETE TAKE…; DELETE, UNDO, REDO; FIT, zoom − +, FOLLOW,
 AUTO LANES, lane height − +; then the time in view or selected, 11 px muted
-tabular). The take `select` is here and not in the transport bar, because the
-mixer view has nothing to show of a take.; a 26 px ruler (`--surface-1`, lines of `--text-muted`
+tabular). The take `select` is here and not in the transport bar; what the
+mixer shows of a take is its mix, behind LIVE / TAKE (7.1); a 26 px ruler (`--surface-1`, lines of `--text-muted`
 at labels, `--line` between, 10 px labels `h:mm:ss` with the decimals the
 zoom needs); the lanes; an 18 px map of the whole take (`--track`, the take
 as a grey block, a live one `--critical`, the window in view as an amber
@@ -516,7 +519,7 @@ is an amber line.
 timeline. Ctrl / ⌘ + wheel, pinch, or the wheel on the ruler: zoom, at the
 pointer. Alt + wheel: lane height. Drag the lanes: select a range; beyond the
 edge the picture comes along. Click: the clip. Shift + click: up to there. Ctrl /
-⌘ + click: one track more or less. Middle button or one finger: move the
+⌘ + click: one track more or less. A click on a clip also switches to TAKE. Middle button or one finger: move the
 picture. Tap: the clip. Two fingers: zoom. Press on the ruler: move the transport. Keys: `+` `−` `0`
 (everything) `F` (follow) `A` (automation) arrows, Home, End; Delete, Ctrl / ⌘
 + `Z`, Shift + that, Ctrl / ⌘ + `A`, Esc. Scrolling away

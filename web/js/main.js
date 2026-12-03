@@ -4,6 +4,7 @@ import { Arrange, Views } from "./arrange.js";
 import { Client } from "./client.js";
 import { Controls } from "./controls.js";
 import { Mixer } from "./strips.js";
+import { Modes } from "./modes.js";
 import { Panel } from "./panel.js";
 import { Store } from "./store.js";
 import { Transport } from "./transport.js";
@@ -125,6 +126,7 @@ function controlMenu(key, at) {
     app.store.targetName(keyTarget(key)),
     armed ? ["Cancel MIDI learn", () => app.learn.cancel()] : ["Learn MIDI", () => app.learn.arm(key)],
     m && [`Remove mapping (CC ${m.cc} ch ${m.channel + 1})`, () => app.run("midi.unmap", keyTarget(key), "Remove mapping")],
+    app.store.isEdited(key) && ["Back to the recorded value", () => app.run("take.reset", keyTarget(key), "Back to the recorded value")],
   ]);
 }
 
@@ -132,12 +134,13 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
   }
-  // V switches between the mixer and the arrangement (Tab stays what it is in every page: the
+  // T: live mix / mix of the take.  V switches between the mixer and the arrangement (Tab stays what it is in every page: the
   // way from control to control).  The arrangement's own keys work where no control wants them.
   if (app.views.current === "arrange" && !e.target.closest?.("input, textarea, dialog, .popover") && !document.querySelector("dialog[open]") && !app.learn.mode && app.arrange.sel.key(e)) { e.preventDefault(); return; }
   const typing = e.target.closest?.("input, select, textarea, dialog, .popover, [role=slider]");
   if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")) {
     if ((e.key === "v" || e.key === "V") && !e.repeat) { e.preventDefault(); app.views.toggle(); return; }
+    if ((e.key === "t" || e.key === "T") && !e.repeat) { e.preventDefault(); app.modes.toggle(); return; }
     if (app.views.current === "arrange" && app.arrange.key(e)) { e.preventDefault(); return; }
   }
   // Space plays and stops a take; it never ends a recording.
@@ -177,7 +180,7 @@ function showLink(link) {
 
 let limitsSeen = "", diskWarned = false;
 function onMessage(r, m) {
-  const { store, controls, mixer, transport, panel, learn, arrange } = app;
+  const { store, controls, mixer, transport, panel, learn, arrange, modes } = app;
   controls.changed(r.keys);
   switch (m.op) {
     case "hello": {
@@ -201,8 +204,12 @@ function onMessage(r, m) {
     case "param":
       if (m.p === "mute" || m.p === "solo") { mixer.solo(); arrange.dirty = true; }
       break;
+    case "take_mix": case "take_param":
+      if (store.mode === "take" && (m.op === "take_mix" || m.p === "mute" || m.p === "solo")) { mixer.solo(); arrange.dirty = true; }
+      modes.update();
+      break;
     case "arrange": arrange.message(m); break;
-    case "transport": transport.update(); arrange.transport(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
+    case "transport": transport.update(); modes.update(); arrange.transport(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
     case "midi": controls.tagAll(); panel.midi(); learn.show(); break;
     case "devices": if (store.state) { panel.audio(); mixer.update(store.state); } panel.midi(); controls.tagAll(); break;
     case "status": {
@@ -245,11 +252,12 @@ async function boot() {
   app.transport = new Transport(app);
   app.arrange = new Arrange(app);
   app.views = new Views(app);
+  app.modes = new Modes(app);
   $("addTrack").onclick = () => app.run("track.add", { channels: 1 }, "Add track");
   $("addBus").onclick = () => app.run("bus.add", {}, "Add bus");
   // mute and solo of this page change what is dimmed too
   const set = app.controls.set.bind(app.controls);
-  app.controls.set = (key, v, from) => { set(key, v, from); if (key.endsWith(":mute") || key.endsWith(":solo")) { app.mixer.solo(); app.arrange.dirty = true; } };
+  app.controls.set = (key, v, from) => { set(key, v, from); if (app.store.mode === "take") app.modes.update(); if (key.endsWith(":mute") || key.endsWith(":solo")) { app.mixer.solo(); app.arrange.dirty = true; } };
 
   let last = performance.now();
   const loop = (now) => {

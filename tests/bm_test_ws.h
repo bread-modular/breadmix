@@ -360,10 +360,11 @@ static inline bm_json *tc_wait(tc_ws *w, const char *op, int timeout_ms)
     }
 }
 
-/* Reads and checks the six messages of a new connection, in their order. */
+/* Reads and checks the seven messages of a new connection, in their order. */
 static inline bool tc_greeting(tc_ws *w)
 {
-    static const char *const ops[] = { "hello", "state", "transport", "midi", "devices", "status" };
+    static const char *const ops[] = { "hello", "state", "transport", "take_mix", "midi",
+                                       "devices", "status" };
     bool ok = w->http_status == 101 && w->meters == 0;
     for (size_t i = 0; ok && i < sizeof ops / sizeof ops[0]; i++) {
         bm_json *v = tc_next(w, 5000);

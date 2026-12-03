@@ -29,6 +29,8 @@ typedef struct spy_state {
     atomic_uint_fast32_t applied;          /* every message */
     uint32_t    param_msgs;
     bm_ctl_msg  last_param;
+    float       has[3][BM_MAX_TRACKS][16]; /* what the mixer was given last: kind, slot, */
+                                           /* parameter (8 + bus for a send)             */
     uint32_t    blocks;
     uint32_t    bad_source;                /* a track_in that is not what it should be */
     int         expect[BM_MAX_TRACKS][2];  /* -1 NULL, >=0 live input channel, -2 take, */
@@ -77,6 +79,9 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
     if (msg->type == BM_CTL_PARAM) {
         spy.param_msgs++;
         spy.last_param = *msg;
+        if (msg->strip_kind < 3 && msg->strip < BM_MAX_TRACKS && msg->param < 8)
+            spy.has[msg->strip_kind][msg->strip]
+                   [msg->param == BM_PARAM_SEND ? 8 + msg->index : msg->param] = msg->value.f;
     }
     if (msg->type == BM_CTL_INSERT_SET) {
         void *old = spy.retire_next;
@@ -806,6 +811,16 @@ static void push_timed_param(fixture *f, bm_strip_kind kind, uint16_t slot, bm_p
     BM_CHECK(bm_ctlq_push(bm_engine_timed_queue(f->engine), &m));
 }
 
+/* on: 1 = the edit, 0 = taken back, 2 = all of them forgotten */
+static void push_edit(fixture *f, bm_strip_kind kind, uint16_t slot, bm_param p, uint8_t index,
+                      float value, uint32_t on)
+{
+    bm_ctl_msg m = bm_ctl_param(kind, slot, p, index, value, BM_ORIGIN_INTERNAL);
+    m.type = on == 2 ? BM_CTL_TAKE_CLEAR : BM_CTL_TAKE_PARAM;
+    m.aux = on;
+    push(f, &m);
+}
+
 /* Counts the replayed changes the engine reported since the last call. */
 static uint32_t count_param_events(fixture *f, float *last)
 {
@@ -819,72 +834,240 @@ static uint32_t count_param_events(fixture *f, float *last)
     return n;
 }
 
-BM_TEST(engine_user_takes_over_a_replayed_parameter)
+#define TRK BM_STRIP_TRACK
+#define HAS(slot, param) spy.has[BM_STRIP_TRACK][slot][param]
+#define SEND(bus) (8 + (bus))
+
+BM_TEST(engine_take_holds_its_parameters_until_the_stop)
 {
     fixture f;
     bm_dummy_options opt = manual_options();
     BM_REQUIRE(fixture_open(&f, &opt, true));
     push_track_config(&f, 4, 1, 2, BM_NO_INPUT);
     push_track_config(&f, 6, 1, 3, BM_NO_INPUT);
+    push_param(&f, 4, BM_PARAM_GAIN, -3.0f, BM_ORIGIN_UI);
+    push_param(&f, 4, BM_PARAM_SOLO, 1.0f, BM_ORIGIN_UI);
     spy.play_length = 100000 * BLOCK;
     step(&f, 1);
 
-    /* A fader moved by hand while stopped is not a take-over. */
-    push_param(&f, 4, BM_PARAM_GAIN, -3.0f, BM_ORIGIN_UI);
-    step(&f, 1);
-    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_GAIN, 0, 0, 1, -10.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_GAIN, 0, 0, 1, -10.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_MUTE, 0, 0, 1, 0.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_SOLO, 0, 0, 1, 0.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_SEND, 2, 0, 1, -11.0f);
+    push_timed_param(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, 0, 1, -12.0f);
     push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 1);
     step(&f, 1);
-    float v = 0;
-    BM_CHECK_EQ_U(count_param_events(&f, &v), 1);
-    BM_CHECK_NEAR(v, -10.0, 0);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 5);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -10.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_SOLO), 0.0, 0);
 
-    /* Now the user grabs track 4's fader (and a controller its send to bus
-     * 2) during the play.  From here on the replay leaves those two alone
-     * and goes on with everything else. */
+    /* The user moves what the take holds, by page and by controller: none
+     * of it reaches the mixer, and the replay goes on with all of it. */
+    uint32_t before = spy.param_msgs;
     push_param(&f, 4, BM_PARAM_GAIN, -1.0f, BM_ORIGIN_UI);
-    bm_ctl_msg send = bm_ctl_param(BM_STRIP_TRACK, 4, BM_PARAM_SEND, 2, -5.0f, BM_ORIGIN_MIDI);
-    push(&f, &send);
-    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_GAIN, 0, 2 * BLOCK, 1, -20.0f);   /* dropped */
-    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_SEND, 2, 2 * BLOCK, 1, -21.0f);   /* dropped */
-    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_SEND, 1, 2 * BLOCK, 1, -22.0f);   /* another send */
-    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_PAN, 0, 2 * BLOCK, 1, 0.5f);
-    push_timed_param(&f, BM_STRIP_TRACK, 6, BM_PARAM_GAIN, 0, 2 * BLOCK, 1, -23.0f);   /* another track */
-    push_timed_param(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, 2 * BLOCK, 1, -24.0f);
-    const uint32_t before = spy.param_msgs;
-    step(&f, 4);
-    BM_CHECK_EQ_U(count_param_events(&f, &v), 4);
-    BM_CHECK_NEAR(v, -24.0, 0);
-    BM_CHECK_EQ_U(spy.param_msgs, before + 2 + 4);       /* the two by hand, four replayed */
-    BM_CHECK_EQ_U(bm_ctlq_count(bm_engine_timed_queue(f.engine)), 0);   /* the others are gone */
+    push_param(&f, 4, BM_PARAM_MUTE, 1.0f, BM_ORIGIN_MIDI);
+    bm_ctl_msg m = bm_ctl_param(TRK, 4, BM_PARAM_SEND, 2, -5.0f, BM_ORIGIN_MIDI);
+    push(&f, &m);
+    m = bm_ctl_param(BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -6.0f, BM_ORIGIN_UI);
+    push(&f, &m);
+    step(&f, 1);
+    BM_CHECK_EQ_U(spy.param_msgs, before);
+    push_timed_param(&f, TRK, 4, BM_PARAM_GAIN, 0, 2 * BLOCK, 1, -20.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_SEND, 2, 2 * BLOCK, 1, -21.0f);
+    step(&f, 2);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 2);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -20.0, 0);
+    BM_CHECK_NEAR(HAS(4, SEND(2)), -21.0, 0);
 
-    /* Internal changes (the controller's own) and switches that are not
-     * automated take nothing over. */
-    push_param(&f, 6, BM_PARAM_GAIN, -2.0f, BM_ORIGIN_INTERNAL);
-    push_param(&f, 6, BM_PARAM_TO_MASTER, 0.0f, BM_ORIGIN_UI);
-    push_timed_param(&f, BM_STRIP_TRACK, 6, BM_PARAM_GAIN, 0, 6 * BLOCK, 1, -30.0f);
-    step(&f, 4);
-    BM_CHECK_EQ_U(count_param_events(&f, &v), 1);
+    /* What the take has no automation for follows the hand at once. */
+    push_param(&f, 6, BM_PARAM_GAIN, -2.0f, BM_ORIGIN_UI);
+    push_param(&f, 4, BM_PARAM_TO_MASTER, 0.0f, BM_ORIGIN_UI);
+    step(&f, 1);
+    BM_CHECK_EQ_U(spy.param_msgs, before + 2 + 2);
+    BM_CHECK_NEAR(HAS(6, BM_PARAM_GAIN), -2.0, 0);
 
-    /* A track that appears during the play is not the take's: nothing of
-     * the replay reaches its slot. */
+    /* A track that appears during the play is not the take's: the replay
+     * does not reach its slot, and the user does. */
     push_track_config(&f, 9, 1, 1, BM_NO_INPUT);
-    push_timed_param(&f, BM_STRIP_TRACK, 9, BM_PARAM_GAIN, 0, 10 * BLOCK, 1, -31.0f);
-    push_timed_param(&f, BM_STRIP_TRACK, 9, BM_PARAM_MUTE, 0, 10 * BLOCK, 1, 1.0f);
-    step(&f, 4);
+    push_timed_param(&f, TRK, 9, BM_PARAM_GAIN, 0, 5 * BLOCK, 1, -31.0f);
+    step(&f, 3);
+    push_param(&f, 9, BM_PARAM_GAIN, -7.0f, BM_ORIGIN_UI);
+    step(&f, 1);
     BM_CHECK_EQ_U(count_param_events(&f, NULL), 0);
+    BM_CHECK_NEAR(HAS(9, BM_PARAM_GAIN), -7.0, 0);
 
-    /* The next play (or seek) starts with the take's values for all. */
+    /* Nor is a bus that takes the slot of one the take had, with the sends
+     * to it. */
+    memset(&m, 0, sizeof m);
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_BUS_CONFIG;
+    m.strip_kind = BM_STRIP_BUS;
+    m.strip = 2;
+    m.value.u = 1;
+    push(&f, &m);
+    m = bm_ctl_param(TRK, 4, BM_PARAM_SEND, 2, -60.0f, BM_ORIGIN_INTERNAL);
+    push(&f, &m);
+    push_timed_param(&f, TRK, 4, BM_PARAM_SEND, 2, 9 * BLOCK, 1, -32.0f);
+    push_timed_param(&f, BM_STRIP_BUS, 2, BM_PARAM_GAIN, 0, 9 * BLOCK, 1, -33.0f);
+    step(&f, 3);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 0);
+    BM_CHECK_NEAR(HAS(4, SEND(2)), -60.0, 0);
+
+    /* Stop: the mixer goes to where the controls stand now, moved during
+     * the play or not. */
     push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
     step(&f, 1);
-    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_GAIN, 0, 0, 2, -40.0f);
-    push_timed_param(&f, BM_STRIP_TRACK, 4, BM_PARAM_SEND, 2, 0, 2, -41.0f);
-    push_timed_param(&f, BM_STRIP_TRACK, 9, BM_PARAM_GAIN, 0, 0, 2, -42.0f);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -1.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_MUTE), 1.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_SOLO), 1.0, 0);
+    BM_CHECK_NEAR(HAS(9, BM_PARAM_GAIN), -7.0, 0);
+    BM_CHECK_NEAR(spy.has[BM_STRIP_MASTER][0][BM_PARAM_GAIN], -6.0, 0);
+    before = spy.param_msgs;
+    push_param(&f, 4, BM_PARAM_GAIN, -4.0f, BM_ORIGIN_MIDI);      /* and follows them again */
+    step(&f, 1);
+    BM_CHECK_EQ_U(spy.param_msgs, before + 1);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -4.0, 0);
+
+    /* The take ends by itself: the same. */
+    count_param_events(&f, NULL);
+    push_timed_param(&f, TRK, 4, BM_PARAM_GAIN, 0, 0, 2, -40.0f);
+    push_timed_param(&f, TRK, 9, BM_PARAM_GAIN, 0, 0, 2, -42.0f);
     spy.play_next_frame = 0;
+    spy.play_length = 4 * BLOCK;
     push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 2);
     step(&f, 1);
-    BM_CHECK_EQ_U(count_param_events(&f, &v), 3);
-    BM_CHECK_NEAR(v, -42.0, 0);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 2);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -40.0, 0);
+    step(&f, 3);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -4.0, 0);
+    BM_CHECK_NEAR(HAS(9, BM_PARAM_GAIN), -7.0, 0);
+    fixture_close(&f);
+}
+
+/* A seek is a stop and a play: in between the mixer keeps the take's values
+ * (aux of BM_CTL_TRANSPORT_STOP), and gets the user's when no play comes. */
+BM_TEST(engine_keeps_the_take_over_a_seek)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    push_track_config(&f, 4, 1, 2, BM_NO_INPUT);
+    push_param(&f, 4, BM_PARAM_GAIN, -3.0f, BM_ORIGIN_UI);
+    push_param(&f, 4, BM_PARAM_PAN, 0.25f, BM_ORIGIN_UI);
+    spy.play_length = 100000 * BLOCK;
+    push_timed_param(&f, TRK, 4, BM_PARAM_GAIN, 0, 0, 1, -10.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_PAN, 0, 0, 1, -0.5f);
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 1);
+    step(&f, 2);
+
+    const uint32_t before = spy.param_msgs;
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 1);
+    step(&f, 2);
+    push_param(&f, 4, BM_PARAM_GAIN, -2.0f, BM_ORIGIN_MIDI);
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.param_msgs, before);
+
+    /* The new place has a gain and no pan: the pan is the user's. */
+    push_timed_param(&f, TRK, 4, BM_PARAM_GAIN, 0, 640, 2, -15.0f);
+    spy.play_next_frame = 640;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 640, 2);
+    step(&f, 1);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -15.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_PAN), 0.25, 0);
+
+    /* The next seek is given up. */
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 1);
+    step(&f, 2);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -15.0, 0);
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    step(&f, 1);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -2.0, 0);
+    fixture_close(&f);
+}
+
+/* Edits of the take's mix: heard from the first sample of the play in place
+ * of the automation, at once when they come during it, and the automation
+ * is back, where it is by then, when they are taken back. */
+BM_TEST(engine_edits_of_the_take)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    push_track_config(&f, 4, 1, 2, BM_NO_INPUT);
+    push_track_config(&f, 6, 1, 3, BM_NO_INPUT);
+    push_param(&f, 4, BM_PARAM_GAIN, -3.0f, BM_ORIGIN_UI);
+    push_param(&f, 6, BM_PARAM_GAIN, -4.0f, BM_ORIGIN_UI);
+    spy.play_length = 100000 * BLOCK;
+    step(&f, 1);
+
+    /* Stopped: nothing is heard of an edit. */
+    const uint32_t before = spy.param_msgs;
+    push_edit(&f, TRK, 4, BM_PARAM_GAIN, 0, -10.0f, 1);
+    push_edit(&f, TRK, 4, BM_PARAM_SEND, 2, -11.0f, 1);
+    push_edit(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -12.0f, 1);
+    push_edit(&f, TRK, 4, BM_PARAM_REC_ARM, 0, 1.0f, 1);        /* not the take's */
+    step(&f, 2);
+    BM_CHECK_EQ_U(spy.param_msgs, before);
+
+    /* Play: the edits, and what is not edited from the automation. */
+    push_timed_param(&f, TRK, 4, BM_PARAM_GAIN, 0, 0, 1, -20.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_PAN, 0, 0, 1, 0.5f);
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 1);
+    step(&f, 1);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 2);             /* the automation is told all the same */
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -10.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_PAN), 0.5, 0);
+    BM_CHECK_NEAR(HAS(4, SEND(2)), -11.0, 0);
+    BM_CHECK_NEAR(spy.has[BM_STRIP_MASTER][0][BM_PARAM_GAIN], -12.0, 0);
+
+    /* The automation goes on unheard, the user's control too. */
+    float last = 0.0f;
+    push_timed_param(&f, TRK, 4, BM_PARAM_GAIN, 0, BLOCK, 1, -25.0f);
+    push_param(&f, 4, BM_PARAM_GAIN, -1.0f, BM_ORIGIN_MIDI);
+    step(&f, 2);
+    BM_CHECK_EQ_U(count_param_events(&f, &last), 1);
+    BM_CHECK_NEAR(last, -25.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -10.0, 0);
+
+    /* During the play: at once.  Taken back: the automation as it is by
+     * now, or the control where the take has none. */
+    push_edit(&f, TRK, 6, BM_PARAM_GAIN, 0, -13.0f, 1);
+    push_edit(&f, TRK, 4, BM_PARAM_GAIN, 0, -14.0f, 1);
+    step(&f, 1);
+    BM_CHECK_NEAR(HAS(6, BM_PARAM_GAIN), -13.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -14.0, 0);
+    push_edit(&f, TRK, 6, BM_PARAM_GAIN, 0, 0.0f, 0);
+    push_edit(&f, TRK, 4, BM_PARAM_GAIN, 0, 0.0f, 0);
+    push_edit(&f, TRK, 4, BM_PARAM_MUTE, 0, 0.0f, 0);           /* was not edited */
+    step(&f, 1);
+    BM_CHECK_NEAR(HAS(6, BM_PARAM_GAIN), -4.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -25.0, 0);
+    push_timed_param(&f, TRK, 4, BM_PARAM_GAIN, 0, 5 * BLOCK, 1, -26.0f);
+    push_param(&f, 6, BM_PARAM_GAIN, -5.0f, BM_ORIGIN_UI);
+    step(&f, 2);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -26.0, 0);
+    BM_CHECK_NEAR(HAS(6, BM_PARAM_GAIN), -5.0, 0);
+
+    /* Over a seek they stay; after the stop the mixer is the user's. */
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 1);
+    step(&f, 2);
+    BM_CHECK_NEAR(HAS(4, SEND(2)), -11.0, 0);
+    spy.play_next_frame = 640;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 640, 2);
+    step(&f, 1);
+    BM_CHECK_NEAR(HAS(4, SEND(2)), -11.0, 0);
+    BM_CHECK_NEAR(HAS(4, BM_PARAM_GAIN), -1.0, 0);
+    push_transport(&f, BM_CTL_TRANSPORT_STOP, 0, 0);
+    step(&f, 2);
+    BM_CHECK_NEAR(HAS(4, SEND(2)), BM_GAIN_MIN_DB, 0);
+    BM_CHECK_NEAR(spy.has[BM_STRIP_MASTER][0][BM_PARAM_GAIN], 0.0, 0);
+
+    /* Cleared: the next play has none. */
+    push_edit(&f, TRK, 0, BM_PARAM_GAIN, 0, 0.0f, 2);
+    spy.play_next_frame = 0;
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 3);
+    step(&f, 1);
+    BM_CHECK_NEAR(HAS(4, SEND(2)), BM_GAIN_MIN_DB, 0);
     fixture_close(&f);
 }
 
@@ -1085,7 +1268,9 @@ BM_TEST_MAIN("engine",
              BM_CASE(engine_records_armed_tracks_with_automation),
              BM_CASE(engine_plays_take_and_replays_automation),
              BM_CASE(engine_fades_between_sources), BM_CASE(engine_stop_waits_for_the_fade),
-             BM_CASE(engine_user_takes_over_a_replayed_parameter),
+             BM_CASE(engine_take_holds_its_parameters_until_the_stop),
+             BM_CASE(engine_keeps_the_take_over_a_seek),
+             BM_CASE(engine_edits_of_the_take),
              BM_CASE(engine_insert_handover),
              BM_CASE(engine_holds_events_that_must_arrive),
              BM_CASE(engine_load_peak_is_reset_explicitly),

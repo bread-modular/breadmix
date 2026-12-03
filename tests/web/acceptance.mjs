@@ -9,7 +9,7 @@
 //   3  a take: audio pre-fader, the armed tracks only, no master file, 48 kHz / 24 bit, and the
 //      automation with it
 //   4  a second sound card as input
-//   5  playback with the automation moving the controls; no overdubbing
+//   5  playback with the automation heard and the controls left alone; no overdubbing
 //   6  the mixer view and the arrangement view
 //   then: save, quit, start again, open, play again; a second client that pulls at the transport.
 //
@@ -441,33 +441,25 @@ try {
 
   // ---------------------------------------------------------------- 5: playback
 
-  await step("Play: no switch is thrown first; the recorded tracks sound from the take, the faders move as they were moved", async () => {
+  await step("Play: no switch is thrown first; the recorded tracks sound from the take with its moves, the mixer's faders stay", async () => {
     await f.key("v");
     await f.until(`!document.getElementById("mixer").hidden || document.getElementById("arrange").hidden`, "the mixer again");
     ok(await S(`breadmix.store.state.tracks.every((t) => t.source === "live")`), "a track is on TAKE before anybody played");
     await f.click("#toStart");
     await f.until("breadmix.store.transport.frame === 0", "the start");
-    const first = log.records.find((r) => !r.key && r.kind === 0 && r.id === ids[0] && r.param === 0);
+    const controls = () => S(`JSON.stringify([...breadmix.store.values].filter(([k]) => /:(gain|pan|mute|solo|send:\\d+)$/.test(k)))`), before = await controls();
     const from = w.frames.length;
     await f.click("#play");
     await state("playing");
     ok(await S(`document.body.classList.contains("playing") && document.getElementById("rec").disabled`), "REC is offered during a play");
     ok((await w.call("transport.record")).code === "state", "a recording was accepted during a play: overdubbing");
     await f.until(`[${ids[0]}, ${ids[1]}, ${ids[3]}].every((i) => breadmix.store.values.get("track:" + i + ":source") === 1) && breadmix.store.values.get("track:${ids[2]}:source") === 0`, "the recorded tracks on TAKE, the unrecorded one on IN");
-    // the fader of track 1 goes down and comes back, as the controller moved it
-    await f.until(`breadmix.store.values.get("track:${ids[0]}:gain") < ${ccToDb(60)}`, "the fader to go down by itself", 8000);
-    ok(Number(await S(`document.querySelector('#mixer [data-map="track:${ids[0]}:gain"]').getAttribute("aria-valuenow")`)) < 70, "the fader on the page");
+    // the controller moved track 1's fader in the take; the one in the mixer stays, like every control
+    await f.until(`breadmix.transport.frame > ${Math.round(2.5 * RATE)}`, "the play to go on", 8000);
     await f.shot(join(shots, "acceptance-playing.png"));
-    await f.until(`breadmix.transport.frame > ${Math.round(4.5 * RATE)} || breadmix.store.transport.state === "stopped"`, "the play to go on", 12000);
-    // a parameter's value at a place is the last one logged before it
-    const pos = await S("breadmix.transport.frame"), gain = await value(`track:${ids[0]}:gain`);
-    const logged = (frame) => log.records.filter((r) => !r.key && r.kind === 0 && r.id === ids[0] && r.param === 0 && r.frame <= frame).pop()?.value;
-    const cands = [logged(pos - 4800), logged(pos), logged(pos + 4800)].filter((v) => v !== undefined);
-    ok(cands.some((v) => Math.abs(v - gain) < 2.5), `fader 1 at frame ${pos}: ${gain}, the log has ${cands}`);
+    ok(await controls() === before, "a control moved while the take played");
     await state("stopped", 15000);
-    // every parameter stands where the take left it
-    for (const [key, r] of [[`track:${ids[0]}:gain`, log.records.filter((x) => !x.key && x.kind === 0 && x.id === ids[0] && x.param === 0).pop()], [`track:${ids[1]}:gain`, log.records.filter((x) => !x.key && x.kind === 0 && x.id === ids[1] && x.param === 0).pop()]])
-      near(await value(key), r.value, 0.01, `${key} at the end of the take`);
+    ok(await controls() === before, "a control moved at the end of the take");
     // what was heard: the master's level along the take is the level while it was recorded
     const played = w.frames.slice(from).filter((x) => x.state === 2).map((x) => [x.frame, x.master]);
     let compared = 0, off = 0, worst = 0;
@@ -484,7 +476,6 @@ try {
     ok(off <= compared * 0.03, `the master's level differs from the recording's in ${off} of ${compared} meter frames (worst ${worst.toFixed(2)} dB)`);
     // and the room is heard again
     await f.until(`breadmix.store.state.tracks.every((t, i) => breadmix.store.values.get("track:" + t.id + ":source") === 0)`, "the tracks back on their inputs");
-    ok(first !== undefined, "a first move");
     return `${compared} meter frames of the play within 1.5 dB of the recording's (worst ${worst.toFixed(2)} dB)`;
   });
 
@@ -497,7 +488,7 @@ try {
     ok((await value(`track:${ids[1]}:source`)) === 0 && (await value(`track:${ids[3]}:source`)) === 0, "a switch moved although the user had chosen");
     const l = await w.levels(300);
     ok(l.tracks[1].in > -7 && l.tracks[0].in > -7, "the live track or the take track is silent");
-    // a click on the seek line while it plays; then the fader is taken by hand and stays
+    // a click on the seek line while it plays
     const r = await S(`(() => { const r = document.getElementById("seek").getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`);
     await f.click([Math.round(r[0] + r[2] * 0.3), Math.round(r[1] + r[3] / 2)]);
     await f.until(`Math.abs(breadmix.transport.frame - ${0.3 * takeFrames}) < ${RATE}`, "the play to go on from the place that was clicked");
@@ -561,7 +552,8 @@ try {
   await step("the take plays again in the new daemon, with its automation; the arrangement view has it at once", async () => {
     await f.click("#play");
     await state("playing");
-    await f.until(`breadmix.store.values.get("track:${ids[0]}:gain") < ${ccToDb(60)}`, "the fader to go down by itself", 8000);
+    await f.until("breadmix.transport.frame > 24000", "the position to run", 8000);
+    near(await value(`track:${ids[0]}:gain`), 12, 0.01, "the fader the controller set before the play");
     const l = await w.levels(300);
     ok(l.master > -30 && l.tracks[0].in > -7, `levels while it plays: ${JSON.stringify(l)}`);
     await f.click("#stop");

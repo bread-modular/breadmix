@@ -19,7 +19,7 @@ export class Transport {
     $("stop").onclick = () => app.run("transport.stop", {}, "Stop");
     $("toStart").onclick = () => this.seekTo(0);
     $("auto").onclick = () => app.run("transport.set", { automation: !store.transport.automation }, "Automation");
-    $("take").onchange = () => app.run("take.select", { take: Number($("take").value) }, "Take").then((ok) => { if (!ok) this.takes(); });
+    $("take").onchange = () => app.modes.openTake(Number($("take").value)).then((ok) => { if (!ok) this.takes(); });
     $("takeDel").onclick = () => app.deleteTake(store.transport.take);
     $("soloOff").onclick = () => app.mixer.clearSolo();
     for (const id of ["sCpu", "sXrun", "sDrop", "sDisk", "sEngine"]) $(id).onclick = () => app.panel.show(id === "sEngine" ? "audio" : "status");

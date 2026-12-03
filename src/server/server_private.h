@@ -47,12 +47,12 @@ typedef enum bm_topic_type {
     BM_TOPIC_NONE = 0,    /* never replaced: answers, notices, HTTP */
     BM_TOPIC_STATE, BM_TOPIC_PARAM, BM_TOPIC_TRANSPORT, BM_TOPIC_MIDI, BM_TOPIC_DEVICES,
     BM_TOPIC_STATUS, BM_TOPIC_TAKES, BM_TOPIC_PONG, BM_TOPIC_PING, BM_TOPIC_METERS,
-    BM_TOPIC_ARRANGE
+    BM_TOPIC_ARRANGE, BM_TOPIC_TAKE_MIX, BM_TOPIC_TAKE_PARAM
 } bm_topic_type;
 
 typedef struct bm_topic {
     uint8_t  type;
-    uint8_t  kind, param;         /* BM_TOPIC_PARAM */
+    uint8_t  kind, param;         /* BM_TOPIC_PARAM, BM_TOPIC_TAKE_PARAM */
     uint32_t strip_id, bus_id;
 } bm_topic;
 
@@ -116,6 +116,7 @@ struct bm_server {
 
     bm_json_out *json;            /* the message being written */
     bm_model    *model;           /* scratch: the last copy taken */
+    bm_take_values *take;         /* the same */
     char         backend[16];
 
     /* what the clients were last told */
@@ -204,6 +205,8 @@ void bm_msg_state(bm_server *s);        /* reads the model, sets the layout */
 void bm_msg_param(bm_server *s, uint8_t kind, uint32_t strip_id, uint8_t param, uint32_t bus_id,
                   float value, uint8_t origin);
 void bm_msg_transport(bm_server *s, const bm_transport_info *t);
+void bm_msg_take_mix(bm_server *s);
+void bm_msg_take_param(bm_server *s, const bm_take_value *v);
 void bm_msg_midi(bm_server *s);
 void bm_msg_devices(bm_server *s);
 void bm_msg_status(bm_server *s, const bm_status *st);
@@ -219,7 +222,7 @@ void bm_server_get_status(bm_server *s, bm_status *st);
 /* ---- commands.c -------------------------------------------------------------- */
 
 void bm_server_command(bm_server *s, bm_conn *c, const char *text, size_t len);
-/* hello, state, transport, midi, devices, status */
+/* hello, state, transport, take_mix, midi, devices, status */
 void bm_server_greet(bm_server *s, bm_conn *c);
 
 #endif /* BM_SERVER_PRIVATE_H */

@@ -33,8 +33,9 @@ typedef struct afix {
     uint32_t          id[4];
     /* what the polls brought */
     int   n_transport, n_notice, n_warn, n_error, n_auto, n_takes;
+    int   n_take_mix, n_take_param;
     char  last_notice[120];
-    bm_app_event last_auto;
+    bm_app_event last_take;
 } afix;
 
 static void take_dir(const afix *f, uint32_t number, char *out, size_t len)
@@ -59,10 +60,12 @@ static void poll(afix *f)
                 bm_strlcpy(f->last_notice, ev[i].text, sizeof f->last_notice);
                 break;
             case BM_APP_EVT_PARAM:
-                if (ev[i].origin == BM_ORIGIN_AUTOMATION) {
-                    f->n_auto++;
-                    f->last_auto = ev[i];
-                }
+                if (ev[i].origin == BM_ORIGIN_AUTOMATION) f->n_auto++;
+                break;
+            case BM_APP_EVT_TAKE_MIX: f->n_take_mix++; break;
+            case BM_APP_EVT_TAKE_PARAM:
+                f->n_take_param++;
+                f->last_take = ev[i];
                 break;
             default: break;
             }
@@ -547,122 +550,112 @@ static float model_param(afix *f, uint32_t id, bm_param p, uint32_t bus_slot)
     return v;
 }
 
-BM_TEST(automation_moves_the_faders)
+/* While a take plays, its faders, mutes and solos are heard and the mixer's
+ * stay where the user has them; after the stop the mixer's are heard.  The
+ * tracks are told apart by the exact sum (audio_mismatches): bit t of a mask
+ * = track t is heard. */
+BM_TEST(the_take_is_heard_and_the_mixer_stays)
 {
     afix f;
     BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
-    const bm_frames_t len = 400000;
-    BM_REQUIRE(make_take(&f, 1, len, RATE, 1000));
-    bm_app_get_model(f.app, f.model);
-    const uint32_t bus = f.model->buses[0].id;
-    const uint16_t bslot = f.model->buses[0].slot;
+    BM_REQUIRE(make_take(&f, 1, 400000, RATE, 1000));
     char dir[BM_PATH_LEN];
     take_dir(&f, 1, dir, sizeof dir);
     pbt_log w;
     BM_REQUIRE(pbt_log_create(&w, dir, 1, RATE, 60 * RATE));
     for (int t = 0; t < 4; t++) {
-        pbt_log_event(&w, 0, BM_STRIP_TRACK, f.id[t], BM_PARAM_GAIN, 0, -6.0f - (float)t, true);
+        pbt_log_event(&w, 0, BM_STRIP_TRACK, f.id[t], BM_PARAM_GAIN, 0, 0.0f, true);
+        pbt_log_event(&w, 0, BM_STRIP_TRACK, f.id[t], BM_PARAM_PAN, 0, -1.0f, true);
         pbt_log_event(&w, 0, BM_STRIP_TRACK, f.id[t], BM_PARAM_MUTE, 0, 0.0f, true);
-        pbt_log_event(&w, 0, BM_STRIP_TRACK, f.id[t], BM_PARAM_SEND, bus, -60.0f, true);
+        pbt_log_event(&w, 0, BM_STRIP_TRACK, f.id[t], BM_PARAM_SOLO, 0, 0.0f, true);
     }
-    pbt_log_event(&w, 0, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -1.0f, true);
-    pbt_log_event(&w, 20000, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, 0, -12.0f, false);
+    pbt_log_event(&w, 0, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, 0.0f, true);
     pbt_log_event(&w, 40000, BM_STRIP_TRACK, f.id[1], BM_PARAM_MUTE, 0, 1.0f, false);
-    pbt_log_event(&w, 60000, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, 0, -20.0f, false);
-    pbt_log_event(&w, 60000, BM_STRIP_TRACK, f.id[2], BM_PARAM_SEND, bus, -15.0f, false);
-    pbt_log_event(&w, 300000, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, 0, -30.0f, false);
+    pbt_log_event(&w, 80000, BM_STRIP_TRACK, f.id[2], BM_PARAM_SOLO, 0, 1.0f, false);
     BM_REQUIRE(pbt_log_close(&w));
 
-    /* Choosing the take is a seek to its start: the mixer stands as the
-     * take begins.  Only what differs from the mixer as it stood is
-     * reported: four gains and the master; mutes and sends were where the
-     * take has them. */
+    /* The user's mix: track 1 muted, track 4 soloed, track 2's fader and
+     * the master down.  Choosing the take and moving in it, stopped, leaves
+     * all of it alone. */
+    bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_MUTE, 0, 1.0f, BM_ORIGIN_UI, 1);
+    bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[3], BM_PARAM_SOLO, 0, 1.0f, BM_ORIGIN_UI, 1);
+    bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[1], BM_PARAM_GAIN, 0, -9.0f, BM_ORIGIN_UI, 1);
+    bm_app_set_param(f.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -6.0f, BM_ORIGIN_UI, 1);
+    poll(&f);
     f.n_auto = 0;
     BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
     advance(&f, 10);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -6.0, 0);
-    BM_CHECK_EQ_I(f.n_auto, 5);
+    BM_REQUIRE(bm_app_seek(f.app, 90000) == BM_OK);
+    advance(&f, 10);
+    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_MUTE, 0), 1.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[1], BM_PARAM_MUTE, 0), 0.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[2], BM_PARAM_SOLO, 0), 0.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[3], BM_PARAM_SOLO, 0), 1.0, 0);
 
-    /* A fader moved before Play is the take's again when it plays: the
-     * take's values at frame 0 come first. */
-    BM_REQUIRE(bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, 0, 3.0f,
-                                BM_ORIGIN_UI, 1) == BM_OK);
-    f.n_auto = 0;
-    BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
+    /* Play: the take's own mix, with its mute and its solo. */
+    const bm_frames_t settle = 4800;
     int64_t off = 0;
+    BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
     BM_REQUIRE(until_playing_from(&f, 0, &off));
-    advance(&f, 4);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -6.0, 0);
-    BM_CHECK_NEAR(model_param(&f, f.id[3], BM_PARAM_GAIN, 0), -9.0, 0);
-    bm_app_get_model(f.app, f.model);
-    BM_CHECK_NEAR(f.model->master.gain_db, -1.0, 0);
-    BM_CHECK_EQ_I(f.n_auto, 1);
+    while (engine_stats(&f).transport_frame < 20000) advance(&f, 1);
 
-    /* The fader of track 1 moves at 20000 ... */
-    while (engine_stats(&f).transport_frame <= 20000) advance(&f, 1);
-    advance(&f, 1);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -12.0, 0);
-    BM_CHECK_EQ_U(f.last_auto.strip_id, f.id[0]);
-    BM_CHECK_NEAR(f.last_auto.value, -12.0, 0);
-
-    /* ... and then the user takes it: -3 dB by hand.  The replay leaves it
-     * alone from here (the change at 60000 does not come), and goes on
-     * with the others. */
-    BM_REQUIRE(bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, 0, -3.0f,
-                                BM_ORIGIN_UI, 1) == BM_OK);
-    while (engine_stats(&f).transport_frame <= 60000 + BLOCK) advance(&f, 1);
-    advance(&f, 1);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -3.0, 0);
-    BM_CHECK_NEAR(model_param(&f, f.id[1], BM_PARAM_MUTE, 0), 1.0, 0);
-    BM_CHECK_NEAR(model_param(&f, f.id[2], BM_PARAM_SEND, bslot), -15.0, 0);
-
-    /* A seek gives every parameter the value it had there: also the one
-     * that was taken over, and also backwards. */
-    BM_REQUIRE(bm_app_seek(f.app, 30000) == BM_OK);
-    BM_REQUIRE(until_playing_from(&f, 30000, &off));
-    advance(&f, 3);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -12.0, 0);
+    /* The user goes on mixing: the model has it at once, the take's sound
+     * does not change. */
+    bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_MUTE, 0, 0.0f, BM_ORIGIN_MIDI, 0);
+    bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[1], BM_PARAM_GAIN, 0, 0.0f, BM_ORIGIN_MIDI, 0);
+    bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[2], BM_PARAM_MUTE, 0, 1.0f, BM_ORIGIN_UI, 1);
+    bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[3], BM_PARAM_SOLO, 0, 0.0f, BM_ORIGIN_UI, 1);
+    bm_app_set_param(f.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, 0.0f, BM_ORIGIN_MIDI, 0);
+    while (engine_stats(&f).transport_frame < 100000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, settle, 40000, 15), 0);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 40000 + settle, 80000, 13), 0);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 80000 + settle, 100000, 4), 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_MUTE, 0), 0.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[1], BM_PARAM_GAIN, 0), 0.0, 0);
     BM_CHECK_NEAR(model_param(&f, f.id[1], BM_PARAM_MUTE, 0), 0.0, 0);
-    BM_CHECK_NEAR(model_param(&f, f.id[2], BM_PARAM_SEND, bslot), -60.0, 0);
-    BM_REQUIRE(bm_app_seek(f.app, 350000) == BM_OK);
-    BM_REQUIRE(until_playing_from(&f, 350000, &off));
-    advance(&f, 3);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -30.0, 0);
-    BM_CHECK_NEAR(model_param(&f, f.id[1], BM_PARAM_MUTE, 0), 1.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[2], BM_PARAM_MUTE, 0), 1.0, 0);
+    BM_CHECK_NEAR(model_param(&f, f.id[2], BM_PARAM_SOLO, 0), 0.0, 0);
 
-    /* With the replay switched off a seek changes no fader. */
-    BM_CHECK_EQ_I(bm_app_set_automation_replay(f.app, false), BM_OK);
-    f.n_auto = 0;
-    BM_REQUIRE(bm_app_seek(f.app, 1000) == BM_OK);
-    BM_REQUIRE(until_playing_from(&f, 1000, &off));
-    advance(&f, 5);
-    BM_CHECK_EQ_I(f.n_auto, 0);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -30.0, 0);
+    /* A seek while playing: the take's values of that place, not the
+     * user's. */
+    BM_REQUIRE(bm_app_seek(f.app, 50000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 50000, &off));
+    while (engine_stats(&f).transport_frame < 70000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 50000 + settle, 70000, 13), 0);
+    BM_CHECK_EQ_I(f.n_auto, 0);                      /* no page ever saw a fader move by itself */
 
-    /* A seek with the transport stopped shows the values of that place at
-     * once: no play is needed to see where the faders stand. */
-    BM_CHECK_EQ_I(bm_app_set_automation_replay(f.app, true), BM_OK);
+    /* Stopped, the mixer is the user's.  A play without automation shows
+     * what it has: all but track 3, at 0 dB. */
     BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
-    for (int i = 0; i < 200; i++) {
-        bm_transport_info ti;
-        bm_app_get_transport(f.app, &ti);
-        if (ti.state == BM_TRANSPORT_STOPPED) break;
-        advance(&f, 1);
-    }
-    f.n_auto = 0;
-    BM_REQUIRE(bm_app_seek(f.app, 30000) == BM_OK);
-    for (int i = 0; i < 400 && f.n_auto < 3; i++) {
-        advance(&f, 1);
-        bm_sleep_ns(1000 * 1000);
-    }
-    bm_transport_info ti;
-    bm_app_get_transport(f.app, &ti);
-    BM_CHECK_EQ_I(ti.state, BM_TRANSPORT_STOPPED);
-    BM_CHECK_EQ_U(ti.frame, 30000);
-    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_GAIN, 0), -12.0, 0);
-    BM_CHECK_NEAR(model_param(&f, f.id[1], BM_PARAM_MUTE, 0), 0.0, 0);
-    BM_CHECK_NEAR(model_param(&f, f.id[2], BM_PARAM_SEND, bslot), -60.0, 0);
-    BM_CHECK_EQ_I(f.n_auto, 3);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 10);
+    BM_CHECK_EQ_I(bm_app_set_automation_replay(f.app, false), BM_OK);
+    BM_REQUIRE(bm_app_play(f.app, 1000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 1000, &off));
+    while (engine_stats(&f).transport_frame < 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 1000 + FADE, 10000, 11), 0);
+
+    /* Without automation the controls are heard while the take plays. */
+    bm_app_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_MUTE, 0, 1.0f, BM_ORIGIN_UI, 1);
+    const bm_frames_t at = engine_stats(&f).transport_frame;
+    while (engine_stats(&f).transport_frame < at + 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + settle, at + 10000, 10), 0);
+
+    /* A seek that is stopped before it plays gives the mixer back, too. */
+    BM_CHECK_EQ_I(bm_app_set_automation_replay(f.app, true), BM_OK);
+    BM_REQUIRE(bm_app_seek(f.app, 90000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 90000, &off));
+    advance(&f, 10);
+    BM_REQUIRE(bm_app_seek(f.app, 45000) == BM_OK);
+    BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 10);
+    BM_CHECK_EQ_I(bm_app_set_automation_replay(f.app, false), BM_OK);
+    BM_REQUIRE(bm_app_play(f.app, 1000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 1000, &off));
+    while (engine_stats(&f).transport_frame < 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 1000 + FADE, 10000, 10), 0);
+    BM_CHECK_EQ_I(f.n_auto, 0);
 
     bm_status st;
     bm_app_get_status(f.app, &st);
@@ -866,6 +859,223 @@ BM_TEST(deleting_takes)
     BM_CHECK(ti.take == 0 && ti.take_length == 0 && ti.timeline_end == 0);
     BM_CHECK_EQ_I(bm_app_play(f.app, 0), BM_ERR_NOT_FOUND);
     BM_CHECK_EQ_I(f.n_warn + f.n_error, 0);
+    afix_close(&f);
+}
+
+/* An edit of the mix that is not saved yet goes with the take, and a new
+ * take of the same number has nothing of it.  Cuts and the mix live side by
+ * side in one take. */
+BM_TEST(the_mix_goes_with_the_take)
+{
+    static bm_take_values mix;
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    for (uint32_t n = 1; n <= 2; n++) BM_REQUIRE(make_take(&f, n, 50000, RATE, 1000 * n));
+    BM_REQUIRE(bm_app_session_open(f.app, f.session) == BM_OK);
+    advance(&f, 10);
+    BM_REQUIRE(bm_app_take_select(f.app, 2) == BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_MUTE, 0, 1.0f, 1), BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_cut(f.app, 2, 100, 900, NULL, 0), BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_undo(f.app, 2), BM_OK);
+    bm_app_get_take_mix(f.app, &mix);
+    BM_CHECK(mix.take == 2 && mix.n == 1 && mix.v[0].source == BM_TAKE_EDITED);
+
+    /* Deleted at once, with another take selected meanwhile or not. */
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 2), BM_OK);
+    BM_REQUIRE(make_take(&f, 2, 50000, RATE, 3000));
+    BM_REQUIRE(bm_app_take_select(f.app, 2) == BM_OK);
+    bm_app_get_take_mix(f.app, &mix);
+    BM_CHECK(mix.take == 2 && mix.n == 0);
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_MUTE, 0, 1.0f, 1), BM_OK);
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_delete(f.app, 2), BM_OK);
+    bm_app_get_take_mix(f.app, &mix);
+    BM_CHECK(mix.take == 1 && mix.n == 0);
+    bm_sleep_ns(600 * 1000000ull);
+    poll(&f);
+    char dir[BM_PATH_LEN];
+    take_dir(&f, 2, dir, sizeof dir);
+    BM_CHECK_EQ_I(bm_fs_stat(dir, NULL), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(f.n_warn + f.n_error, 0);
+    afix_close(&f);
+}
+
+/* The take's mix beside the live one: what it shows at each place, edits
+ * that are heard in the take and nowhere else, and their file. */
+static bm_take_values mix_now;
+
+static int take_value(afix *f, bm_strip_kind kind, uint32_t id, bm_param p, float *v)
+{
+    bm_app_get_take_mix(f->app, &mix_now);
+    for (uint32_t i = 0; i < mix_now.n; i++) {
+        const bm_take_value *t = &mix_now.v[i];
+        if (t->strip_kind != kind || t->strip_id != id || t->param != p) continue;
+        *v = t->value;
+        return t->source;
+    }
+    *v = -1000.0f;
+    return BM_TAKE_NONE;
+}
+
+BM_TEST(the_mix_of_the_take_is_edited)
+{
+    const bm_strip_kind TRK = BM_STRIP_TRACK;
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    float v;
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[0], BM_PARAM_GAIN, &v), BM_TAKE_NONE);
+    BM_CHECK_EQ_U(mix_now.take, 0);
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[0], BM_PARAM_MUTE, 0, 1.0f, 1), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_reset(f.app), BM_ERR_NOT_FOUND);
+
+    BM_REQUIRE(make_take(&f, 1, 400000, RATE, 1000));
+    BM_REQUIRE(make_take(&f, 2, 100000, RATE, 2000));
+    char dir[BM_PATH_LEN], file[BM_PATH_LEN];
+    take_dir(&f, 1, dir, sizeof dir);
+    BM_REQUIRE(bm_path_join(file, sizeof file, dir, "mix.json"));
+    pbt_log w;
+    BM_REQUIRE(pbt_log_create(&w, dir, 1, RATE, 60 * RATE));
+    for (int t = 0; t < 4; t++) {
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_GAIN, 0, 0.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_PAN, 0, -1.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_MUTE, 0, 0.0f, true);
+        pbt_log_event(&w, 0, TRK, f.id[t], BM_PARAM_SOLO, 0, 0.0f, true);
+    }
+    pbt_log_event(&w, 40000, TRK, f.id[1], BM_PARAM_MUTE, 0, 1.0f, false);
+    pbt_log_event(&w, 80000, TRK, f.id[2], BM_PARAM_MUTE, 0, 1.0f, false);
+    BM_REQUIRE(pbt_log_close(&w));
+
+    /* The recorded values of the place; the live ones are not among them. */
+    bm_app_set_param(f.app, TRK, f.id[0], BM_PARAM_GAIN, 0, -9.0f, BM_ORIGIN_UI, 1);
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    f.n_take_mix = 0;
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_take_mix, 1);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[0], BM_PARAM_GAIN, &v), BM_TAKE_RECORDED);
+    BM_CHECK_NEAR(v, 0.0, 0);
+    BM_CHECK_EQ_U(mix_now.take, 1);
+    BM_CHECK_EQ_U(mix_now.n, 16);
+    BM_CHECK_EQ_I(take_value(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, &v), BM_TAKE_NONE);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[1], BM_PARAM_MUTE, &v), BM_TAKE_RECORDED);
+    BM_CHECK_NEAR(v, 0.0, 0);
+    BM_REQUIRE(bm_app_seek(f.app, 50000) == BM_OK);
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_take_mix, 2);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[1], BM_PARAM_MUTE, &v), BM_TAKE_RECORDED);
+    BM_CHECK_NEAR(v, 1.0, 0);
+
+    /* Edits: what makes no sense, and one that does. */
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[0], BM_PARAM_REC_ARM, 0, 1.0f, 1), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, 9999, BM_PARAM_MUTE, 0, 1.0f, 1), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[0], BM_PARAM_SEND, 9999, 1.0f, 1), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_take_reset_param(f.app, TRK, f.id[0], BM_PARAM_MUTE, 0), BM_ERR_NOT_FOUND);
+    f.n_take_param = 0;
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[0], BM_PARAM_MUTE, 0, 1.0f, 7), BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[0], BM_PARAM_MUTE, 0, 1.0f, 7), BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[1], BM_PARAM_MUTE, 0, 0.0f, 7), BM_OK);
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_take_param, 2);
+    BM_CHECK_EQ_U(f.last_take.strip_id, f.id[1]);
+    BM_CHECK_EQ_U(f.last_take.client, 7);
+    BM_CHECK_EQ_U(f.last_take.take_source, BM_TAKE_EDITED);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[0], BM_PARAM_MUTE, &v), BM_TAKE_EDITED);
+    BM_CHECK_NEAR(model_param(&f, f.id[0], BM_PARAM_MUTE, 0), 0.0, 0);      /* live: as it was */
+
+    /* Heard in the take from its first sample: without track 1, and with
+     * track 2 although its mute was recorded. */
+    const bm_frames_t settle = 4800;
+    int64_t off = 0;
+    BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    while (engine_stats(&f).transport_frame < 90000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, settle, 80000, 14), 0);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 80000 + settle, 90000, 10), 0);
+    /* The page followed the automation, and not under an edit. */
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[2], BM_PARAM_MUTE, &v), BM_TAKE_RECORDED);
+    BM_CHECK_NEAR(v, 1.0, 0);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[1], BM_PARAM_MUTE, &v), BM_TAKE_EDITED);
+    BM_CHECK_NEAR(v, 0.0, 0);
+
+    /* At its end the take is back at its start, and so is its mix. */
+    BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    BM_REQUIRE(bm_app_seek(f.app, 0) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    while (engine_stats(&f).transport_state == BM_TRANSPORT_PLAYING) advance(&f, 1);
+    advance(&f, 2);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[2], BM_PARAM_MUTE, &v), BM_TAKE_RECORDED);
+    BM_CHECK_NEAR(v, 0.0, 0);
+    BM_REQUIRE(bm_app_play(f.app, 90000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 90000, &off));
+
+    /* Changed while it plays: track 4 alone, then as recorded. */
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[3], BM_PARAM_SOLO, 0, 1.0f, 7), BM_OK);
+    bm_frames_t at = engine_stats(&f).transport_frame;
+    while (engine_stats(&f).transport_frame < at + 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + settle, at + 10000, 8), 0);
+    BM_CHECK_EQ_I(bm_app_take_reset_param(f.app, TRK, f.id[3], BM_PARAM_SOLO, 0), BM_OK);
+    BM_CHECK_EQ_I(bm_app_take_reset_param(f.app, TRK, f.id[1], BM_PARAM_MUTE, 0), BM_OK);
+    at = engine_stats(&f).transport_frame;
+    while (engine_stats(&f).transport_frame < at + 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + settle, at + 10000, 8), 0);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[1], BM_PARAM_MUTE, &v), BM_TAKE_RECORDED);
+    BM_CHECK_NEAR(v, 1.0, 0);
+    BM_CHECK_EQ_I(bm_app_take_reset(f.app), BM_OK);
+    at = engine_stats(&f).transport_frame;
+    while (engine_stats(&f).transport_frame < at + 10000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + settle, at + 10000, 9), 0);
+
+    /* With AUTOMATION off the take goes through the live mix: no edits. */
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[1], BM_PARAM_MUTE, 0, 1.0f, 7), BM_OK);
+    BM_CHECK_EQ_I(bm_app_set_param(f.app, TRK, f.id[0], BM_PARAM_GAIN, 0, 0.0f, BM_ORIGIN_UI, 1), BM_OK);
+    BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 10);
+    BM_CHECK_EQ_I(bm_app_set_automation_replay(f.app, false), BM_OK);
+    BM_REQUIRE(bm_app_play(f.app, 1000) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 1000, &off));
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[2], BM_PARAM_MUTE, 0, 1.0f, 7), BM_OK);
+    while (engine_stats(&f).transport_frame < 20000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, 1000 + settle, 20000, 15), 0);
+    BM_CHECK_EQ_I(bm_app_set_automation_replay(f.app, true), BM_OK);
+
+    /* On to another take in the middle of it: that one has no edits. */
+    BM_REQUIRE(bm_app_take_select(f.app, 2) == BM_OK);
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    while (engine_stats(&f).transport_frame < 20000) advance(&f, 1);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 2, off, settle, 20000, 15), 0);
+    bm_app_get_take_mix(f.app, &mix_now);
+    BM_CHECK_EQ_U(mix_now.take, 2);
+    BM_CHECK_EQ_U(mix_now.n, 0);
+    BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+
+    /* Take 1's are in its file, and back when the session is opened again. */
+    BM_CHECK_EQ_I(bm_fs_stat(file, NULL), BM_OK);
+    BM_REQUIRE(bm_app_session_open(f.app, f.session) == BM_OK);
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[1], BM_PARAM_MUTE, &v), BM_TAKE_EDITED);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[2], BM_PARAM_MUTE, &v), BM_TAKE_EDITED);
+    BM_CHECK_EQ_I(take_value(&f, TRK, f.id[0], BM_PARAM_MUTE, &v), BM_TAKE_RECORDED);
+
+    /* All taken back: the file goes, some time after the change. */
+    BM_CHECK_EQ_I(bm_app_take_reset(f.app), BM_OK);
+    for (int i = 0; i < 300 && bm_fs_stat(file, NULL) == BM_OK; i++) {
+        bm_sleep_ns(10 * 1000 * 1000);
+        poll(&f);
+    }
+    BM_CHECK_EQ_I(bm_fs_stat(file, NULL), BM_ERR_NOT_FOUND);
+
+    /* Not while recording. */
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -2.0f, 7), BM_OK);
+    BM_REQUIRE(bm_app_record(f.app) == BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_RECORDING));
+    BM_CHECK_EQ_I(bm_app_take_set_param(f.app, TRK, f.id[0], BM_PARAM_MUTE, 0, 1.0f, 7), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_app_take_reset(f.app), BM_ERR_STATE);
+    BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    advance(&f, 2);
+    BM_CHECK_EQ_I(f.n_error, 0);
     afix_close(&f);
 }
 
@@ -1143,8 +1353,10 @@ BM_TEST(seek_latency_at_real_time_pace)
 }
 
 BM_TEST_MAIN("pb-app", BM_CASE(play_stop_seek), BM_CASE(several_takes_on_the_timeline),
-             BM_CASE(edges_and_errors), BM_CASE(automation_moves_the_faders),
-             BM_CASE(record_then_play), BM_CASE(deleted_parts_are_silent),
-             BM_CASE(deleting_takes), BM_CASE(disk_trouble_is_reported),
+             BM_CASE(edges_and_errors), BM_CASE(the_take_is_heard_and_the_mixer_stays),
+             BM_CASE(the_mix_of_the_take_is_edited), BM_CASE(record_then_play),
+             BM_CASE(deleted_parts_are_silent), BM_CASE(deleting_takes),
+             BM_CASE(the_mix_goes_with_the_take),
+             BM_CASE(disk_trouble_is_reported),
              BM_CASE(many_clients_at_once),
              BM_CASE(seek_latency_at_real_time_pace))

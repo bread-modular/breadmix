@@ -79,17 +79,17 @@ export class Panel {
 
   takes() {
     const { takes, transport: t, state } = this.app.store, box = $("takeList"), stopped = t.state === "stopped";
-    const sig = JSON.stringify([takes, t.take, stopped, state?.session.open]);
+    const sig = JSON.stringify([takes, t.take, t.state, state?.session.open]);
     if (sig === this.takesSig) return;
     this.takesSig = sig;
     if (!takes.length) { box.replaceChildren(el("div", "pempty", state?.session.open ? "No takes yet. Arm tracks (R) and press REC." : "Open a session to see its takes.")); return; }
     box.replaceChildren(...[...takes].reverse().map((k) => {
-      const b = btn("slotrow", "", () => this.#showTake(k.take), stopped ? "Show this take in the arrangement view" : "Stop first, then choose another take");
+      const b = btn("slotrow", "", () => this.#showTake(k.take), stopped ? "Show this take in the arrangement view, with its mix" : "Stop first, then choose another take");
       b.append(el("span", "slotname", `Take ${k.take}`), el("span", "num", k.length ? fmtTime(k.length, k.sample_rate, false) : "unreadable"),
         el("span", "slotsum", `${when(k.start_ms)} · ${k.tracks} track${k.tracks === 1 ? "" : "s"} · ${fmtRate(k.sample_rate)}`));
       if (k.recovered) b.append(el("span", "slotsum warn", "repaired after a crash: its end is missing"));
       if (k.recording) b.append(el("span", "slotsum warn", "unfinished"));
-      b.disabled = !stopped || k.recording;
+      b.disabled = (!stopped && !(k.take === t.take && t.state === "playing")) || k.recording;
       const row = el("div", `take${k.take === t.take ? " sel" : ""}`, b);
       if (!k.recording) {
         const a = el("a", "mini", "MIDI");
@@ -116,9 +116,9 @@ export class Panel {
     }));
   }
 
-  // A take is chosen to be looked at, and the mixer has nothing to show of it.
+  // A take is chosen to be looked at: its clips, and its mix (modes.js).
   async #showTake(take) {
-    if (!await this.app.run("take.select", { take }, "Take")) return;
+    if (!await this.app.modes.openTake(take)) return;
     if (document.body.classList.contains("drawer")) this.open(false);
     this.app.views.show("arrange");
   }

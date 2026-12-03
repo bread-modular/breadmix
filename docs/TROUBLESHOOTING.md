@@ -99,9 +99,14 @@ when you want. Details: [SOUND_CARDS.md, section 9](SOUND_CARDS.md#9-a-card-that
 - "unsupported": the take has another sample rate than the engine. Set the engine to that
   rate on the Audio tab.
 
-## The faders move by themselves
+## I move a fader and hear no change
 
-A take plays and AUTOMATION is on. Switch it off in the top bar.
+A take plays and AUTOMATION is on: you hear the take's own mix, and your live one after
+the stop. To change the take itself, switch from LIVE to TAKE in the top bar. To hear
+the take through the live mix, switch AUTOMATION off and press play again.
+
+In TAKE with the transport stopped you hear the inputs through the live mix: changes
+to the take are heard when it plays.
 
 ## No MIDI device is listed
 

@@ -422,7 +422,7 @@ What a user has to be told, because the page does not say it by itself:
 - The session saves itself at the start and end of a take, on close and on
   exit; Save is for the moments in between. Opening the open session again
   gives up the changes since the last save.
-- A fader grabbed during a play leaves the replay until the next play.
+- A control moved during a play with automation is heard after the stop.
 - What "stopped early" means (the disk; the reserve of 64 MiB plus ten
   seconds), and that a take cut short by a crash is repaired when the
   session is opened ("Repaired").

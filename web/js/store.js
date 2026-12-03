@@ -5,8 +5,12 @@
 // the control, or a change of ours has not been acknowledged yet): then a value coming
 // from the daemon is remembered as a conflict instead of being applied, so that a control
 // is never pulled out of the user's hand.
+//
+// The selected take has a mix of its own (modes.js).  In the mode "take" value() answers from
+// it, and from the live values where the take has none.  Its keys have an "@" in front wherever
+// the two must not be taken for one another: busy, conflicts, on the wire (wire()).
 
-import { CHOICES, paramKey, stateValues } from "./protocol.js";
+import { CHOICES, isTakeKey, paramKey, stateValues } from "./protocol.js";
 import { DEFAULT_LIMITS, Taper } from "./levels.js";
 
 export class Store {
@@ -16,6 +20,9 @@ export class Store {
     this.hello = null;
     this.state = null;
     this.values = new Map();
+    this.mode = "live";                // or "take": set by modes.js
+    this.takeValues = new Map();       // key -> number, of the selected take
+    this.edited = new Set();           // those that were changed after the recording
     this.transport = { state: "stopped", frame: 0, take: 0, length: 0, recording_take: 0, sample_rate: 48000, automation: true };
     this.midi = { learn: null, mappings: [] };
     this.mapByKey = new Map();
@@ -28,10 +35,25 @@ export class Store {
   }
 
   get rev() { return this.state ? this.state.rev : -1; }
-  value(key) { return this.values.get(key); }
+  value(key) { return (this.mode === "take" && isTakeKey(key) ? this.takeValues.get(key) : undefined) ?? this.values.get(key); }
+  isEdited(key) { return this.mode === "take" && this.edited.has(key); }
+  // In the mode "take" only what a take has can be changed.
+  canSet(key) { return this.mode === "live" || isTakeKey(key); }
+  wire(key) { return this.mode === "take" && isTakeKey(key) ? `@${key}` : key; }
 
-  // A change made on this page.
-  setLocal(key, v) { if (this.values.has(key)) this.values.set(key, v); }
+  // A change made on this page (a key of wire()).
+  setLocal(key, v) {
+    if (key[0] !== "@") { if (this.values.has(key)) this.values.set(key, v); return; }
+    if (!this.values.has(key.slice(1))) return;
+    this.takeValues.set(key.slice(1), v);
+    this.edited.add(key.slice(1));
+  }
+
+  // One value of the take's mix; null: the take has none (any more).
+  #takeValue(key, v, edited) {
+    if (v === null) this.takeValues.delete(key); else this.takeValues.set(key, Number(v));
+    if (edited) this.edited.add(key); else this.edited.delete(key);
+  }
 
   // A new connection: nothing from the old one is in flight any more.
   reset() { this.conflicts.clear(); }
@@ -56,7 +78,7 @@ export class Store {
             next.set(key, old);
           } else r.keys.push(key);
         }
-        for (const key of this.conflicts) if (!next.has(key)) this.conflicts.delete(key);
+        for (const key of this.conflicts) if (key[0] !== "@" && !next.has(key)) this.conflicts.delete(key);
         this.values = next;
         this.state = m;
         break;
@@ -69,6 +91,26 @@ export class Store {
         this.values.set(key, v);
         r.keys.push(key);
         r.src = m.src;
+        break;
+      }
+      case "take_mix": {
+        const before = new Map([...this.takeValues.keys(), ...this.edited].map((k) => [k, [this.takeValues.get(k), this.edited.has(k)]]));
+        this.takeValues = new Map();
+        this.edited = new Set();
+        for (const x of m.values) this.#takeValue(paramKey(x), x.v, x.edited);
+        for (const [k, [v, edited]] of before) {
+          if (!this.isBusy(`@${k}`) || v === undefined) continue;
+          if (this.takeValues.get(k) !== v) this.conflicts.add(`@${k}`);
+          this.#takeValue(k, v, edited);
+        }
+        if (this.mode === "take") r.keys.push(...new Set([...before.keys(), ...this.takeValues.keys()]));
+        break;
+      }
+      case "take_param": {
+        const key = paramKey(m);
+        if (this.isBusy(`@${key}`)) { this.conflicts.add(`@${key}`); break; }
+        this.#takeValue(key, m.v, m.edited);
+        if (this.mode === "take") r.keys.push(key);
         break;
       }
       case "transport": this.transport = m; break;

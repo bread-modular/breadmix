@@ -35,7 +35,8 @@ development machine).
   solo moves are recorded alongside, stamped with the same 64-bit sample
   counter as the audio.
 - **Playback.** Play, stop and seek of a recorded take through the same
-  mixer, with the automation replayed onto the controls. Each track chooses
+  mixer, with the automation replayed into the mixer and the controls left
+  alone. Each track chooses
   live input or recorded take as its source. No overdubbing: the transport is
   either recording or playing, never both.
 - **No effects**, but every strip has an insert chain with a fixed
@@ -308,7 +309,9 @@ every block. The order is part of the contract.
 3. **Replayed automation.** Take from the timed queue the messages whose take
    frame lies before the end of this block and apply them as origin
    `AUTOMATION`, each handed to the mixer with the engine frame of its
-   sample (section 6); report each to the control side (`BM_EVT_PARAM`).
+   sample (section 6); report each (`BM_EVT_PARAM`). From then on the take
+   holds that parameter: step 2 keeps commands for it from the mixer until
+   the play ends (11.4, "Automation replay").
 4. **Take audio.** If playing: `bm_playback_rt_read` fills one buffer per
    matched track.
 5. **Sources.** For every track slot choose live input, take buffer or
@@ -368,8 +371,9 @@ realtime entry points with spies at link time).
   (`ctl_dropped` in the status); while the stream runs `bm_app` first waits
   up to half a second for room, so the counter means commands that were
   lost. The realtime thread never waits. A full meter ring drops the
-  snapshot. A full event queue loses a `BM_EVT_PARAM` (a replayed fader
-  move the page will not show) and counts it in `evt_dropped`; the two
+  snapshot. A full event queue loses a `BM_EVT_PARAM` (the report of a
+  replayed move: the TAKE side of the pages is behind until the next one or
+  the stop) and counts it in `evt_dropped`; the two
   events the control side cannot do without, `BM_EVT_TRANSPORT` and
   `BM_EVT_INSERT_RETIRED`, are held by the realtime thread and delivered
   by a later block (or by `bm_engine_flush_events` once the stream has
@@ -704,17 +708,36 @@ While nothing moves the mixer is handed the buffers themselves.
   frame. At most one key frame interval is read, whatever the length of the
   take. A locate queues that state first, so a play begins with the take's
   values on its first sample. A seek that no play follows (and
-  `take.select`) applies the same state at once (`show_state_at_locked` in
-  `app.c`), so the mixer and the pages show the mix of that place.
-- The engine reports each replayed change back (`BM_EVT_PARAM`); `bm_app`
-  puts it into the model and tells the clients (`src` = `auto`).
-- **A parameter moved by hand while it is replayed** (page or MIDI
-  controller) belongs to the user from that moment: the engine drops the
-  take's later changes of that one parameter until the next play or seek,
-  which begin with the take's values again (`rt_override_word` in
-  `engine.c`, `held_*` in `app.c`).
+  `take.select`) changes no parameter.
+- **The take has the mixer, the user has the controls** (`rt_auto` in
+  `engine.c`). The first replayed change of a parameter makes the take hold
+  it. A move by hand (page or MIDI controller) of a held parameter goes into
+  the model and to the clients as always; the engine only remembers it. When
+  the play ends, by a stop or by itself, the engine sets every held parameter
+  to where its control stands, before the inputs come back. The model never
+  follows the replay, so nothing of it is saved with the session either.
+- A parameter the take has no automation for is not held: it follows the
+  hand. The same goes for a strip that is added during the play.
+- **A seek while playing** is a stop and a play. The stop says so (`aux` of
+  `BM_CTL_TRANSPORT_STOP`) and the mixer keeps the take's values in between;
+  otherwise the user's mix would be heard for a moment at every seek. If the
+  play does not come, `bm_app` sends a plain stop (`give_back_locked`).
+- **Edits of the take's mix** (`bm_take_mix.h`, "The mix of the take" in
+  `app.c`). One value for the whole take in place of the automation.
+  `bm_app` sends them before every order to play (`BM_CTL_TAKE_CLEAR`,
+  `BM_CTL_TAKE_PARAM`) and during a play as they are made; the engine holds
+  such a parameter from the first sample on and lets its automation run on
+  unheard (`rt_auto.take`), so that taking an edit back leads to where the
+  automation is by then. The edits are saved half a second after the last
+  change, by `bm_app_poll`.
+- **What the pages see of the take.** `bm_app` keeps the take's recorded
+  values at the transport's position: read from the log through a reader of
+  its own at every select, seek and stop (`mix_follow_locked`), and from
+  `BM_EVT_PARAM` while the take plays. The page shows either this or the
+  model: **LIVE / TAKE** (`web/js/modes.js`), a choice of each page that the
+  daemon does not know. MIDI controllers always move the model.
 - Replayed changes are not captured again; with `transport.set`
-  `automation: false` nothing is replayed and a seek moves no fader.
+  `automation: false` nothing is replayed and nothing is held.
 
 **Live listening.** A track plays the take only if its source is `take`,
 a take is playing and the take has a file for it; a track on `live` gets

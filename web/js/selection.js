@@ -144,9 +144,11 @@ export class Selection {
   up() {
     const d = this.drag;
     this.drag = null;
-    if (d && !d.moved) this.click(d.x, d.y, d.e);
+    if (d && !d.moved) this.tap(d.x, d.y, d.e);
   }
   cancel() { this.drag = null; }
+  // A click on a clip also opens the take: the page shows its mix (modes.js).
+  tap(x, y, e) { if (this.click(x, y, e)) this.app.modes.show("take"); }
   click(x, y, e = {}) {
     const row = this.#row(y), c = this.#clip(row, x), had = this.ids();
     if (e.shiftKey && had.length && row) {
@@ -155,6 +157,7 @@ export class Selection {
     } else if ((e.ctrlKey || e.metaKey) && had.length && c) this.#toggle(row.head.id);
     else if (c) this.set(c.from, c.to, [row.head.id]);
     else this.clear();
+    return !!c;                                       // whether there was a clip
   }
   // the right button: on something that is not selected it selects that first
   context(x, y, at) {
