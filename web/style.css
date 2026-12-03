@@ -366,6 +366,8 @@ body.drawer.side-open #scrim { display: block; position: fixed; inset: 0; z-inde
 
 /* ---- toasts, menus, dialogs */
 #toasts { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 40; display: grid; gap: 6px; justify-items: center; pointer-events: none; }
+/* above the learn bar, whose buttons a toast would else cover */
+body:has(#learnBar:not([hidden])) #toasts { bottom: 66px; }
 .toast { background: var(--surface-3); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; font-size: 12px; box-shadow: 0 6px 20px #000a; max-width: min(560px, calc(100vw - 24px)); pointer-events: auto; cursor: pointer; }
 .toast.error { border-color: var(--critical); }
 .toast.warning { border-color: var(--warning); }
