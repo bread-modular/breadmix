@@ -138,9 +138,11 @@ async function main() {
 
   const tRec0 = performance.now();
   let wallStart = Date.now();
+  let tRecAck = 0;
   if (opt.record && opt.tracks) {
     await send({ op: "transport.record" });
     wallStart = Date.now();
+    tRecAck = performance.now();
     console.error(`recording take ${lastTransport?.recording_take ?? "?"} for ${opt.seconds} s`);
   }
   const s0 = lastStatus;
@@ -153,6 +155,9 @@ async function main() {
   if (opt.record && opt.tracks) {
     const takesMsg = waitFor((m) => m.op === "takes", 60000, "takes after stop");
     await send({ op: "transport.stop" });
+    // between the two acknowledgements: the take's length by this machine's clock,
+    // to within the time the daemon takes to pass a command on (some milliseconds)
+    summary.record_span_s = (performance.now() - tRecAck) / 1000;
     const tk = await takesMsg;
     summary.takes = tk.takes;
     summary.record_seconds_wall = (Date.now() - wallStart) / 1000;

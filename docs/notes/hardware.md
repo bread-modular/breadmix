@@ -85,3 +85,164 @@ How a user gets it (none of this was done):
 rtkit would not help as it is: asking it for realtime priority is a D-Bus
 call, and BreadMix speaks no D-Bus (no libraries). PipeWire gets its own
 priority that way; BreadMix needs the limit.
+
+## 6. A card that goes away
+
+A cable cannot be pulled from here, the machine has no card that can be
+pulled, and unbinding a driver in sysfs is for root. So this was done by
+reading the code against what the kernel does, and by fault injection on a
+**fake kernel**: `alsa_kernel.c` now makes its system calls through a table
+(`alsa_sys`), and `tests/os/linux/test_alsa_kernel.c` puts a small kernel
+there whose streams have the kernel's states and whose every call can be made
+to fail with any errno, once or for good. (`test_alsa_sim.c`, from phase a,
+replaces the layer above and never ran `alsa_kernel.c`.)
+
+### 6.1 What each error does
+
+What the kernel does on a disconnect (`snd_card_disconnect`, by reading; not
+seen here): the file operations of every open descriptor of the card are
+replaced, so that from then on every ioctl answers `ENODEV` and `poll` gives
+`POLLERR | POLLNVAL` at once; a sleeping `poll` is woken. A transfer that
+was already inside the PCM code can still answer `EBADFD` once.
+
+| Where | `EPIPE`, `ESTRPIPE`, `EBADFD`, `EIO` | `ENODEV`, anything else | `EINTR` | `EAGAIN` |
+|---|---|---|---|---|
+| read, write | recover in place: drop, prepare, prefill, start; one xrun counted, the next block flagged | the card is gone | the call is made again | nothing moved: for a block that `poll` announced, treated as an xrun |
+| status | the same; so is any state but RUNNING and PREPARED (XRUN, SUSPENDED after a resume, SETUP) | gone; so is the state DISCONNECTED | | |
+| prepare, start (inside a recovery) | the recovery failed: gone | gone | made again | |
+| drop | ignored (the prepare that follows decides) | ignored | made again | |
+| `poll` | — | `POLLNVAL`, or an error of `poll` itself: gone. `POLLERR`: the status that follows says which | "look at the stream" (was: a timeout, see 6.2) | |
+| `poll` timing out | 200 ms without a block, five times: restart the stream; a master that needs a third such restart is gone | | | |
+| open, HW_PARAMS, SW_PARAMS | `EBUSY` / `EAGAIN` → `busy`, `ENOENT` / `ENODEV` / `ENXIO` → `not_found`, `EACCES` / `EPERM` → `access`, `EINVAL` → `unsupported`, others → `io`; nothing stays open | | | |
+
+"Gone" means: the realtime thread stops touching the streams and hands the
+device to the supervisor thread (normal priority), which closes them and
+tries to open the device again by its id every 250 ms. Meanwhile:
+
+- **A further card**: its inputs are silent (its drift corrector delivers
+  silence), nothing else notices.
+- **The clock master**: the audio thread runs the engine on the monotonic
+  clock at the nominal rate, block after block, with the master's inputs
+  silent and its outputs discarded. The frame counter does not stop.
+- **A take being recorded goes on**, with silence where the card is missing,
+  and ends when the user stops it: files complete, all of one length, the
+  `RECORDING` marker removed. This is ARCHITECTURE.md section 10 as phase a
+  built it; it was kept (a take with a second card in it is still worth
+  having, and a card that is plugged back in continues in the same take).
+  If a take should rather *stop* when its clock master goes, that is a
+  decision for `bm_app` and one line there (`bm_tp_stop` on the transition).
+- **The user is told**: a `notice` (the page shows it as a toast, level "error")
+  "Sound card alsa:… (the clock master) stopped responding: nothing is heard
+  and its inputs are silent; the take goes on", and "… is back" afterwards;
+  the status table shows GONE; the daemon's log has both lines too.
+- **It is picked up again** when it is back, by its id (`alsa:<card id>:…`,
+  from the card's id string, not its number). It then counts as present only
+  after a block of it went through (6.2).
+- **Nothing spins and nothing hangs**: with the card gone the whole process
+  makes a few system calls a second (measured in the test: fewer than 200 in
+  a second, less than 150 ms of CPU), and `stop()` returns within the 200 ms
+  a realtime thread waits at most.
+
+What was run on the fake kernel (`build/tests/os/linux/test_alsa_kernel`):
+
+| Test | What it does |
+|---|---|
+| `kernel_errors_recovered` | `EPIPE`, `ESTRPIPE`, `EIO`, `EBADFD` three times in a row from read, write and status of a running duplex stream; `EINTR` from `poll`; both streams SUSPENDED (a resume). The card stays, an xrun is counted and flagged, the captured count goes on in order. |
+| `kernel_unplug_at_every_call` | `ENODEV` first from read, from write, from status, from `poll`, and from everything at once; then the card is back. Present goes false, the descriptors are closed, the engine gets 48000 frames a second of silence, calls and CPU time are counted, the card is taken up again, `stop()` with the card away returns. |
+| `kernel_error_storm` | every read (status, start, prepare, write) fails for good, then works again (6.2). |
+| `kernel_setup_errors` | each error at open and at the parameters; a card that cannot link its streams. |
+| `kernel_take_while_cards_go` | `bm_app`, the engine and the recorder on two fake cards: the further card goes and comes back, the master goes and stays away, the take is stopped with the master away. Two notices that name the cards, files well-formed and of one length, silent where a card was away, the count in order elsewhere, the take as long as the time it ran. |
+| `kernel_shutdown_while_master_gone` | the daemon is destroyed while a take records and the master is away: within 3 s, the take finished, not left for recovery. |
+| `kernel_formats`, `kernel_period_rules`, `kernel_enumerate` | section 3.4 and 6.3. |
+
+### 6.2 Faults found this way, and fixed
+
+1. **A card that opens but does not work stopped the engine's clock**
+   (commit "alsa: a card that opens but does not work is given up, not
+   restarted for ever"). With every read of a running master failing (`EIO`
+   or `EPIPE`: a wedged USB card), the audio thread restarted the stream for
+   every block, 186 times a second, and the engine got **no block at all**:
+   the timeline stood still for as long as the card was in that state. The
+   same for a master that the supervisor had re-opened and that then
+   delivered nothing: a second of standing still for every try. Now more
+   than 8 restarts in a row without a block mean "gone"; a re-opened card is
+   on probation (twice its period and 30 ms for a first block), is "present"
+   and "back" only when that block went through, and the supervisor waits
+   longer before each further try (250 ms doubling to 2 s). Measured on the
+   fake kernel with the fault left on: the engine runs at its rate, at most
+   a handful of xruns counted in a second instead of 186, and the stream is
+   back within 3 s of the card working again.
+2. **A signal during `poll` counted towards "the card has stalled"**
+   (`EINTR` was returned as a timeout; five timeouts restart the stream). It
+   now means "look at the stream". (In the commit that adds the fake
+   kernel.)
+3. **Nobody told the user** that a card had gone (commit in
+   `src/engine/app.c`, phase h's file): the status table had it, the log had
+   it, the page said nothing. Now a notice.
+
+### 6.3 A card the user may not open
+
+Every node under `/dev/snd` has the same owner, group and ACL, the control
+device too. A user who is not in `audio` and has no session at the seat
+(a login over ssh, a service) gets `EACCES` from all of them, so the card
+could not even be listed and the daemon said "no audio device found by the
+alsa backend". That is how many distributions are set up by default (no user
+in `audio`, access by logind's ACL only).
+
+Now (commit "alsa: a card the user has no permission for is listed, and says
+so"): the card's devices are read from `/proc/asound/card<n>/id` and
+`/proc/asound/pcm`, which everybody may read, and listed as not openable
+with "(no permission)" in the name; the log names the group once; opening one
+gives `access`, for which the page says "no permission". Tested on the fake
+kernel (`kernel_enumerate`); on this machine the user has access, so it was
+not seen for real.
+
+### 6.4 Not verified
+
+- **A real unplug and replug**: no card that can be removed, and no
+  permission to unbind one. In particular: that the replugged card has the
+  same id string (the kernel gives a second card of the same name the id
+  `USB_1` while the first is still held open by anybody; BreadMix closes its
+  descriptors within 250 ms, a sound server may take longer), and how long
+  PipeWire keeps a new card open while it probes it (the supervisor's tries
+  get `busy` until then, and go on).
+- **Suspend and resume of the machine**: the `SUSPENDED` state and
+  `ESTRPIPE` are recovered on the fake kernel; the laptop was not put to
+  sleep (another chat was running tests on it).
+
+## 7. MIDI
+
+There is no raw MIDI device on this machine and none can be made without
+root (`snd-virmidi`), so **nothing of section 6 of the task could be run on
+hardware**: no CC learn from a real port, no running status from a real
+device, no device that appears after the daemon started. What exists is what
+phase f tested: the MIDI thread on named pipes in a directory of the test's
+own (`test_rawmidi.c`: ports appearing and vanishing, refusals, bytes), the
+parser with running status and realtime bytes in between
+(`test_midi_parser.c`), learn and a take over the WebSocket
+(`test_midi_e2e.c`).
+
+`rawmidi_kernel.c` (137 lines, the ioctls) has still never talked to a
+device. It was read again against the kernel's interface:
+
+- `SNDRV_CTL_IOCTL_RAWMIDI_INFO` answers `ENOENT` for a device without
+  inputs and `ENXIO` for a subdevice that is not there: handled as written.
+- `SNDRV_CTL_IOCTL_RAWMIDI_PREFER_SUBDEVICE` is remembered per control
+  descriptor and looked up by the opening *thread's* id, so the control
+  device has to be opened, and kept open until the `open` of the MIDI node,
+  by the same thread: the code does that.
+- `open` with `O_NONBLOCK` answers `EAGAIN` when the subdevice is taken:
+  mapped to "in use".
+- `SNDRV_RAWMIDI_IOCTL_PARAMS` (64 KiB buffer, `avail_min` 1, no active
+  sensing) and `SNDRV_RAWMIDI_IOCTL_STATUS` (`xruns` is the number of bytes
+  lost since the last call; the kernel clears it on reading): as used.
+
+On errors (reading `rawmidi.c`): a `read` that fails with anything but
+`EAGAIN` or `EINTR`, or returns 0, and a `poll` that reports anything but
+`POLLIN` close the port; the look that follows drops it if its node is gone
+and opens it again otherwise, but not before 2 s if it had failed within a
+second of being opened, so a broken port cannot make the thread spin. After
+a disconnect the kernel answers `ENODEV` to `read` and `POLLERR | POLLNVAL`
+to `poll`, which is this path. Shutdown wakes the thread through its pipe
+whatever the ports do. No fault was found by reading; none of it was seen on
+a device.
