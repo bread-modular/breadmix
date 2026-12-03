@@ -11,3 +11,13 @@ Node and Firefox only; no packages. Neither is needed to build BreadMix, and
   the directory (default `/tmp/breadmix-shots`). `FIREFOX=...` picks the binary.
 
 By hand: serve `web/` with any static server and open `/?mock=1&tracks=32`.
+
+The arrangement view:
+
+- `node --test tests/web/timeline.test.js`: zoom, ruler, waveform and
+  automation columns, the tile cache.
+- `make && node tests/web/arrange.mjs [directory]`: the view on a real daemon
+  (`build/tests/test_arrange_rig --serve`: dummy card, real recorder and
+  server), recording a take and looking at the painted pixels. Screenshots
+  `arrange-*.png`. With `ARR_SESSION=<session>` it measures frame times on
+  that session instead; `make test-long` does so with an 8 h take.
