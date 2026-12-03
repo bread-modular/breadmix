@@ -297,6 +297,30 @@ BM_TEST(app_engine_lifecycle)
     fixture_close(&f);                                /* destroy stops the engine */
 }
 
+/* Meter snapshots come BM_METER_RATE_HZ times a second also when the block
+ * size does not divide the interval (1600 frames at 48 kHz, blocks of 256). */
+BM_TEST(app_meter_rate)
+{
+    fixture f;
+    BM_REQUIRE(fixture_open(&f, BM_DUMMY_PACE_MANUAL));
+    BM_REQUIRE(add_tracks(&f, 2));
+    BM_CHECK_EQ_I(bm_app_engine_start(f.app), BM_OK);
+
+    bm_meter_snapshot sn;
+    int snaps = 0;
+    for (int blk = 0; blk < 750; blk++) {             /* 750 * 256 = 4 s */
+        BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 1), 1);
+        while (bm_app_read_meters(f.app, &sn)) snaps++;
+    }
+    BM_CHECK_EQ_I(snaps, 4 * (int)BM_METER_RATE_HZ);
+
+    /* A device change is passed on to whoever polls. */
+    drain(&f, BM_APP_EVT_DEVICES, NULL);
+    bm_app_devices_changed(f.app);
+    BM_CHECK_EQ_I(drain(&f, BM_APP_EVT_DEVICES, NULL), 1);
+    fixture_close(&f);
+}
+
 BM_TEST(app_settings)
 {
     fixture f;
@@ -530,6 +554,7 @@ BM_TEST_MAIN("app",
              BM_CASE(app_params_and_events),
              BM_CASE(app_strips),
              BM_CASE(app_engine_lifecycle),
+             BM_CASE(app_meter_rate),
              BM_CASE(app_settings),
              BM_CASE(app_transport_preconditions),
              BM_CASE(app_with_midi_backend),

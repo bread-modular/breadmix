@@ -23,11 +23,14 @@ void bm_automation_destroy(bm_automation *a)
     free(a);
 }
 
-int bm_automation_start(bm_automation *a, const char *take_dir, const bm_model *model)
+int bm_automation_start(bm_automation *a, const char *take_dir, const bm_model *model,
+                        const uint8_t take_uuid[16], int64_t start_unix_ms)
 {
     (void)a;
     (void)take_dir;
     (void)model;
+    (void)take_uuid;
+    (void)start_unix_ms;
     return BM_ERR_NOT_IMPLEMENTED;
 }
 
@@ -80,9 +83,12 @@ int bm_autolog_next(bm_autolog *log, bm_auto_event *out)
     return BM_ERR_NOT_IMPLEMENTED;
 }
 
-int bm_automation_export_mid(const char *take_dir, uint32_t sample_rate)
+int bm_automation_export_mid(const char *take_dir, uint32_t sample_rate,
+                             const bm_model *model, uint32_t take_number)
 {
     (void)take_dir;
     (void)sample_rate;
+    (void)model;
+    (void)take_number;
     return BM_ERR_NOT_IMPLEMENTED;
 }

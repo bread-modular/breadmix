@@ -105,13 +105,14 @@ static void notice_locked(bm_app *a, bm_log_level level, const char *fmt, ...)
 static bool push_locked(bm_app *a, const bm_ctl_msg *m)
 {
     bm_ctlq *q = bm_engine_ctl_queue(a->engine);
-    if (bm_ctlq_push(q, m)) return true;
-    if (!a->running) return false;
-    for (int i = 0; i < 500; i++) {
-        bm_sleep_ns(1000 * 1000);
-        if (bm_ctlq_push(q, m)) return true;
-    }
-    return false;
+    /* This thread is the queue's only producer (it holds the lock), so room
+     * seen here is still there for the push.  Waiting for room instead of
+     * retrying the push keeps the queue's "dropped" counter honest: it
+     * counts commands that were lost, not attempts. */
+    if (a->running)
+        for (int i = 0; i < 500 && bm_ctlq_count(q) >= bm_ctlq_capacity(q); i++)
+            bm_sleep_ns(1000 * 1000);
+    return bm_ctlq_push(q, m);
 }
 
 static void push_param_locked(bm_app *a, bm_strip_kind kind, uint16_t slot, bm_param p,
@@ -304,7 +305,8 @@ static int start_take_locked(bm_app *a)
 
     int rc = bm_recorder_start(a->recorder, &spec);
     if (rc != BM_OK) return rc;
-    rc = bm_automation_start(a->automation, spec.dir, &a->model);
+    rc = bm_automation_start(a->automation, spec.dir, &a->model, spec.take_uuid,
+                             spec.start_unix_ms);
     if (rc != BM_OK) {
         bm_recorder_stop(a->recorder, 0);
         return rc;
@@ -339,7 +341,8 @@ static void finish_take_locked(bm_app *a, bm_frames_t frames)
     if (rc != BM_OK)
         notice_locked(a, BM_LOG_ERROR, "Take %u: closing the automation log failed: %s",
                       (unsigned)number, bm_strerror(rc));
-    else if ((rc = bm_automation_export_mid(a->rec_dir, a->info.sample_rate)) != BM_OK)
+    else if ((rc = bm_automation_export_mid(a->rec_dir, a->info.sample_rate, &a->model,
+                                            number)) != BM_OK)
         notice_locked(a, BM_LOG_WARN, "Take %u: MIDI export failed: %s",
                       (unsigned)number, bm_strerror(rc));
 
@@ -352,6 +355,7 @@ static void finish_take_locked(bm_app *a, bm_frames_t frames)
 
     /* The new take becomes the one that Play plays. */
     if (select_take_locked(a, number) != BM_OK) a->tframe = 0;
+    emit_type_locked(a, BM_APP_EVT_TAKES);
 }
 
 /* Orchestration, "Play". */
@@ -559,6 +563,11 @@ static void engine_stop_locked(bm_app *a)
     }
 
     b->vt->stop(b);
+    /* Whatever the realtime thread reported last, including events it was
+     * still holding for want of room in the queue. */
+    do {
+        drain_engine_events_locked(a);
+    } while (bm_engine_flush_events(a->engine) > 0);
     drain_engine_events_locked(a);
     if (a->rec_take) {
         /* The stream ended before the stop was seen (a backend that does
@@ -632,6 +641,12 @@ static void midi_learned(void *user, const bm_midi_mapping *mp)
     bm_mutex_unlock(a->lock);
 }
 
+/* bm_midi_sink.ports_changed: MIDI thread. */
+static void midi_ports_changed(void *user)
+{
+    bm_app_devices_changed(user);
+}
+
 /* ------------------------------------------------------------------------
  * Create / destroy
  * --------------------------------------------------------------------- */
@@ -661,7 +676,7 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     a->cfg.sessions_root = a->sessions_root;
 
     if (cfg->midi) {
-        bm_midi_sink sink = { a, midi_set_param, midi_learned };
+        bm_midi_sink sink = { a, midi_set_param, midi_learned, midi_ports_changed };
         a->midi = bm_midi_control_create(cfg->midi, &sink);
         if (a->midi) {
             int rc = bm_midi_control_start(a->midi);
@@ -691,6 +706,13 @@ void bm_app_destroy(bm_app *a)
 /* ------------------------------------------------------------------------
  * Devices and engine
  * --------------------------------------------------------------------- */
+
+void bm_app_devices_changed(bm_app *a)
+{
+    bm_mutex_lock(a->lock);
+    emit_type_locked(a, BM_APP_EVT_DEVICES);
+    bm_mutex_unlock(a->lock);
+}
 
 int bm_app_list_audio_devices(bm_app *a, bm_audio_device_info *out, int max)
 {
@@ -1213,6 +1235,8 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
             const bool restart = a->running &&
                                  next.settings.sample_rate != a->model.settings.sample_rate;
             if (restart) engine_stop_locked(a);
+            /* The previous session's take must not stay open for Play. */
+            if (a->playback) bm_playback_close(a->playback);
             next.revision = a->model.revision + 1;
             a->model = next;
             a->take = 0;
@@ -1224,6 +1248,7 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
                                   bm_strerror(started));
             }
             emit_type_locked(a, BM_APP_EVT_STATE);
+            emit_type_locked(a, BM_APP_EVT_TAKES);
         }
     }
     bm_mutex_unlock(a->lock);
@@ -1271,6 +1296,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
             }
             emit_type_locked(a, BM_APP_EVT_STATE);
             emit_type_locked(a, BM_APP_EVT_MIDI);
+            emit_type_locked(a, BM_APP_EVT_TAKES);
         }
     }
     bm_mutex_unlock(a->lock);
@@ -1302,6 +1328,7 @@ int bm_app_session_close(bm_app *a)
         a->tframe = 0;
         a->model.revision++;
         emit_type_locked(a, BM_APP_EVT_STATE);
+        emit_type_locked(a, BM_APP_EVT_TAKES);
     }
     bm_mutex_unlock(a->lock);
     return rc;
@@ -1424,6 +1451,7 @@ void bm_app_get_status(bm_app *a, bm_status *out)
     out->block_frames = a->running ? a->info.block_frames : a->model.settings.block_frames;
     if (a->running) {
         bm_engine_get_stats(a->engine, &out->engine);
+        bm_engine_reset_load_peak(a->engine);   /* "highest since the previous status" */
         a->cfg.audio->vt->get_stats(a->cfg.audio, &out->audio);
         out->realtime = out->audio.realtime;
         bm_recorder_get_stats(a->recorder, &out->rec);

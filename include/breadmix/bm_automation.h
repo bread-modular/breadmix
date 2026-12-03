@@ -67,12 +67,20 @@ bm_automation *bm_automation_create(const bm_automation_config *cfg);
 void bm_automation_destroy(bm_automation *a);
 
 /*
- * GLUE, control thread, before the engine is told to record.  Creates
- * <take_dir>/automation.bmal, writes the value of every automatable
- * parameter in `model` as the key frame at take frame 0 and remembers the
- * model's slot -> id tables for the events to come.
+ * GLUE, control thread, before the engine is told to record and after
+ * bm_recorder_start created `take_dir`.  Creates <take_dir>/automation.bmal
+ * with its header (`take_uuid` and `start_unix_ms` are the take's, the same
+ * values bm_recorder_start got in its bm_take_spec), writes the value of
+ * every automatable parameter in `model` as the key frame at take frame 0
+ * and remembers the model's slot -> id tables for the events to come.
+ *
+ * Durability (docs/SESSION_FORMAT.md, section 2): before it returns BM_OK
+ * this function has synced automation.bmal and then the take directory
+ * (bm_file_sync, bm_dir_sync).  The recorder did the same for its own
+ * files and for takes/; nobody else syncs the log.
  */
-int bm_automation_start(bm_automation *a, const char *take_dir, const bm_model *model);
+int bm_automation_start(bm_automation *a, const char *take_dir, const bm_model *model,
+                        const uint8_t take_uuid[16], int64_t start_unix_ms);
 
 /*
  * GLUE, RT.  A BM_CTL_PARAM message was applied at `take_frame` while
@@ -117,11 +125,20 @@ int bm_autolog_next(bm_autolog *log, bm_auto_event *out);
 /* ---- export ------------------------------------------------------------- */
 
 /*
- * GLUE.  Writes <take_dir>/automation.mid from the log: a Standard MIDI
- * File, one track per strip, controller numbers as in
- * docs/SESSION_FORMAT.md, "MIDI export".  Called on stop.
+ * GLUE, control thread.  Writes <take_dir>/automation.mid from the log: a
+ * Standard MIDI File, one track per strip, controller numbers as in
+ * docs/SESSION_FORMAT.md, "MIDI export".  Called on stop, and again by
+ * hand for a take that recovery repaired.
+ *
+ * The log holds ids only.  `model` supplies what the file needs besides:
+ * the strips' names (track name events) and the order of the buses (which
+ * controller a send gets).  A strip of the log that `model` no longer has
+ * is exported under the name "track <id>" / "bus <id>"; a send to a bus
+ * that `model` no longer has is left out.  `take_number` goes into the
+ * file's first text event.
  */
-int bm_automation_export_mid(const char *take_dir, uint32_t sample_rate);
+int bm_automation_export_mid(const char *take_dir, uint32_t sample_rate,
+                             const bm_model *model, uint32_t take_number);
 
 #ifdef __cplusplus
 }

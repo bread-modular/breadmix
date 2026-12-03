@@ -66,6 +66,15 @@ int bm_app_list_audio_devices(bm_app *app, bm_audio_device_info *out, int max);
 int bm_app_list_midi_ports(bm_app *app, bm_midi_port_info *out, int max);
 
 /*
+ * Any thread but the audio thread.  Queues BM_APP_EVT_DEVICES.  The MIDI
+ * module's ports_changed reaches it through bm_app's sink; a backend or a
+ * test that learns of a device change by other means calls it directly.
+ * The audio backends have no hot-plug notification in v1: an audio device
+ * plugged in later shows up at the next enumeration (PROTOCOL: `devices.get`).
+ */
+void bm_app_devices_changed(bm_app *app);
+
+/*
  * Opens the devices named in the model's settings, creates the mixer,
  * recorder, playback and automation modules for the stream that was
  * opened, sends the whole model to the realtime side and starts the
@@ -229,7 +238,14 @@ typedef enum bm_app_event_type {
      * and bm_app_midi_learning. */
     BM_APP_EVT_MIDI = 4,
     /* Something the user should read: `level` (bm_log_level), `text`. */
-    BM_APP_EVT_NOTICE = 5
+    BM_APP_EVT_NOTICE = 5,
+    /* The list of takes changed (a take was recorded; a session was opened,
+     * created or closed, which repairs unfinished takes): list them again
+     * with bm_session_list_takes. */
+    BM_APP_EVT_TAKES = 6,
+    /* An audio device or MIDI port appeared or disappeared: enumerate
+     * again (bm_app_list_audio_devices, bm_app_list_midi_ports). */
+    BM_APP_EVT_DEVICES = 7
 } bm_app_event_type;
 
 typedef struct bm_app_event {

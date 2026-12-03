@@ -72,6 +72,9 @@ typedef struct bm_midi_sink {
     /* Learn caught a controller: add this mapping (it replaces any mapping
      * of the same target and any mapping of the same controller). */
     void (*learned)(void *user, const bm_midi_mapping *mapping);
+    /* The backend's on_ports_changed, passed on: a MIDI port appeared or
+     * disappeared.  May be NULL. */
+    void (*ports_changed)(void *user);
 } bm_midi_sink;
 
 typedef struct bm_midi_control bm_midi_control;
