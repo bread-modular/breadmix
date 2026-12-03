@@ -131,7 +131,8 @@ def analyse(path, block, tone):
     # a block that is the block before it once more
     nb = n // block
     blocks = ints[: nb * block].reshape(nb, block)
-    same = (blocks[1:] == blocks[:-1]).all(axis=1) & (blocks[1:] != 0).any(axis=1)
+    # (a block of one value, a clipped signal for instance, repeats itself and is not meant)
+    same = (blocks[1:] == blocks[:-1]).all(axis=1) & (blocks[1:] != blocks[1:, :1]).any(axis=1)
     out["repeated_blocks"] = int(same.sum())
     silent = (blocks == 0).all(axis=1)
     out["silent_blocks"] = int(silent.sum())
