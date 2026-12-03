@@ -2141,6 +2141,19 @@ static void session_name_from_dir(const char *dir, char *name, size_t namelen)
     size_t start = len;
     while (start > 0 && dir[start - 1] != '/') start--;
     snprintf(name, namelen, "%.*s", (int)(len - start), dir + start);
+    /* A name that was cut is cut between two characters, not inside one
+     * (UTF-8: bytes 10xxxxxx continue a character, 11xxxxxx begins one of
+     * several bytes). */
+    size_t n = strlen(name);
+    if (n < len - start) {
+        size_t lead = n;
+        while (lead > 0 && ((unsigned char)name[lead - 1] & 0xC0) == 0x80) lead--;
+        if (lead > 0 && ((unsigned char)name[lead - 1] & 0xC0) == 0xC0) {
+            const unsigned char b = (unsigned char)name[lead - 1];
+            const size_t want = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2;
+            if (n - (lead - 1) < want) name[lead - 1] = '\0';
+        }
+    }
 }
 
 /* The same path, however many slashes it ends with. */
