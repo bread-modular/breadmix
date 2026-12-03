@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,50 @@
 #include <sound/asound.h>
 
 #define MAX_CARDS 32
+
+/* ------------------------------------------------------------------------
+ * The system calls (alsa_sys in alsa_io.h): the kernel's, unless a test has
+ * put a kernel of its own there.
+ * --------------------------------------------------------------------- */
+
+static int real_open(const char *path, int flags)
+{
+    return open(path, flags);
+}
+
+static int real_close(int fd)
+{
+    return close(fd);
+}
+
+static int real_ioctl(int fd, unsigned long req, void *arg)
+{
+    return ioctl(fd, req, arg);
+}
+
+static int real_poll(int fd, short events, int timeout_ms, short *revents)
+{
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = events;
+    pfd.revents = 0;
+    int r = poll(&pfd, 1, timeout_ms);
+    *revents = pfd.revents;
+    return r;
+}
+
+static long real_read(int fd, void *buf, size_t bytes)
+{
+    return (long)read(fd, buf, bytes);
+}
+
+static const alsa_sys k_real_sys = { real_open, real_close, real_ioctl, real_poll, real_read };
+static const alsa_sys *g_sys = &k_real_sys;
+
+void bm_alsa_kernel_set_sys(const alsa_sys *sys)
+{
+    g_sys = sys ? sys : &k_real_sys;
+}
 
 struct alsa_pcm {
     int fd;
@@ -102,7 +147,7 @@ static int open_control(int card)
 {
     char path[40];
     snprintf(path, sizeof path, "/dev/snd/controlC%d", card);
-    return open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    return g_sys->open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 }
 
 static void copy_text(char *dst, size_t dstlen, const unsigned char *src, size_t srclen)
@@ -121,7 +166,7 @@ static bool pcm_exists(int ctl, int device, int stream, struct snd_pcm_info *inf
     info->device = (unsigned)device;
     info->subdevice = 0;
     info->stream = stream;
-    return ioctl(ctl, SNDRV_CTL_IOCTL_PCM_INFO, info) == 0;
+    return g_sys->ioctl(ctl, SNDRV_CTL_IOCTL_PCM_INFO, info) == 0;
 }
 
 static int kernel_list(void *ctx, alsa_dev_desc *out, int max)
@@ -133,8 +178,8 @@ static int kernel_list(void *ctx, alsa_dev_desc *out, int max)
         if (ctl < 0) continue;
         struct snd_ctl_card_info ci;
         memset(&ci, 0, sizeof ci);
-        if (ioctl(ctl, SNDRV_CTL_IOCTL_CARD_INFO, &ci) != 0) {
-            close(ctl);
+        if (g_sys->ioctl(ctl, SNDRV_CTL_IOCTL_CARD_INFO, &ci) != 0) {
+            g_sys->close(ctl);
             continue;
         }
         char card_id[20], card_name[40];
@@ -142,7 +187,7 @@ static int kernel_list(void *ctx, alsa_dev_desc *out, int max)
         copy_text(card_name, sizeof card_name, ci.name, sizeof ci.name);
 
         for (int dev = -1;;) {
-            if (ioctl(ctl, SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE, &dev) != 0 || dev < 0) break;
+            if (g_sys->ioctl(ctl, SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE, &dev) != 0 || dev < 0) break;
             struct snd_pcm_info pi_c, pi_p;
             const bool cap = pcm_exists(ctl, dev, SNDRV_PCM_STREAM_CAPTURE, &pi_c);
             const bool play = pcm_exists(ctl, dev, SNDRV_PCM_STREAM_PLAYBACK, &pi_p);
@@ -162,7 +207,7 @@ static int kernel_list(void *ctx, alsa_dev_desc *out, int max)
             }
             n++;
         }
-        close(ctl);
+        g_sys->close(ctl);
     }
     return n;
 }
@@ -189,12 +234,12 @@ static int resolve_id(const char *id, int *card_out, int *dev_out)
         struct snd_ctl_card_info ci;
         memset(&ci, 0, sizeof ci);
         bool match = false;
-        if (ioctl(ctl, SNDRV_CTL_IOCTL_CARD_INFO, &ci) == 0) {
+        if (g_sys->ioctl(ctl, SNDRV_CTL_IOCTL_CARD_INFO, &ci) == 0) {
             char cid[20];
             copy_text(cid, sizeof cid, ci.id, sizeof ci.id);
             match = strlen(cid) == len && memcmp(cid, card_id, len) == 0;
         }
-        close(ctl);
+        g_sys->close(ctl);
         if (match) {
             *card_out = card;
             *dev_out = (int)dev;
@@ -214,19 +259,19 @@ static int kernel_open(void *ctx, const char *id, int stream, alsa_pcm **out)
     char path[48];
     snprintf(path, sizeof path, "/dev/snd/pcmC%dD%d%c", card, dev,
              stream == ALSA_CAPTURE ? 'c' : 'p');
-    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    int fd = g_sys->open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return err_from_errno(errno);
 
     /* Tell the kernel which version of the interface we speak (it then
      * uses the current layouts), and that time stamps are monotonic. */
     int ver = SNDRV_PCM_VERSION;
-    (void)ioctl(fd, SNDRV_PCM_IOCTL_USER_PVERSION, &ver);
+    (void)g_sys->ioctl(fd, SNDRV_PCM_IOCTL_USER_PVERSION, &ver);
     int tt = SNDRV_PCM_TSTAMP_TYPE_MONOTONIC;
-    (void)ioctl(fd, SNDRV_PCM_IOCTL_TTSTAMP, &tt);
+    (void)g_sys->ioctl(fd, SNDRV_PCM_IOCTL_TTSTAMP, &tt);
 
     alsa_pcm *p = calloc(1, sizeof *p);
     if (!p) {
-        close(fd);
+        g_sys->close(fd);
         return BM_ERR_NOMEM;
     }
     p->fd = fd;
@@ -238,7 +283,7 @@ static int kernel_open(void *ctx, const char *id, int stream, alsa_pcm **out)
 static void kernel_close(alsa_pcm *p)
 {
     if (!p) return;
-    close(p->fd);
+    g_sys->close(p->fd);
     free(p);
 }
 
@@ -294,7 +339,7 @@ static void hw_set_range(struct snd_pcm_hw_params *p, int param, unsigned lo, un
 static int hw_refine(int fd, struct snd_pcm_hw_params *p)
 {
     p->rmask = ~0u;
-    return ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, p) == 0 ? 0 : -errno;
+    return g_sys->ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, p) == 0 ? 0 : -errno;
 }
 
 static void hw_base(struct snd_pcm_hw_params *p)
@@ -351,7 +396,7 @@ static void hw_request(struct snd_pcm_hw_params *p, int snd_format, const alsa_h
 static int hw_commit(int fd, struct snd_pcm_hw_params *p)
 {
     p->rmask = ~0u;
-    return ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, p) == 0 ? 0 : -errno;
+    return g_sys->ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, p) == 0 ? 0 : -errno;
 }
 
 /* Tries one format; the period exactly as wanted, else the largest the
@@ -406,7 +451,7 @@ static int kernel_setup(alsa_pcm *pcm, alsa_hw *hw)
     const unsigned buffer = hw_interval(&p, SNDRV_PCM_HW_PARAM_BUFFER_SIZE)->min;
     const unsigned rate = hw_interval(&p, SNDRV_PCM_HW_PARAM_RATE)->min;
     if (rate != hw->rate || buffer < hw->buffer_min || period == 0) {
-        (void)ioctl(pcm->fd, SNDRV_PCM_IOCTL_HW_FREE);
+        (void)g_sys->ioctl(pcm->fd, SNDRV_PCM_IOCTL_HW_FREE, NULL);
         return BM_ERR_UNSUPPORTED;
     }
 
@@ -426,10 +471,10 @@ static int kernel_setup(alsa_pcm *pcm, alsa_hw *hw)
     sw.stop_threshold = buffer;
     sw.silence_threshold = 0;
     sw.silence_size = 0;
-    if (ioctl(pcm->fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw) != 0) return err_from_errno(errno);
+    if (g_sys->ioctl(pcm->fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw) != 0) return err_from_errno(errno);
     if (sw.boundary != 0) {
         sw.start_threshold = sw.boundary;
-        if (ioctl(pcm->fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw) != 0) return err_from_errno(errno);
+        if (g_sys->ioctl(pcm->fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw) != 0) return err_from_errno(errno);
     }
 
     hw->period = period;
@@ -440,7 +485,10 @@ static int kernel_setup(alsa_pcm *pcm, alsa_hw *hw)
 
 static int kernel_link(alsa_pcm *cap, alsa_pcm *play)
 {
-    return ioctl(cap->fd, SNDRV_PCM_IOCTL_LINK, play->fd) == 0 ? BM_OK : err_from_errno(errno);
+    /* this ioctl's argument is the other stream's descriptor itself */
+    return g_sys->ioctl(cap->fd, SNDRV_PCM_IOCTL_LINK, (void *)(intptr_t)play->fd) == 0
+               ? BM_OK
+               : err_from_errno(errno);
 }
 
 /* ------------------------------------------------------------------------
@@ -450,7 +498,7 @@ static int kernel_link(alsa_pcm *cap, alsa_pcm *play)
 static int simple_ioctl(alsa_pcm *p, unsigned long req)
 {
     for (;;) {
-        if (ioctl(p->fd, req) == 0) return 0;
+        if (g_sys->ioctl(p->fd, req, NULL) == 0) return 0;
         if (errno != EINTR) return rt_from_errno(errno);
     }
 }
@@ -472,14 +520,13 @@ static int kernel_drop(alsa_pcm *p)
 
 static int kernel_wait(alsa_pcm *p, int timeout_ms)
 {
-    struct pollfd pfd;
-    pfd.fd = p->fd;
-    pfd.events = p->stream == ALSA_CAPTURE ? POLLIN : POLLOUT;
-    pfd.revents = 0;
-    int r = poll(&pfd, 1, timeout_ms);
+    short revents = 0;
+    int r = g_sys->poll(p->fd, p->stream == ALSA_CAPTURE ? POLLIN : POLLOUT, timeout_ms, &revents);
     if (r == 0) return 0;
-    if (r < 0) return errno == EINTR ? 0 : ALSA_GONE;
-    if (pfd.revents & POLLNVAL) return ALSA_GONE;
+    /* a signal: not a timeout (five of those in a row mean a stalled card);
+     * the status that follows says whether there is a block */
+    if (r < 0) return errno == EINTR ? 1 : ALSA_GONE;
+    if (revents & POLLNVAL) return ALSA_GONE;
     /* POLLERR too: the stream is in xrun or was unplugged, and the
      * transfer that follows says which */
     return 1;
@@ -492,7 +539,7 @@ static long kernel_xfer(alsa_pcm *p, unsigned long req, void *buf, uint32_t fram
         x.result = 0;
         x.buf = buf;
         x.frames = frames;
-        if (ioctl(p->fd, req, &x) == 0) return (long)x.result;
+        if (g_sys->ioctl(p->fd, req, &x) == 0) return (long)x.result;
         if (errno == EAGAIN) return 0;
         if (errno != EINTR) return rt_from_errno(errno);
     }
@@ -518,7 +565,7 @@ static int kernel_status(alsa_pcm *p, alsa_status *out)
 {
     struct snd_pcm_status st;
     memset(&st, 0, sizeof st);
-    if (ioctl(p->fd, SNDRV_PCM_IOCTL_STATUS, &st) != 0) return rt_from_errno(errno);
+    if (g_sys->ioctl(p->fd, SNDRV_PCM_IOCTL_STATUS, &st) != 0) return rt_from_errno(errno);
     switch (st.state) {
     case SNDRV_PCM_STATE_RUNNING:
     case SNDRV_PCM_STATE_PREPARED:

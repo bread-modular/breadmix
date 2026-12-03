@@ -138,6 +138,23 @@ void bm_audio_alsa_get_timing(bm_audio_backend *b, alsa_timing *out);
 /* The kernel implementation. */
 const alsa_io *bm_alsa_kernel_io(void);
 
+/*
+ * The system calls the kernel implementation makes, as the kernel answers
+ * them: -1 with errno set on failure.  tests/os/linux/test_alsa_kernel.c
+ * puts a kernel of its own here (cards with formats and period rules this
+ * machine's cards do not have, and every error at every call); nothing
+ * else does.  Set it while no stream is open; NULL = the real ones.
+ */
+typedef struct alsa_sys {
+    int (*open)(const char *path, int flags);
+    int (*close)(int fd);
+    int (*ioctl)(int fd, unsigned long request, void *arg);
+    int (*poll)(int fd, short events, int timeout_ms, short *revents);
+    long (*read)(int fd, void *buf, size_t bytes);      /* text under /proc/asound */
+} alsa_sys;
+
+void bm_alsa_kernel_set_sys(const alsa_sys *sys);
+
 /* The backend on any implementation (bm_audio_alsa_create uses the
  * kernel's).  `io` must outlive the backend. */
 bm_audio_backend *bm_audio_alsa_create_io(const alsa_io *io);
