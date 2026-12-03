@@ -6,6 +6,9 @@
 #   make san        the same under AddressSanitizer + UBSan   (build-san/)
 #   make tsan       the same under ThreadSanitizer            (build-tsan/)
 #   make soak       8 h x 16 tracks through the dummy backend, fast mode
+#   make test-long  the recorder's long tests: an 8 h 20 min x 16 track take
+#                   written to disk and verified (78 GB under LONG_TMP, removed
+#                   afterwards), hundreds of kill -9 runs, a real full disk
 #   make clean      remove every build directory
 #
 # Sources are discovered with wildcards, so adding a .c file under src/ or a
@@ -55,7 +58,7 @@ TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%)
 LIB         := $(BUILD)/libbreadmix.a
 DAEMON      := $(BUILD)/breadmixd
 
-.PHONY: all test tests lint san tsan soak clean
+.PHONY: all test tests lint san tsan soak test-long clean
 .DEFAULT_GOAL := all
 
 all: $(LIB) $(DAEMON) tests
@@ -110,6 +113,33 @@ tsan:
 
 soak: all
 	$(DAEMON) --backend dummy --mode fast --duration 28800 --tracks 16 --exercise --no-server
+
+# The long tests of the recorder (phase c).  `make test` runs the same test
+# binaries in their short form; BM_TEST_LONG=1 turns on what takes minutes
+# and gigabytes.  LONG_TMP must be on a real disk with room for the take
+# (the long take shortens itself, and says so, when there is less).  The
+# last step repeats the full-disk tests on a real 32 MiB file system, a
+# tmpfs mounted in a user namespace, where the kernel allows that without
+# root.
+LONG_TMP   ?= $(abspath $(BUILD))/long-tmp
+LONG_TESTS := $(filter %/test_rf64 %/test_recover %/test_recover_crash %/test_recorder %/test_recorder_long,$(TEST_BINS))
+test-long: all
+	@mkdir -p $(LONG_TMP); fail=0; \
+	for t in $(LONG_TESTS); do \
+	  if ! BM_TEST_LONG=1 BM_TEST_TMPDIR=$(LONG_TMP) $$t; then echo "FAILED: $$t"; fail=1; fi; \
+	done; \
+	rmdir $(LONG_TMP) 2>/dev/null || { echo "FAILED: test output left in $(LONG_TMP)"; fail=1; }; \
+	if unshare -Urm true 2>/dev/null; then \
+	  d=$$(mktemp -d /tmp/breadmix-smallfs.XXXXXX); \
+	  if ! unshare -Urm sh -c "mount -t tmpfs -o size=32m tmpfs $$d && BM_TEST_SMALLFS=$$d $(BUILD)/tests/test_recorder small_disk"; then \
+	    echo "FAILED: small-disk tests"; fail=1; \
+	  fi; \
+	  rmdir $$d; \
+	else \
+	  echo "== small-disk tests SKIPPED: no unprivileged mount namespace on this machine"; \
+	fi; \
+	if [ $$fail -ne 0 ]; then echo "LONG TESTS FAILED"; exit 1; fi; \
+	echo "ALL LONG TESTS PASSED"
 
 clean:
 	rm -rf build build-san build-tsan
