@@ -512,3 +512,63 @@ Deleting or renaming takes, downloading audio files, insert (effect)
 control, MIDI output and controller feedback, more than one master output
 pair, authentication (the socket is local only). The message names
 `take.delete`, `insert.*` and `midi.out.*` are reserved for them.
+
+## 8. Additions by the server (phase d)
+
+Nothing above changes its meaning here. This section says what the server
+does where the text above leaves room, so that a client can rely on it.
+
+**HTTP**
+
+- Checks come in this order: malformed or too large (`400`, `431`; `505` for
+  a version other than HTTP/1.x), `Host` (`403`), method (`405`), a body
+  announced by `Content-Length` or `Transfer-Encoding` (`400`), the path.
+- The query (`?...`) of a request is ignored: `/app.js?v=2` is `/app.js`.
+- `/ws` without a correct upgrade gets `426`; a bad `Sec-WebSocket-Key` gets
+  `400`. `Origin` is checked before both. On port 80 the origin is accepted
+  without a port, as browsers send it.
+- A request that is not complete after 10 s gets `408`.
+- Every path under `/api/` that is not in the table is `404`; files in
+  `web/api/` are never served.
+- Every answer carries `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY` and `Cross-Origin-Resource-Policy: same-origin`, so
+  another site can neither frame the page (and have the user click in it
+  unknowingly) nor load its files. A `.js` file therefore must have that
+  extension to run.
+- No `GET` route changes anything, so `Origin` matters for `/ws` only.
+
+**WebSocket**
+
+- Further close codes: `1001` when the daemon exits, `1003` for a binary
+  message, `1007` for text that is not UTF-8.
+- What waits for a slow client: a newer `state`, `transport`, `midi`,
+  `devices`, `status`, `takes` or `param` (of the same parameter) replaces an
+  older one that has not been started, and takes the place at the end.
+  `ack`, `error`, `notice`, `sessions` and `pong` are never dropped. A client
+  with more than 2 MiB waiting, or that takes nothing for 30 s, is
+  disconnected.
+- Meter frames that are not sent one for one (more than 30 a second) are
+  merged: the newest position, the highest peaks.
+
+**Messages**
+
+- `bad_request`: a member is missing or of the wrong JSON type (also a
+  fraction where a whole number belongs, `seq` included; `seq` is then
+  `null`). `invalid`: the right type, but out of range or without meaning.
+  An id no strip can have (negative, beyond 32 bits) is `not_found`.
+- The `ack` comes before the messages that follow from the command.
+- Several changes at one moment may be reported by one `state`. A `state`
+  repeats the last `rev` in answer to `state.get`, and when the controller
+  lost `param` events because too many came at once: the `state` then stands
+  for them. Always take a `state` as it comes.
+- `transport` is also sent after a `state` that changed it (engine started
+  or stopped, session opened or closed).
+- `param` with a clamped value is sent to the originator also when the
+  stored value was already at that limit and nothing changed.
+- `session.new` takes exactly one of `name` and `dir`; both are a
+  `bad_request`. A `name` that is empty, `.`, `..`, longer than 200 bytes or
+  contains control characters is `invalid`.
+- An empty `name` is `invalid` in `track.set` and `bus.set`, and means the
+  default name in `track.add` and `bus.add`.
+- A `status` caused by a counter that moved comes within 0.1 s, and the next
+  regular one a second after it.
