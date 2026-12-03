@@ -55,6 +55,7 @@ Keys:
 |---|---|
 | V | mixer view / arrangement view |
 | Delete, Ctrl + Z, Ctrl + Shift + Z, Ctrl + A, Esc | in the arrangement view: delete the selection, undo, redo, select everything, select nothing |
+| T | live mix / mix of the take |
 | Space | play and stop a take. It never stops a recording. It works only when no button or field has the focus: after you clicked a button, Space presses that button again. Click an empty place first. |
 | Esc | cancel MIDI learn |
 
@@ -149,7 +150,8 @@ remembers the view.
 The arrangement view shows **one take**: the selected one, or the one that is being
 recorded. Choose it in the list at the left end of the toolbar, or in the list of takes on
 the Session tab, which also switches to this view. Each track has a lane with its
-waveform. The mixer view has no choice of take: it always shows the session's strips.
+waveform. The mixer view has no choice of take: it shows the session's strips, with the live
+mix or that of the selected take (LIVE / TAKE, section 8).
 Play plays the selected take in both views.
 
 Each lane's header has the same M, S, R and IN / TAKE as the mixer, and meters.
@@ -158,6 +160,7 @@ Each lane's header has the same M, S, R and IN / TAKE as the mixer, and meters.
 |---|---|
 | go to a position | click the ruler at the top. Not while recording. |
 | scroll along the time | Shift + wheel, ← and →, drag with the middle mouse button or one finger, or drag the bar at the bottom |
+| change the mix of the take (TAKE, section 8) | click a clip: the page goes to TAKE |
 | scroll the lanes | wheel, or ↑ and ↓ |
 | zoom | Ctrl + wheel, or + and − |
 | see everything | FIT, or the key 0 |
@@ -177,7 +180,7 @@ nothing behind it moves.
 
 | To select | Do |
 |---|---|
-| a clip | click it |
+| a clip | click it. The page also switches to TAKE (section 8). |
 | a track, from start to end | click its header |
 | a range, on one track or several | drag over the lanes. It snaps to the ends of clips, the ends of the take and the playhead. |
 | more of it | Shift + click: up to there. Ctrl + click: one track more or less. |
@@ -295,12 +298,35 @@ Each recording makes a new take. Nothing is ever overwritten.
 Choose a take in the arrangement view or in the list of takes on the Session tab. After a
 recording the new take is the selected one. Then click the play button.
 
-- The take plays through the mixer: your faders, buses and master apply.
-- **AUTOMATION** on: the faders move as they did in the take. Moving the
-  position while stopped sets the faders to their values at that place. Off:
-  the faders stay where you put them.
-- If you move a control while a take plays, it is yours until the next play or seek.
-  The rest goes on being replayed. Nothing you do during playback is recorded.
+**LIVE / TAKE** in the top bar (key **T**) chooses what the mixer and the arrangement
+view show:
+
+- **LIVE**: the mixer as it is: your own faders, mutes and solos. MIDI controllers move
+  these, and the next take records them. A take that plays does not move them.
+- **TAKE**: the mix of the chosen take: the faders, pans, sends, mutes and solos as they
+  were recorded, at the current position. They move while the take plays. Choosing a
+  take or clicking one of its clips switches to TAKE. While you record, the page is on LIVE.
+
+In TAKE you can change the take:
+
+- Mute or solo a track, or move a fader, pan or send. The change holds for the whole
+  take, in place of what was recorded, and has an amber mark. LIVE stays as it is.
+- You hear the change at once if the take is playing, otherwise when it plays.
+- Changes are kept with the take (`mix.json`). The recording itself is not changed.
+- **BACK TO RECORDED** takes all changes of the take back. For a single one, right-click
+  the control and choose "Back to the recorded value".
+- R, MST, PRE / POST and IN / TAKE are not part of a take. Change them in LIVE.
+
+What you hear:
+
+- The take plays through the mixer, with its buses and master.
+- **AUTOMATION** on: you hear the take with its own mix, the one TAKE shows. After the
+  stop you hear your live mix again.
+- If you move a control in LIVE or on a controller while such a take plays, LIVE has it
+  at once. You hear it when the take has stopped. This is also true for the master.
+- **AUTOMATION** off: the take plays through the live mix, and you hear every move there
+  at once. The changes made in TAKE are not heard. The switch counts from the next play or seek.
+- Nothing you do during playback is recorded.
 - Play stops at the end of the take. It does not go on with the next take.
 - A take with another sample rate than the engine's is refused.
 - A track file that is missing or damaged plays as silence, and a message says so.
@@ -314,6 +340,7 @@ recording the new take is the selected one. Then click the play button.
   takes/
     0001/
       take.json           which track is in which file, and the format
+      mix.json            changes you made to the take's mix, if any
       track-0003.wav      one file per recorded track
       track-0004.wav
       automation.bmal     the automation log

@@ -25,6 +25,7 @@ directory that contains the file.
       automation.bmal             automation event log, append-only
       automation.mid              the same as a Standard MIDI File, written at stop
       edits.json                  what was deleted in the take, if anything (section 12)
+      mix.json                    changes made to the take's mix afterwards; absent without any
       RECORDING                   marker: present while the take is unfinished
       RECOVERED                   marker: present if the take was repaired after a crash
     0002/
@@ -380,6 +381,29 @@ programs; BreadMix itself never reads it.
   frames are not. Consecutive events that give the same 7-bit value are
   written once.
 - Values are 7 bits, so the export is coarser than the log.
+
+### 7.1 Changes to the mix: `mix.json`
+
+```json
+{
+  "format": 1,
+  "edits": [
+    {"t":"track","id":3,"p":"mute","v":1},
+    {"t":"track","id":3,"p":"send","bus":2,"v":-12},
+    {"t":"master","p":"gain","v":-3.5}
+  ]
+}
+```
+
+What the user changed in the mix of the take after the recording
+(`include/breadmix/bm_take_mix.h`). An edit is one value of one parameter
+for the whole take, in place of what `automation.bmal` says; the log itself
+is never changed. Strips and parameters are named as in PROTOCOL.md 4.3;
+only parameters of the log occur (`gain`, `pan`, `mute`, `solo`, `send`).
+Written atomically; removed when the last edit is taken back. Entries that
+make no sense, or whose strip is no longer in the session, are passed over;
+a file that cannot be read is reported and the take plays as recorded.
+Nothing else depends on this file: without it the take is complete.
 
 ## 8. Recovery
 

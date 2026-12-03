@@ -38,8 +38,23 @@ typedef struct rt_track {
                                /* switch is set, not faded                */
 } rt_track;
 
-/* Automation that the user has taken over (rt_override). */
-#define OVR_ALL 0xFFFFu
+/* What the replay and the user have of one strip (see "the take's values
+ * and the user's" below).  One bit and one value per automatable parameter:
+ * AUTO_SEND + k is the send to bus k, the others are their bm_param. */
+#define AUTO_PARAMS 16
+#define AUTO_SEND   8
+#define AUTO_ALL    0xFFFFu
+
+typedef struct rt_auto {
+    uint16_t held;                /* the mixer has the take's value      */
+    uint16_t skip;                /* the replay does not reach it        */
+    uint16_t edited;              /* the take's value is edit[], always  */
+    uint16_t replayed;            /* take[] is from this play            */
+    float    user[AUTO_PARAMS];   /* where the control stands: the mixer */
+                                  /* has this one unless it is held      */
+    float    edit[AUTO_PARAMS];   /* BM_CTL_TAKE_PARAM                   */
+    float    take[AUTO_PARAMS];   /* what the automation said last       */
+} rt_auto;
 
 struct bm_engine {
     bm_ctlq *ctl_q;
@@ -65,11 +80,10 @@ struct bm_engine {
     uint32_t     epoch;                    /* of the current / last play */
     bool         stopping;                 /* playing out the fade before a stop */
     uint32_t     stop_left;                /* frames of it left */
-    /* Parameters whose replayed automation is ignored until the next play:
-     * bit p = parameter p (gain .. solo), bit 8 + k = the send to bus k. */
-    uint16_t     ovr_track[BM_MAX_TRACKS];
-    uint16_t     ovr_bus[BM_MAX_BUSES];
-    uint16_t     ovr_master;
+    bool         stop_keep;                /* ... and a play follows it */
+    rt_auto      auto_track[BM_MAX_TRACKS];
+    rt_auto      auto_bus[BM_MAX_BUSES];
+    rt_auto      auto_master;
     /* the tracks of the take being recorded, latched at record start */
     uint32_t     rec_n;
     uint8_t      rec_slot[BM_MAX_TRACKS];
@@ -139,6 +153,13 @@ void bm_engine_destroy(bm_engine *e)
     free(e);
 }
 
+/* A strip as the mixer begins it: 0 dB, centre, sends off, nothing held. */
+static void rt_auto_reset(rt_auto *a)
+{
+    memset(a, 0, sizeof *a);
+    for (uint32_t k = 0; k < BM_MAX_BUSES; k++) a->user[AUTO_SEND + k] = BM_GAIN_MIN_DB;
+}
+
 int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
                       const bm_engine_modules *modules)
 {
@@ -191,9 +212,10 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
     }
     e->stopping = false;
     e->stop_left = 0;
-    memset(e->ovr_track, 0, sizeof e->ovr_track);
-    memset(e->ovr_bus, 0, sizeof e->ovr_bus);
-    e->ovr_master = 0;
+    e->stop_keep = false;
+    for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) rt_auto_reset(&e->auto_track[s]);
+    for (uint32_t k = 0; k < BM_MAX_BUSES; k++) rt_auto_reset(&e->auto_bus[k]);
+    rt_auto_reset(&e->auto_master);
     e->out_left = 0;
     e->out_right = 1;
     e->state = BM_TRANSPORT_STOPPED;
@@ -321,42 +343,116 @@ static void rt_transport_event(bm_engine *e, bm_frames_t engine_frame,
     rt_event_must(e, &ev);
 }
 
-static void rt_stop(bm_engine *e, bm_frames_t engine_frame, bool by_itself)
+/* ---- the take's values and the user's ------------------------------------
+ *
+ * While a take plays with its automation, the mixer runs on the take's
+ * values and the controls stay the user's.  The first replayed change of a
+ * parameter (a play begins with one for every parameter of the take) makes
+ * the take hold it: from then on a move by hand, by page or by controller,
+ * is only remembered in rt_auto.user.  When the play ends, every held
+ * parameter goes to where its control stands by then.  What the take has no
+ * automation for is never held and follows the hand at once.
+ *
+ * An edit of the take's mix is held from the first sample of the play on,
+ * with its own value; the replay of that parameter goes on unheard, so that
+ * an edit that is taken back leads to where the automation is by then.
+ *
+ * A strip that appears in a slot during a play has no part in the take:
+ * what is still queued for the slot is skipped until the next play.
+ */
+
+/* The parameter's place in rt_auto, -1 for one that is not automated. */
+static int rt_auto_index(const bm_ctl_msg *m)
 {
-    e->state = BM_TRANSPORT_STOPPED;
-    e->stopping = false;
-    e->stop_left = 0;
-    rt_transport_event(e, engine_frame, e->pos, by_itself);
+    if (!bm_param_is_automatable((bm_param)m->param)) return -1;
+    if (m->param == BM_PARAM_SEND) return m->index < BM_MAX_BUSES ? AUTO_SEND + m->index : -1;
+    return m->param;
 }
 
-/* ---- automation the user has taken over ----------------------------------
- *
- * A fader that the user moves (page or MIDI controller) while its recorded
- * moves are being replayed belongs to the user from that moment: the
- * replayed changes of that one parameter are dropped until the next play or
- * seek, which begins with the take's values again.  A strip that appears in
- * a slot during a play has no part in the take at all.
- */
-static uint16_t *rt_override_word(bm_engine *e, const bm_ctl_msg *m)
+static rt_auto *rt_auto_of(bm_engine *e, const bm_ctl_msg *m)
 {
     switch (m->strip_kind) {
-    case BM_STRIP_TRACK:  return m->strip < BM_MAX_TRACKS ? &e->ovr_track[m->strip] : NULL;
-    case BM_STRIP_BUS:    return m->strip < BM_MAX_BUSES ? &e->ovr_bus[m->strip] : NULL;
-    case BM_STRIP_MASTER: return &e->ovr_master;
+    case BM_STRIP_TRACK:  return m->strip < BM_MAX_TRACKS ? &e->auto_track[m->strip] : NULL;
+    case BM_STRIP_BUS:    return m->strip < BM_MAX_BUSES ? &e->auto_bus[m->strip] : NULL;
+    case BM_STRIP_MASTER: return &e->auto_master;
     default:              return NULL;
     }
 }
 
-static uint16_t rt_override_bit(const bm_ctl_msg *m)
+/* Parameter i of a strip has this value in the mixer from this block on. */
+static void rt_auto_put(bm_engine *e, bm_strip_kind kind, uint16_t slot, int i, float value)
 {
-    if (m->param == BM_PARAM_SEND) return m->index < BM_MAX_BUSES ? (uint16_t)(1u << (8 + m->index)) : 0;
-    return m->param < 8 ? (uint16_t)(1u << m->param) : 0;
+    const bool send = i >= AUTO_SEND;
+    const bm_ctl_msg m = bm_ctl_param(kind, slot, send ? BM_PARAM_SEND : (bm_param)i,
+                                      send ? (uint8_t)(i - AUTO_SEND) : 0, value,
+                                      BM_ORIGIN_INTERNAL);
+    if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, &m);
 }
 
-static bool rt_overridden(bm_engine *e, const bm_ctl_msg *m)
+static void rt_give_back_strip(bm_engine *e, bm_strip_kind kind, uint16_t slot, rt_auto *a)
 {
-    const uint16_t *w = rt_override_word(e, m);
-    return w && (*w & rt_override_bit(m)) != 0;
+    for (int i = 0; a->held && i < AUTO_PARAMS; i++) {
+        if (!(a->held & (1u << i))) continue;
+        a->held &= (uint16_t)~(1u << i);
+        rt_auto_put(e, kind, slot, i, a->user[i]);
+    }
+}
+
+/* The mixer goes to where the controls stand. */
+static void rt_give_back(bm_engine *e)
+{
+    for (uint16_t s = 0; s < BM_MAX_TRACKS; s++)
+        rt_give_back_strip(e, BM_STRIP_TRACK, s, &e->auto_track[s]);
+    for (uint16_t k = 0; k < BM_MAX_BUSES; k++)
+        rt_give_back_strip(e, BM_STRIP_BUS, k, &e->auto_bus[k]);
+    rt_give_back_strip(e, BM_STRIP_MASTER, 0, &e->auto_master);
+}
+
+/* A play begins: nothing of the one before it counts any more, except the
+ * edits, which the control side has sent for this one. */
+static void rt_auto_begin(bm_engine *e, bm_strip_kind kind, uint16_t slot, rt_auto *a)
+{
+    a->skip = 0;
+    a->replayed = 0;
+    for (int i = 0; a->edited && i < AUTO_PARAMS; i++) {
+        if (!(a->edited & (1u << i))) continue;
+        a->held |= (uint16_t)(1u << i);
+        rt_auto_put(e, kind, slot, i, a->edit[i]);
+    }
+}
+
+static void rt_take_param(bm_engine *e, const bm_ctl_msg *m)
+{
+    const int i = rt_auto_index(m);
+    rt_auto *a = i >= 0 ? rt_auto_of(e, m) : NULL;
+    if (!a) return;
+    const uint16_t bit = (uint16_t)(1u << i);
+    const bool playing = e->state == BM_TRANSPORT_PLAYING;
+    if (m->aux) {
+        a->edited |= bit;
+        a->edit[i] = m->value.f;
+        if (!playing) return;
+        a->held |= bit;
+        rt_auto_put(e, (bm_strip_kind)m->strip_kind, m->strip, i, a->edit[i]);
+    } else if (a->edited & bit) {
+        a->edited &= (uint16_t)~bit;
+        if (!playing) return;
+        const bool take = (a->replayed & bit) != 0;
+        if (!take) a->held &= (uint16_t)~bit;
+        rt_auto_put(e, (bm_strip_kind)m->strip_kind, m->strip, i, take ? a->take[i] : a->user[i]);
+    }
+}
+
+static void rt_stop(bm_engine *e, bm_frames_t engine_frame, bool by_itself)
+{
+    /* Between the two halves of a seek the mixer keeps the take's values:
+     * the user's would be heard for a moment at every seek. */
+    if (by_itself || !e->stop_keep) rt_give_back(e);
+    e->state = BM_TRANSPORT_STOPPED;
+    e->stopping = false;
+    e->stop_left = 0;
+    e->stop_keep = false;
+    rt_transport_event(e, engine_frame, e->pos, by_itself);
 }
 
 /* The track in a slot is no more: its routing and its fades go. */
@@ -380,6 +476,15 @@ static bool rt_take_audible(const bm_engine *e)
     return false;
 }
 
+/* A replayed change did not come through bm_app: tell it. */
+static void rt_report_replayed(bm_engine *e, const bm_ctl_msg *m)
+{
+    bm_ctl_msg ev = *m;
+    ev.type = BM_EVT_PARAM;
+    ev.frame = e->pos;
+    rt_event(e, &ev);
+}
+
 /* Applies one message before a block is processed.  `engine_frame` is the
  * frame of that block's first sample, e->pos its take frame. */
 static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame)
@@ -398,13 +503,15 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
             else if (m->param == BM_PARAM_REC_ARM)
                 e->track[m->strip].armed = m->value.f >= 0.5f;
         }
-        /* A change by hand during a play takes the parameter out of the
-         * replay (see rt_override_word). */
-        if (m->frame == BM_FRAME_NOW && e->state == BM_TRANSPORT_PLAYING &&
-            (m->origin == BM_ORIGIN_UI || m->origin == BM_ORIGIN_MIDI) &&
-            bm_param_is_automatable((bm_param)m->param)) {
-            uint16_t *w = rt_override_word(e, m);
-            if (w) *w |= rt_override_bit(m);
+        /* Where a control stands is remembered; the mixer hears of it when
+         * the take does not hold the parameter (see rt_auto_index). */
+        if (m->origin != BM_ORIGIN_AUTOMATION) {
+            const int i = rt_auto_index(m);
+            rt_auto *a = i >= 0 ? rt_auto_of(e, m) : NULL;
+            if (a) {
+                a->user[i] = m->value.f;
+                if (a->held & (1u << i)) break;
+            }
         }
         if (e->mod.mixer) {
             if (m->frame == BM_FRAME_NOW) {
@@ -425,13 +532,7 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
             m->origin != BM_ORIGIN_AUTOMATION && bm_param_is_automatable((bm_param)m->param))
             bm_automation_rt_capture(e->mod.automation, e->pos, m);
 
-        /* A replayed change did not come through bm_app: tell it. */
-        if (m->origin == BM_ORIGIN_AUTOMATION) {
-            bm_ctl_msg ev = *m;
-            ev.type = BM_EVT_PARAM;
-            ev.frame = e->pos;
-            rt_event(e, &ev);
-        }
+        if (m->origin == BM_ORIGIN_AUTOMATION) rt_report_replayed(e, m);
         break;
 
     case BM_CTL_TRACK_CONFIG:
@@ -454,7 +555,8 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
                 t->in[0] = in0;
                 t->in[1] = in1;
                 t->fresh = true;
-                e->ovr_track[m->strip] = OVR_ALL;
+                rt_auto_reset(&e->auto_track[m->strip]);
+                e->auto_track[m->strip].skip = AUTO_ALL;
             } else {
                 /* Another input or channel count: the old input fades out
                  * as the new one fades in. */
@@ -478,8 +580,19 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         break;
 
     case BM_CTL_BUS_CONFIG:
-        /* A bus that appears during a play is not the take's bus. */
-        if (m->strip < BM_MAX_BUSES && m->value.u) e->ovr_bus[m->strip] = OVR_ALL;
+        /* A bus that appears during a play is not the take's bus, and the
+         * sends to it are not the take's sends. */
+        if (m->strip < BM_MAX_BUSES && m->value.u) {
+            const uint16_t send = (uint16_t)(1u << (AUTO_SEND + m->strip));
+            rt_auto_reset(&e->auto_bus[m->strip]);
+            e->auto_bus[m->strip].skip = AUTO_ALL;
+            for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
+                e->auto_track[s].held &= (uint16_t)~send;
+                e->auto_track[s].edited &= (uint16_t)~send;
+                e->auto_track[s].replayed &= (uint16_t)~send;
+                e->auto_track[s].skip |= send;
+            }
+        }
         if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
         break;
 
@@ -507,6 +620,7 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
 
     case BM_CTL_TRANSPORT_RECORD:
         if (e->state != BM_TRANSPORT_STOPPED) break;   /* no overdubbing */
+        rt_give_back(e);               /* a take begins with the user's mix */
         e->rec_n = 0;
         for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
             const rt_track *t = &e->track[s];
@@ -526,17 +640,28 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         if (e->state == BM_TRANSPORT_RECORDING) break;
         e->state = BM_TRANSPORT_PLAYING;
         e->stopping = false;
+        e->stop_keep = false;
         e->pos = m->data.u64;
         e->epoch = m->aux;
-        /* Every play begins with the take's own values. */
-        memset(e->ovr_track, 0, sizeof e->ovr_track);
-        memset(e->ovr_bus, 0, sizeof e->ovr_bus);
-        e->ovr_master = 0;
+        /* What the play before this one held is the user's again, unless
+         * this one has it too: the take's values of the new place come from
+         * the timed queue in this same block, before a sample is mixed. */
+        rt_give_back(e);
+        for (uint16_t s = 0; s < BM_MAX_TRACKS; s++)
+            rt_auto_begin(e, BM_STRIP_TRACK, s, &e->auto_track[s]);
+        for (uint16_t k = 0; k < BM_MAX_BUSES; k++)
+            rt_auto_begin(e, BM_STRIP_BUS, k, &e->auto_bus[k]);
+        rt_auto_begin(e, BM_STRIP_MASTER, 0, &e->auto_master);
         rt_transport_event(e, engine_frame, e->pos, false);
         break;
 
     case BM_CTL_TRANSPORT_STOP:
-        if (e->state == BM_TRANSPORT_STOPPED) break;
+        if (e->state == BM_TRANSPORT_STOPPED) {
+            /* The play that was to follow does not come after all. */
+            if (!m->aux) rt_give_back(e);
+            break;
+        }
+        e->stop_keep = m->aux != 0;
         /* A recording ends on the block: its length is exact.  A play ends
          * when the take tracks have faded out (bm_source_fade.h); the
          * transport runs on for those few milliseconds. */
@@ -548,6 +673,16 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         } else {
             rt_stop(e, engine_frame, false);
         }
+        break;
+
+    case BM_CTL_TAKE_PARAM:
+        rt_take_param(e, m);
+        break;
+
+    case BM_CTL_TAKE_CLEAR:
+        for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) e->auto_track[s].edited = 0;
+        for (uint32_t k = 0; k < BM_MAX_BUSES; k++) e->auto_bus[k].edited = 0;
+        e->auto_master.edited = 0;
         break;
 
     default:
@@ -586,9 +721,15 @@ static void rt_drain_timed(bm_engine *e, bm_frames_t engine_frame, uint32_t nfra
         bm_ctl_msg m = *head;
         bm_ctlq_discard(e->timed_q);
         if (m.type != BM_CTL_PARAM) continue;   /* nothing else is timed */
-        if (rt_overridden(e, &m)) continue;     /* the user holds this one */
+        const int i = rt_auto_index(&m);
+        rt_auto *a = i >= 0 ? rt_auto_of(e, &m) : NULL;
+        if (!a || (a->skip & (1u << i))) continue;   /* not the take's */
+        a->held |= (uint16_t)(1u << i);
+        a->replayed |= (uint16_t)(1u << i);
+        a->take[i] = m.value.f;
         m.origin = BM_ORIGIN_AUTOMATION;
-        rt_apply(e, &m, engine_frame);
+        if (a->edited & (1u << i)) rt_report_replayed(e, &m);
+        else rt_apply(e, &m, engine_frame);
     }
 }
 

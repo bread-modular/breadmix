@@ -136,7 +136,10 @@ int bm_app_bus_rename(bm_app *app, uint32_t id, const char *name);
  *   client           any number; it comes back in the event, so the server
  *                    can skip the connection that made the change
  * Updates the model, sends the change to the realtime thread and queues a
- * BM_APP_EVT_PARAM.  A value equal to the current one does nothing.
+ * BM_APP_EVT_PARAM.  A value equal to the current one does nothing.  While
+ * a take plays with its automation, a parameter the take has is heard from
+ * the take: the new value is in the model at once and is heard after the
+ * stop.
  * BM_ERR_NOT_FOUND for an unknown strip or bus, BM_ERR_INVALID when the
  * strip has no such parameter.
  */
@@ -247,9 +250,61 @@ int bm_app_take_cut(bm_app *app, uint32_t take_number, bm_frames_t from, bm_fram
 int bm_app_take_undo(bm_app *app, uint32_t take_number);
 int bm_app_take_redo(bm_app *app, uint32_t take_number);
 
-/* Whether a take's automation moves the faders during playback
- * (default on). */
+/* Whether a take is heard with its automation (default on), from the next
+ * play or seek.  The model's values never follow the automation. */
 int bm_app_set_automation_replay(bm_app *app, bool on);
+
+/* ---- the mix of the selected take -----------------------------------------
+ *
+ * Beside the model, which is the live mixer, there is the mix of the
+ * selected take (bm_transport_info.take): for every parameter its automation
+ * log holds, the value at the transport's position, which follows the
+ * automation while the take plays; and the user's edits, which stand for the
+ * whole take instead (bm_take_mix.h).  A parameter that has neither is heard
+ * from the live mixer.  The edits are heard whenever the take is heard with
+ * its automation, and are saved with the take, shortly after the change.
+ * Nothing here touches the model, and no controller moves it.
+ */
+#define BM_TAKE_VALUES_MAX (BM_MAX_TRACKS * (4 + BM_MAX_BUSES) + BM_MAX_BUSES * 4 + 2)
+
+/* Where a value of the take's mix comes from. */
+typedef enum bm_take_source {
+    BM_TAKE_NONE     = 0,      /* the take has none: the live mixer's is heard */
+    BM_TAKE_RECORDED = 1,
+    BM_TAKE_EDITED   = 2
+} bm_take_source;
+
+typedef struct bm_take_value {
+    uint8_t  strip_kind;       /* bm_strip_kind */
+    uint8_t  param;            /* bm_param */
+    uint8_t  source;           /* bm_take_source, never BM_TAKE_NONE */
+    uint32_t strip_id;         /* 0 for the master */
+    uint32_t bus_id;           /* BM_PARAM_SEND: the bus; else 0 */
+    float    value;
+} bm_take_value;
+
+typedef struct bm_take_values {
+    uint32_t      take;        /* 0 = none is selected */
+    uint32_t      n;
+    bm_take_value v[BM_TAKE_VALUES_MAX];
+} bm_take_values;
+
+void bm_app_get_take_mix(bm_app *app, bm_take_values *out);
+
+/*
+ * Edits a parameter of the selected take (arguments as bm_app_set_param).
+ * Queues a BM_APP_EVT_TAKE_PARAM.  BM_ERR_INVALID for a parameter that is
+ * not automatable, BM_ERR_NOT_FOUND without such a strip or without a take,
+ * BM_ERR_STATE while recording.
+ */
+int bm_app_take_set_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                          uint32_t bus_id, float value, uint32_t client);
+
+/* Takes an edit back, or all of them: the take is as recorded there.
+ * BM_ERR_NOT_FOUND when the parameter is not edited. */
+int bm_app_take_reset_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                            uint32_t bus_id);
+int bm_app_take_reset(bm_app *app);
 
 /* ---- sessions -------------------------------------------------------------
  * Transport must be stopped.  Each success queues a BM_APP_EVT_STATE.
@@ -312,7 +367,14 @@ typedef enum bm_app_event_type {
     BM_APP_EVT_TAKES = 6,
     /* An audio device or MIDI port appeared or disappeared: enumerate
      * again (bm_app_list_audio_devices, bm_app_list_midi_ports). */
-    BM_APP_EVT_DEVICES = 7
+    BM_APP_EVT_DEVICES = 7,
+    /* Another take, another position in it or many edits: call
+     * bm_app_get_take_mix. */
+    BM_APP_EVT_TAKE_MIX = 8,
+    /* One value of the take's mix changed, by its automation or by an edit:
+     * strip_kind, strip_id, param, bus_id, value, take_source; client for an
+     * edit. */
+    BM_APP_EVT_TAKE_PARAM = 9
 } bm_app_event_type;
 
 typedef struct bm_app_event {
@@ -321,6 +383,7 @@ typedef struct bm_app_event {
     uint8_t  param;
     uint8_t  origin;
     uint8_t  level;
+    uint8_t  take_source;          /* bm_take_source */
     uint32_t strip_id;
     uint32_t bus_id;
     float    value;
@@ -330,10 +393,11 @@ typedef struct bm_app_event {
 
 /*
  * Collects up to `max` events, oldest first; returns how many.  Also
- * processes what the realtime thread reported (replayed automation,
- * transport changes), so call it regularly, about 30 times a second.  ONE
+ * processes what the realtime thread reported (transport changes, the
+ * take's automation), so call it regularly, about 30 times a second.  ONE
  * consumer.  If the consumer falls so far behind that events were lost, it
- * gets a single BM_APP_EVT_STATE in place of the BM_APP_EVT_PARAM events;
+ * gets a single BM_APP_EVT_STATE in place of the BM_APP_EVT_PARAM events
+ * (and a BM_APP_EVT_TAKE_MIX in place of the BM_APP_EVT_TAKE_PARAM ones);
  * the others have room of their own and are still delivered.
  */
 int bm_app_poll(bm_app *app, bm_app_event *out, int max);

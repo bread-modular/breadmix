@@ -42,6 +42,9 @@ typedef enum bm_ctl_type {
      *   frame               BM_FRAME_NOW, or a take frame on the timed queue
      *   aux                 timed queue only: the play epoch (see
      *                       BM_CTL_TRANSPORT_PLAY)
+     * While a take plays, a parameter that its automation has set belongs to
+     * the take: a command for it is remembered and reaches the mixer when the
+     * play ends.
      */
     BM_CTL_PARAM = 1,
 
@@ -98,15 +101,38 @@ typedef enum bm_ctl_type {
      */
     BM_CTL_TRANSPORT_PLAY = 17,
 
-    /* Stop recording or playing at the next block. */
+    /*
+     * Stop recording or playing at the next block.
+     *   aux        1 = another play follows (a seek): the mixer keeps the
+     *              take's values until then.  0 = it goes to the values the
+     *              controls have; also when the engine is stopped already,
+     *              for a seek that was given up
+     */
     BM_CTL_TRANSPORT_STOP = 18,
+
+    /*
+     * An edit of the take's mix (bm_take_mix.h): the parameter has this
+     * value for the whole play, whatever the take's automation says.  Same
+     * fields as BM_CTL_PARAM, for a parameter that is automatable.
+     *   aux        1 = the edit, 0 = it is taken back: the parameter goes
+     *              to where the automation has it by now, or to its control
+     *              when the take has none for it
+     * Heard at once while a take plays, else from the next play.
+     */
+    BM_CTL_TAKE_PARAM = 19,
+
+    /* Forget every edit.  Sent with the transport not playing, before the
+     * edits of the take that is to play next. */
+    BM_CTL_TAKE_CLEAR = 20,
 
     /* ---- events: RT -> control side ----------------------------------- */
 
     /*
-     * A parameter changed without the control side knowing: an automation
-     * event was replayed.  Same fields as BM_CTL_PARAM; `frame` is the take
-     * frame it was applied at.
+     * An automation event was replayed: the take has this value now, and so
+     * has the mixer unless the parameter is edited (BM_CTL_TAKE_PARAM).
+     * Same fields as BM_CTL_PARAM; `frame` is the take frame it was applied
+     * at.  The control's own value has not changed, so bm_app's model does
+     * not follow this.
      */
     BM_EVT_PARAM = 64,
 

@@ -38,8 +38,9 @@ bm_server *bm_server_create(const bm_server_config *cfg)
     if (!s->cfg.request_ms) s->cfg.request_ms = 10000;
     s->json = bm_json_out_create();
     s->model = calloc(1, sizeof *s->model);
+    s->take = calloc(1, sizeof *s->take);
     atomic_init(&s->stop, false);
-    if (!s->json || !s->model ||
+    if (!s->json || !s->model || !s->take ||
         !bm_strlcpy(s->web_root, cfg->web_root && *cfg->web_root ? cfg->web_root : "web",
                     sizeof s->web_root)) {
         bm_server_destroy(s);
@@ -99,6 +100,7 @@ void bm_server_destroy(bm_server *s)
     bm_server_arrange_destroy(s);
     bm_json_out_destroy(s->json);
     free(s->model);
+    free(s->take);
     free(s->state_text);
     free(s);
 }
@@ -179,17 +181,33 @@ static void on_state(bm_server *s)
     s->transport_due = false;
 }
 
+/* The connection a change came from, which does not hear of it again,
+ * unless its value was clamped. */
+static bm_conn *sender_of(bm_server *s, const bm_app_event *ev)
+{
+    const uint32_t sender = ev->client & ~BM_CLIENT_CLAMPED;
+    if (ev->client & BM_CLIENT_CLAMPED) s->clamp_seen = true;
+    else if (sender)
+        for (uint32_t i = 0; i < s->n_conns; i++)
+            if (s->conns[i]->id == sender) return s->conns[i];
+    return NULL;
+}
+
+static void on_take_param(bm_server *s, const bm_app_event *ev)
+{
+    const bm_take_value v = { ev->strip_kind, ev->param, ev->take_source, ev->strip_id, ev->bus_id,
+                              ev->value };
+    bm_conn *except = sender_of(s, ev);
+    bm_msg_take_param(s, &v);
+    bm_server_broadcast(s, (bm_topic){ BM_TOPIC_TAKE_PARAM, ev->strip_kind, ev->param,
+                                       ev->strip_id, ev->bus_id }, except);
+}
+
 static void on_param(bm_server *s, const bm_app_event *ev)
 {
     const bm_topic topic = { BM_TOPIC_PARAM, ev->strip_kind, ev->param, ev->strip_id, ev->bus_id };
-    const uint32_t sender = ev->client & ~BM_CLIENT_CLAMPED;
-    const bool clamped = (ev->client & BM_CLIENT_CLAMPED) != 0;
-    bm_conn *except = NULL;
+    bm_conn *except = ev->origin == BM_ORIGIN_UI ? sender_of(s, ev) : NULL;
     forget_state(s);
-    if (ev->origin == BM_ORIGIN_UI && clamped) s->clamp_seen = true;
-    if (ev->origin == BM_ORIGIN_UI && sender && !clamped)
-        for (uint32_t i = 0; i < s->n_conns; i++)
-            if (s->conns[i]->id == sender) except = s->conns[i];
     bm_msg_param(s, ev->strip_kind, ev->strip_id, ev->param, ev->bus_id, ev->value, ev->origin);
     bm_server_broadcast(s, topic, except);
 }
@@ -229,6 +247,13 @@ void bm_server_pump(bm_server *s)
                 bm_server_arrange_changed(s);
                 bm_msg_takes(s);
                 bm_server_broadcast(s, (bm_topic){ BM_TOPIC_TAKES, 0, 0, 0, 0 }, NULL);
+                break;
+            case BM_APP_EVT_TAKE_MIX:
+                bm_msg_take_mix(s);
+                bm_server_broadcast(s, (bm_topic){ BM_TOPIC_TAKE_MIX, 0, 0, 0, 0 }, NULL);
+                break;
+            case BM_APP_EVT_TAKE_PARAM:
+                on_take_param(s, &ev[i]);
                 break;
             case BM_APP_EVT_DEVICES:
                 bm_msg_devices(s);

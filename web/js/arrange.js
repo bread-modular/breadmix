@@ -130,7 +130,7 @@ class Head {
         node.style.height = `${AUTO_H}px`;
         const s = l.p === "mute" || l.p === "solo" ? null : spec(l.p, this.app.store.taper);
         const view = { plain: true, show: (v) => setText(value, s ? s.text(v) : v ? "on" : "off") };
-        this.app.controls.bind(l.key, null, view);
+        this.app.controls.bind(l.key, value, view);
         this.lanes.set(l.key, x = { node, label, view });
       }
       setText(x.label, l.label);
@@ -466,7 +466,7 @@ export class Arrange {
   }
 
   // The mouse selects.  The middle button and one finger move the picture, two fingers zoom, a
-  // tap selects the clip under it.
+  // tap is a click.
   #pointer() {
     const p = new Map();
     let dist = 0, tap = null;
@@ -500,7 +500,7 @@ export class Arrange {
       q.y = e.clientY;
     });
     const up = (e) => {
-      if (e.type === "pointerup") { this.sel.up(); if (tap && p.has(e.pointerId)) this.sel.click(...at(e)); } else this.sel.cancel();
+      if (e.type === "pointerup") { this.sel.up(); if (tap && p.has(e.pointerId)) this.sel.tap(...at(e)); } else this.sel.cancel();
       tap = null;
       p.delete(e.pointerId);
       if (!p.size) v.classList.remove("grab");
@@ -703,7 +703,7 @@ export class Arrange {
     return s >= 60 ? `${fmtTime(s * 1000, 1000, false)} ${what}` : s >= 1 ? `${s.toFixed(2)} s ${what}` : `${(s * 1000).toFixed(2)} ms ${what}`;
   }
 
-  #soloed() { const v = this.app.store.values; return [...this.heads.values()].some((h) => h.kind === "track" && v.get(h.k("solo"))); }
+  #soloed() { const { store } = this.app; return [...this.heads.values()].some((h) => h.kind === "track" && store.value(h.k("solo"))); }
 
   // The part of the take (of its frames lo .. hi) that is in sight, in device pixels, or null.
   #onScreen(t, per, W, lo = 0, hi = Infinity) {

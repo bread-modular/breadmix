@@ -408,7 +408,7 @@ BM_TEST(message_basics)
     BM_CHECK_NEAR(tc_num(v, "limits.meter_floor_db"), -120, 0);
     BM_CHECK_STR(tc_str(v, "sessions_root"), d.sessions);
     bm_json_free(v);
-    static const char *const rest[] = { "state", "transport", "midi", "devices", "status" };
+    static const char *const rest[] = { "state", "transport", "take_mix", "midi", "devices", "status" };
     for (size_t i = 0; i < BM_ARRAY_LEN(rest); i++) {
         v = tc_next(w, 3000);
         BM_CHECK_STR(tc_op(v), rest[i]);
@@ -418,9 +418,11 @@ BM_TEST(message_basics)
             BM_CHECK(tc_num(v, "recording_take") == 0 && tc_num(v, "sample_rate") == 48000);
             BM_CHECK(bm_json_bool(tc_path(v, "automation"), false));
         } else if (i == 2) {
+            BM_CHECK(tc_num(v, "take") == 0 && bm_json_len(tc_path(v, "values")) == 0);
+        } else if (i == 3) {
             BM_CHECK(tc_path(v, "learn") && bm_json_typeof(tc_path(v, "learn")) == BM_JSON_NULL);
             BM_CHECK_EQ_U(bm_json_len(tc_path(v, "mappings")), 0);
-        } else if (i == 3) {
+        } else if (i == 4) {
             BM_CHECK_STR(tc_str(v, "audio.0.id"), "dummy:0");
             BM_CHECK_NEAR(tc_num(v, "audio.0.in"), 2, 0);
             BM_CHECK(bm_json_len(tc_path(v, "audio.0.rates")) > 0);

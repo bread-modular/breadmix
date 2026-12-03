@@ -29,6 +29,7 @@
 #include "breadmix/bm_mixer.h"
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_session.h"
+#include "breadmix/bm_take_mix.h"
 #include "breadmix/bm_transport.h"
 #include "breadmix/bm_util.h"
 
@@ -47,6 +48,19 @@
 #define READY_WAIT_MS      10u     /* a locate may hold the lock this long */
 #define LOCATE_PATIENCE_MS 2000u   /* then the play starts, ready or not */
 #define LOST_EVENT_BLOCKS  256u    /* an answer this late was lost */
+
+/* The values of one strip in the take's log, at the transport's position.
+ * One per automatable parameter: a send is MIX_SEND + the bus slot, the
+ * others are their bm_param. */
+#define MIX_SEND      8
+#define MIX_PARAMS    (MIX_SEND + BM_MAX_BUSES)
+#define MIX_SAVE_NS   (500ull * 1000000u)   /* after the last edit */
+
+typedef struct take_strip {
+    uint32_t id;                    /* of the strip in this slot, then */
+    uint16_t has;                   /* bit i: the log has value[i] */
+    float    value[MIX_PARAMS];
+} take_strip;
 
 struct bm_app {
     bm_app_config cfg;
@@ -90,13 +104,21 @@ struct bm_app {
     bool         rec_stop_asked;    /* the recorder gave up; a stop is on its way */
     uint32_t     dev_gone;          /* bit k: device k was last seen absent */
     uint64_t     dev_watch_ns;      /* when the devices are looked at next */
-    bool         state_due;         /* a seek whose automation state is to be shown */
-    /* Parameters the user moved since the play began (under vlock: a
-     * controller sets them too): the engine replays them no more
-     * (engine.c, rt_override_word), and what it reported of them before it
-     * heard of the move is old news (held_word_v). */
-    uint16_t     held_track[BM_MAX_TRACKS], held_bus[BM_MAX_BUSES], held_master;
+    bool         take_kept;         /* the engine was stopped for a seek and has  */
+                                    /* the take's values until it plays again or  */
+                                    /* is told that it will not (give_back_locked) */
     bool         automation_replay;
+
+    /* The mix of the selected take ("The mix of the take" below). */
+    char         mix_dir[BM_PATH_LEN];   /* the take it was read from; "" = none */
+    bm_frames_t  mix_frame;              /* the place it was read for */
+    bool         mix_moved;              /* the replay has changed it since */
+    take_strip   mix_track[BM_MAX_TRACKS], mix_bus[BM_MAX_BUSES], mix_master;
+    bm_take_mix  mix;                    /* the user's edits */
+    bool         mix_unsaved;
+    uint64_t     mix_save_ns;            /* when they are written */
+    bool         mix_played;             /* the play under way has them */
+
     /* Tracks (bit = slot) that were switched to the take by a play, not by
      * the user: they go back to their inputs when the transport stops
      * (monitor_take_locked). */
@@ -135,8 +157,8 @@ struct bm_app {
 static void emit_locked(bm_app *a, const bm_app_event *ev)
 {
     bm_mutex_lock(a->evlock);
-    const uint32_t room = ev->type == BM_APP_EVT_PARAM ? APP_EVENT_QUEUE - APP_EVENT_RESERVE
-                                                       : APP_EVENT_QUEUE;
+    const bool move = ev->type == BM_APP_EVT_PARAM || ev->type == BM_APP_EVT_TAKE_PARAM;
+    const uint32_t room = move ? APP_EVENT_QUEUE - APP_EVENT_RESERVE : APP_EVENT_QUEUE;
     if (a->ev_count >= room) {
         a->ev_overflow = true;
         a->ev_lost |= 1u << (ev->type & 31u);
@@ -743,144 +765,217 @@ static void transport_result_locked(bm_app *a, bm_transport_state state, bm_fram
     if (res->changed || res->finish_take) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
 }
 
-/* ---- parameters the user has taken out of the replay ---------------------
+/* ------------------------------------------------------------------------
+ * The mix of the take
  *
- * The same bits as the engine's own (engine.c): one per parameter, sends
- * by bus slot.  The engine reports a replayed change some milliseconds
- * after it applied it.  A report that is older than a move by hand must
- * not put the model back to the take's value while the mixer has the
- * user's: from the move on, reports of that parameter are dropped until
- * the next play, which begins with the take's values again.
- */
-static uint16_t *held_word_v(bm_app *a, uint8_t kind, uint16_t slot)
+ * What a take is heard with: the values of its automation log, replaced
+ * for the whole take by the user's edits (bm_take_mix.h).  The engine gets
+ * the log's values from bm_playback and the edits from here, before every
+ * play (edits_to_engine_locked).  This side keeps the values for the pages:
+ * read from the log whenever the transport goes to another place, and from
+ * the engine's reports (BM_EVT_PARAM) while it plays.
+ *
+ * All of it under `lock`; no controller comes here.
+ * --------------------------------------------------------------------- */
+
+static int locate_strip(const bm_app *a, bm_strip_kind kind, uint32_t id,
+                               uint32_t *index, uint16_t *slot);
+static int locate_send(const bm_app *a, bm_param param, uint32_t bus_id, uint8_t *slot);
+
+/* The strip in this slot, with nothing in it if another one was there. */
+static take_strip *take_strip_of(bm_app *a, uint8_t kind, uint16_t slot, uint32_t id)
 {
-    switch (kind) {
-    case BM_STRIP_TRACK:  return slot < BM_MAX_TRACKS ? &a->held_track[slot] : NULL;
-    case BM_STRIP_BUS:    return slot < BM_MAX_BUSES ? &a->held_bus[slot] : NULL;
-    case BM_STRIP_MASTER: return &a->held_master;
-    default:              return NULL;
+    take_strip *t = kind == BM_STRIP_TRACK ? &a->mix_track[slot]
+                    : kind == BM_STRIP_BUS ? &a->mix_bus[slot] : &a->mix_master;
+    if (t->id != id) {
+        t->id = id;
+        t->has = 0;
     }
+    return t;
 }
 
-static uint16_t held_bit(uint8_t param, uint8_t index)
+static int mix_index(uint8_t param, uint8_t bus_slot)
 {
-    if (param == BM_PARAM_SEND) return index < BM_MAX_BUSES ? (uint16_t)(1u << (8 + index)) : 0;
-    return param < 8 ? (uint16_t)(1u << param) : 0;
+    return param == BM_PARAM_SEND ? MIX_SEND + bus_slot : param;
 }
 
-static void held_clear_locked(bm_app *a)
+static void mix_save_locked(bm_app *a)
 {
-    bm_mutex_lock(a->vlock);
-    memset(a->held_track, 0, sizeof a->held_track);
-    memset(a->held_bus, 0, sizeof a->held_bus);
-    a->held_master = 0;
-    bm_mutex_unlock(a->vlock);
+    if (!a->mix_unsaved) return;
+    a->mix_unsaved = false;
+    const int rc = bm_take_mix_save(a->mix_dir, &a->mix);
+    if (rc != BM_OK)
+        notice_locked(a, BM_LOG_ERROR, "The changes to the take's mix could not be saved: %s",
+                      bm_strerror(rc));
 }
 
-/* A parameter that the take's automation set (strip slots, as the engine
- * and bm_playback name them): the model follows, and the clients hear of
- * it.  True when the value is news.  With `unless_held`, a parameter the
- * user has taken since the play began is left alone. */
-static bool replayed_param_locked(bm_app *a, const bm_ctl_msg *ev, bool unless_held)
+/* The session goes, or its strips are replaced: read everything again. */
+static void mix_forget_locked(bm_app *a)
 {
-    bm_app_event out;
-    memset(&out, 0, sizeof out);
-    int idx = 0;
-    if (ev->strip_kind == BM_STRIP_TRACK) {
-        idx = bm_model_find_track_slot(&a->model, ev->strip);
-        if (idx < 0) return false;
-        out.strip_id = a->model.tracks[idx].id;
-    } else if (ev->strip_kind == BM_STRIP_BUS) {
-        idx = bm_model_find_bus_slot(&a->model, ev->strip);
-        if (idx < 0) return false;
-        out.strip_id = a->model.buses[idx].id;
-    }
-    /* The state a seek brings is every parameter of the take; most of
-     * them are where they were.  Only what moved is news. */
-    float old = 0.0f;
-    const float v = bm_param_clamp((bm_param)ev->param, ev->value.f);
-    /* One look and one write under vlock: a controller that moves the
-     * parameter now comes before this or after it, not in between. */
-    bm_mutex_lock(a->vlock);
-    const uint16_t *held = unless_held ? held_word_v(a, ev->strip_kind, ev->strip) : NULL;
-    const bool news =
-        !(held && (*held & held_bit(ev->param, ev->index))) &&
-        !(bm_model_get_param(&a->model, (bm_strip_kind)ev->strip_kind, (uint32_t)idx,
-                             (bm_param)ev->param, ev->index, &old) == BM_OK && old == v) &&
-        bm_model_set_param(&a->model, (bm_strip_kind)ev->strip_kind, (uint32_t)idx,
-                           (bm_param)ev->param, ev->index, ev->value.f) == BM_OK;
-    bm_mutex_unlock(a->vlock);
-    if (!news) return false;
-    if (ev->param == BM_PARAM_SEND || ev->param == BM_PARAM_SEND_PRE) {
-        int b = bm_model_find_bus_slot(&a->model, ev->index);
-        if (b >= 0) out.bus_id = a->model.buses[b].id;
-    }
-    out.type = BM_APP_EVT_PARAM;
-    out.strip_kind = ev->strip_kind;
-    out.param = ev->param;
-    out.origin = BM_ORIGIN_AUTOMATION;
-    out.value = v;
-    emit_locked(a, &out);
-    return true;
+    mix_save_locked(a);
+    a->mix_dir[0] = '\0';
+    a->mix_frame = BM_FRAME_NOW;
 }
 
-/*
- * A seek that no play follows: every parameter of the take's log takes the
- * value it has at that place, now, so that the mixer and the pages show
- * the mix of the place the transport went to.  (A play brings the same
- * values itself, on its first sample: bm_playback.)  The log is read here,
- * through a reader of its own: a header, a bisection and at most a key
- * frame interval of records, well under a millisecond.
- */
-static void show_state_at_locked(bm_app *a, uint32_t take, bm_frames_t frame)
+/* The log's values at a place.  A header, a bisection and at most a key
+ * frame interval of records: well under a millisecond. */
+static void mix_read_log_locked(bm_app *a, const char *dir, bm_frames_t frame)
 {
     enum { MAX = 2048 };
-    char dir[BM_PATH_LEN];
-    if (!a->automation_replay || take == 0 || a->model.session_dir[0] == '\0' ||
-        !take_dir_locked(a, take, dir, sizeof dir))
-        return;
+    for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) a->mix_track[s].has = 0;
+    for (uint32_t k = 0; k < BM_MAX_BUSES; k++) a->mix_bus[k].has = 0;
+    a->mix_master.has = 0;
     bm_replay_log *log = NULL;
-    if (bm_replay_log_open(&log, dir) != BM_OK) return;    /* no log: nothing moves */
-    held_clear_locked(a);
+    if (dir[0] == '\0' || bm_replay_log_open(&log, dir) != BM_OK) return;
     bm_auto_event *st = malloc((size_t)MAX * sizeof *st);
     const int n = st ? bm_replay_log_seek(log, frame, st, MAX, NULL) : 0;
     bm_replay_log_close(log);
-
     for (int i = 0; i < n; i++) {
         const bm_auto_event *ev = &st[i];
+        const bm_strip_kind kind = (bm_strip_kind)ev->strip_kind;
         const bm_param p = (bm_param)ev->param;
-        if (!(ev->value == ev->value)) continue;               /* NaN */
-        uint16_t slot = 0;
-        uint8_t index = 0;
-        int idx;
-        switch (ev->strip_kind) {
-        case BM_STRIP_TRACK:
-            if (!bm_param_is_automatable(p) || (idx = bm_model_find_track(&a->model, ev->strip_id)) < 0)
-                continue;
-            slot = a->model.tracks[idx].slot;
-            if (p == BM_PARAM_SEND) {
-                const int b = bm_model_find_bus(&a->model, ev->bus_id);
-                if (b < 0) continue;
-                index = (uint8_t)a->model.buses[b].slot;
-            }
-            break;
-        case BM_STRIP_BUS:
-            if ((p != BM_PARAM_GAIN && p != BM_PARAM_PAN && p != BM_PARAM_MUTE && p != BM_PARAM_SOLO) ||
-                (idx = bm_model_find_bus(&a->model, ev->strip_id)) < 0)
-                continue;
-            slot = a->model.buses[idx].slot;
-            break;
-        case BM_STRIP_MASTER:
-            if (p != BM_PARAM_GAIN && p != BM_PARAM_MUTE) continue;
-            break;
-        default:
+        uint32_t index;
+        uint16_t slot;
+        uint8_t send;
+        if (!(ev->value == ev->value) || !bm_param_is_automatable(p) ||
+            !bm_param_applies(kind, p) || locate_strip(a, kind, ev->strip_id, &index, &slot) != BM_OK ||
+            locate_send(a, p, ev->bus_id, &send) != BM_OK)
             continue;
-        }
-        bm_ctl_msg m = bm_ctl_param((bm_strip_kind)ev->strip_kind, slot, p, index, ev->value,
-                                    BM_ORIGIN_AUTOMATION);
-        if (replayed_param_locked(a, &m, false)) push_locked(a, &m);
+        take_strip *t = take_strip_of(a, ev->strip_kind, slot, kind == BM_STRIP_MASTER ? 0 : ev->strip_id);
+        const int k = mix_index(ev->param, send);
+        t->has |= (uint16_t)(1u << k);
+        t->value[k] = bm_param_clamp(p, ev->value);
     }
     free(st);
+}
+
+/* Follows the transport to another take or another place in it. */
+static void mix_follow_locked(bm_app *a)
+{
+    char dir[BM_PATH_LEN];
+    if (a->tp.take == 0 || a->model.session_dir[0] == '\0' ||
+        !take_dir_locked(a, a->tp.take, dir, sizeof dir))
+        dir[0] = '\0';
+    const bool other = strcmp(dir, a->mix_dir) != 0;
+    /* A play that ended can have left the transport where it began (the end
+     * of a take leads to its start), and the values where it ended. */
+    const bool over = a->mix_moved && bm_tp_idle(&a->tp);
+    if (!other && !over && a->mix_frame == a->tp.frame) return;
+    if (other) {
+        mix_save_locked(a);
+        bm_strlcpy(a->mix_dir, dir, sizeof a->mix_dir);
+    }
+    if (other || a->mix_frame == BM_FRAME_NOW) {
+        const int rc = dir[0] ? bm_take_mix_load(dir, &a->mix) : BM_OK;
+        if (dir[0] == '\0') a->mix.n = 0;
+        if (rc != BM_OK)
+            notice_locked(a, BM_LOG_WARN,
+                          "Take %u: the changes made to its mix cannot be read (%s); it is as recorded",
+                          (unsigned)a->tp.take, bm_strerror(rc));
+    }
+    a->mix_frame = a->tp.frame;
+    a->mix_moved = false;
+    mix_read_log_locked(a, dir, a->tp.frame);
+    emit_type_locked(a, BM_APP_EVT_TAKE_MIX);
+}
+
+/* Where the take has a parameter now, and from where. */
+static bm_take_source mix_value_locked(bm_app *a, uint8_t kind, uint16_t slot, uint32_t id,
+                                       uint8_t param, uint8_t bus_slot, uint32_t bus_id, float *v)
+{
+    const bm_mix_edit *e = bm_take_mix_find(&a->mix, kind, id, param, bus_id);
+    const take_strip *t = take_strip_of(a, kind, slot, id);
+    const int k = mix_index(param, bus_slot);
+    *v = e ? e->value : t->has & (1u << k) ? t->value[k] : 0.0f;
+    return e ? BM_TAKE_EDITED : t->has & (1u << k) ? BM_TAKE_RECORDED : BM_TAKE_NONE;
+}
+
+static void emit_take_param_locked(bm_app *a, uint8_t kind, uint16_t slot, uint32_t id,
+                                   uint8_t param, uint8_t bus_slot, uint32_t bus_id, uint32_t client)
+{
+    bm_app_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = BM_APP_EVT_TAKE_PARAM;
+    ev.strip_kind = kind;
+    ev.strip_id = id;
+    ev.param = param;
+    ev.bus_id = bus_id;
+    ev.client = client;
+    ev.take_source = (uint8_t)mix_value_locked(a, kind, slot, id, param, bus_slot, bus_id, &ev.value);
+    emit_locked(a, &ev);
+}
+
+/* The engine replayed a change of the take that plays. */
+static void mix_replayed_locked(bm_app *a, const bm_ctl_msg *m)
+{
+    uint32_t id = 0, bus_id = 0;
+    int i = 0;
+    if (!bm_tp_engine_has_position(&a->tp)) return;     /* of a play that is over */
+    if (m->strip_kind == BM_STRIP_TRACK) {
+        if ((i = bm_model_find_track_slot(&a->model, m->strip)) < 0) return;
+        id = a->model.tracks[i].id;
+    } else if (m->strip_kind == BM_STRIP_BUS) {
+        if ((i = bm_model_find_bus_slot(&a->model, m->strip)) < 0) return;
+        id = a->model.buses[i].id;
+    }
+    if (m->param == BM_PARAM_SEND) {
+        if ((i = bm_model_find_bus_slot(&a->model, m->index)) < 0) return;
+        bus_id = a->model.buses[i].id;
+    }
+    take_strip *t = take_strip_of(a, m->strip_kind, m->strip, id);
+    const int k = mix_index(m->param, m->index);
+    const float v = bm_param_clamp((bm_param)m->param, m->value.f);
+    if ((t->has & (1u << k)) && t->value[k] == v) return;
+    t->has |= (uint16_t)(1u << k);
+    t->value[k] = v;
+    a->mix_moved = true;
+    if (!bm_take_mix_find(&a->mix, m->strip_kind, id, m->param, bus_id))
+        emit_take_param_locked(a, m->strip_kind, m->strip, id, m->param, m->index, bus_id, 0);
+}
+
+/* One edit for the engine, or that it is taken back. */
+static void push_edit_v(bm_app *a, const bm_mix_edit *e, bool on)
+{
+    uint32_t index;
+    uint16_t slot;
+    uint8_t send;
+    if (locate_strip(a, (bm_strip_kind)e->strip_kind, e->strip_id, &index, &slot) != BM_OK ||
+        locate_send(a, (bm_param)e->param, e->bus_id, &send) != BM_OK)
+        return;                             /* the strip has been removed */
+    bm_ctl_msg m = bm_ctl_param((bm_strip_kind)e->strip_kind, slot, (bm_param)e->param, send,
+                                e->value, BM_ORIGIN_INTERNAL);
+    m.type = BM_CTL_TAKE_PARAM;
+    m.aux = on;
+    push_v(a, &m);
+}
+
+/* Right before the order to play. */
+static void edits_to_engine_locked(bm_app *a)
+{
+    mix_follow_locked(a);
+    bm_ctl_msg m;
+    memset(&m, 0, sizeof m);
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_TAKE_CLEAR;
+    bm_mutex_lock(a->vlock);
+    push_v(a, &m);
+    for (uint32_t i = 0; a->mix_played && i < a->mix.n; i++) push_edit_v(a, &a->mix.edit[i], true);
+    bm_mutex_unlock(a->vlock);
+}
+
+/* An edit made or taken back during a play that is heard with them. */
+static void edit_now_locked(bm_app *a, const bm_mix_edit *e, bool on)
+{
+    if (!a->running || !a->mix_played || bm_tp_idle(&a->tp)) return;
+    bm_mutex_lock(a->vlock);
+    push_edit_v(a, e, on);
+    bm_mutex_unlock(a->vlock);
+}
+
+static void mix_changed_locked(bm_app *a)
+{
+    a->mix_unsaved = true;
+    a->mix_save_ns = bm_time_ns() + MIX_SAVE_NS;
 }
 
 /* ---- what a play is heard on ----------------------------------------------
@@ -958,9 +1053,11 @@ static void transport_do_locked(bm_app *a)
             m.type = st.what == BM_TP_STOP ? BM_CTL_TRANSPORT_STOP
                      : st.what == BM_TP_RECORD ? BM_CTL_TRANSPORT_RECORD : BM_CTL_TRANSPORT_PLAY;
             if (st.what == BM_TP_PLAY) {
-                held_clear_locked(a);      /* as the engine does when it gets this */
+                edits_to_engine_locked(a);
                 m.aux = st.epoch;
                 m.data.u64 = st.frame;
+            } else if (st.what == BM_TP_STOP) {
+                m.aux = a->tp.want == BM_TRANSPORT_PLAYING;    /* a seek */
             }
             bool ok;
             if (st.what == BM_TP_RECORD) {
@@ -969,10 +1066,9 @@ static void transport_do_locked(bm_app *a)
                  * vlock held nothing can come between the values the log
                  * gets for frame 0 and the order to record. */
                 bm_mutex_lock(a->vlock);
-                /* A replayed move that was reported late can have put an
-                 * older value into the model than the mixer has: make the
-                 * mixer agree with what the log says.  What is the same
-                 * already stays untouched by it. */
+                /* A move can have been lost on its way to the mixer (a
+                 * full queue): make the mixer agree with what the log
+                 * says.  What is the same already stays untouched by it. */
                 sync_all_v(a);
                 bm_automation_update_start(a->automation, &a->model);
                 ok = push_v(a, &m);
@@ -982,6 +1078,7 @@ static void transport_do_locked(bm_app *a)
             }
             bm_tp_sent(&a->tp, &st, ok);
             if (!ok) return;
+            a->take_kept = st.what == BM_TP_STOP && m.aux != 0;
             bm_engine_stats es;
             bm_engine_get_stats(a->engine, &es);
             a->sent_blocks = es.blocks;
@@ -1002,6 +1099,7 @@ static void transport_do_locked(bm_app *a)
                 bm_playback_get_stats(a->playback, &ps);
                 a->play_underruns = ps.underruns;
                 a->play_read_errors = ps.read_errors;
+                a->mix_played = a->automation_replay;
                 rc = bm_playback_locate_begin(a->playback, st.frame, st.epoch, a->automation_replay);
             }
             bm_tp_located(&a->tp, &st, rc);
@@ -1040,18 +1138,28 @@ static void transport_do_locked(bm_app *a)
     }
 }
 
+/* A seek whose play did not come (a stop in the middle of it, a take that
+ * cannot be opened): the mixer goes to where the controls stand.  The
+ * engine is stopped, so this stop has no answer. */
+static void give_back_locked(bm_app *a)
+{
+    if (a->running) {
+        bm_ctl_msg m;
+        memset(&m, 0, sizeof m);
+        m.frame = BM_FRAME_NOW;
+        m.type = BM_CTL_TRANSPORT_STOP;
+        if (!push_locked(a, &m)) return;       /* at the next step, then */
+    }
+    a->take_kept = false;
+}
+
 static void transport_step_locked(bm_app *a)
 {
     transport_do_locked(a);
-    if (a->auto_take && (!a->running || bm_tp_idle(&a->tp))) monitor_inputs_locked(a);
-    /* A seek to show (show_state_at_locked): once the transport stands
-     * still, so that no change of a play that is ending comes after it. */
-    if (!a->state_due) return;
-    if (!a->running || a->tp.want != BM_TRANSPORT_STOPPED) a->state_due = false;
-    else if (bm_tp_idle(&a->tp)) {
-        a->state_due = false;
-        show_state_at_locked(a, a->tp.take, a->tp.frame);
-    }
+    if (a->running && !bm_tp_idle(&a->tp)) return;
+    /* In this order: the inputs come back into the user's own mix. */
+    if (a->take_kept) give_back_locked(a);
+    if (a->auto_take) monitor_inputs_locked(a);
 }
 
 /* ------------------------------------------------------------------------
@@ -1097,12 +1205,11 @@ static void drain_engine_events_locked(bm_app *a)
     while (bm_ctlq_pop(q, &ev)) {
         any = true;
         switch (ev.type) {
-        case BM_EVT_PARAM: {
-            /* Replayed automation: the fader moved by itself, unless the
-             * user has it by now. */
-            replayed_param_locked(a, &ev, true);
+        case BM_EVT_PARAM:
+            /* Replayed automation: the take's mix moves.  The model keeps
+             * the values the user left there. */
+            mix_replayed_locked(a, &ev);
             break;
-        }
 
         case BM_EVT_TRANSPORT: {
             const bm_transport_state before = (bm_transport_state)a->tp.engine;
@@ -1252,6 +1359,7 @@ static int engine_start_locked(bm_app *a)
     bm_mutex_unlock(a->vlock);
     a->dev_gone = 0;
     a->dev_watch_ns = 0;
+    a->take_kept = false;
     bm_tp_init(&a->tp);
     a->open_take = 0;
     a->rec_take = 0;
@@ -1493,6 +1601,7 @@ void bm_app_destroy(bm_app *a)
     }
     bm_mutex_lock(a->lock);
     engine_stop_locked(a);
+    mix_save_locked(a);
     autosave_locked(a, "on exit");
     mid_join_locked(a, NULL);
     bm_mutex_unlock(a->lock);
@@ -1771,6 +1880,9 @@ int bm_app_bus_remove(bm_app *a, uint32_t id)
             uint16_t slot = a->model.buses[i].slot;
             uint32_t maps = a->model.n_mappings;
             bm_model_remove_bus(&a->model, id);
+            /* The take's sends to it are not those to the next bus here. */
+            for (uint32_t t = 0; t < BM_MAX_TRACKS; t++)
+                a->mix_track[t].has &= (uint16_t)~(1u << (MIX_SEND + slot));
             if (a->running) {
                 group_begin_v(a);
                 for (uint32_t t = 0; t < a->model.n_tracks; t++)
@@ -1872,10 +1984,6 @@ static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_para
         if (a->rt_open) {
             bm_ctl_msg m = bm_ctl_param(kind, slot, param, send_slot, v, origin);
             if (!push_v(a, &m)) rc = BM_ERR_FULL;
-            uint16_t *held = held_word_v(a, (uint8_t)kind, slot);
-            if (held && (origin == BM_ORIGIN_UI || origin == BM_ORIGIN_MIDI) &&
-                bm_param_is_automatable(param))
-                *held |= held_bit((uint8_t)param, send_slot);
         }
         bm_app_event ev;
         memset(&ev, 0, sizeof ev);
@@ -2035,7 +2143,6 @@ static int seek_locked(bm_app *a, uint32_t take, bm_frames_t frame)
     const bm_frames_t len = tl_length(a, take);
     if (frame > len) frame = len;
     rc = bm_tp_seek(&a->tp, take, frame);
-    if (rc == BM_OK) a->state_due = true;
     transport_step_locked(a);
     if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_TRANSPORT);
     return rc;
@@ -2135,7 +2242,7 @@ int bm_app_take_export_mid(bm_app *a, uint32_t number)
 
 int bm_app_take_delete(bm_app *a, uint32_t number)
 {
-    char trash[BM_PATH_LEN];
+    char trash[BM_PATH_LEN], dir[BM_PATH_LEN];
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc = BM_OK;
@@ -2160,6 +2267,12 @@ int bm_app_take_delete(bm_app *a, uint32_t number)
         }
         rc = bm_session_take_discard(a->model.session_dir, number, trash, sizeof trash);
         if (rc == BM_OK) {
+            /* Its mix goes with it: nothing of it is saved any more, and a
+             * new take can get the same number. */
+            if (take_dir_locked(a, number, dir, sizeof dir) && strcmp(dir, a->mix_dir) == 0) {
+                a->mix_unsaved = false;
+                mix_forget_locked(a);
+            }
             if (a->tp.take == number) bm_tp_seek(&a->tp, next, 0);
             timeline_rebuild_locked(a);
             emit_type_locked(a, BM_APP_EVT_TAKES);
@@ -2266,6 +2379,124 @@ int bm_app_set_automation_replay(bm_app *a, bool on)
     return BM_OK;
 }
 
+void bm_app_get_take_mix(bm_app *a, bm_take_values *out)
+{
+    bm_mutex_lock(a->lock);
+    mix_follow_locked(a);
+    const bm_model *m = &a->model;
+    out->take = a->mix_dir[0] ? a->tp.take : 0;
+    out->n = 0;
+    /* tracks, then buses, then the master */
+    for (uint32_t i = 0; out->take && i < m->n_tracks + m->n_buses + 1; i++) {
+        const uint32_t b = i - m->n_tracks;        /* from the first bus on */
+        const uint8_t kind = i < m->n_tracks ? BM_STRIP_TRACK
+                             : b < m->n_buses ? BM_STRIP_BUS : BM_STRIP_MASTER;
+        const uint32_t id = kind == BM_STRIP_TRACK ? m->tracks[i].id
+                            : kind == BM_STRIP_BUS ? m->buses[b].id : 0;
+        const uint16_t slot = kind == BM_STRIP_TRACK ? m->tracks[i].slot
+                              : kind == BM_STRIP_BUS ? m->buses[b].slot : 0;
+        for (uint8_t p = 0; p < BM_PARAM_COUNT_; p++) {
+            if (!bm_param_is_automatable((bm_param)p) ||
+                !bm_param_applies((bm_strip_kind)kind, (bm_param)p))
+                continue;
+            const uint32_t sends = p == BM_PARAM_SEND ? m->n_buses : 1;
+            for (uint32_t s = 0; s < sends && out->n < BM_TAKE_VALUES_MAX; s++) {
+                bm_take_value *v = &out->v[out->n];
+                v->strip_kind = kind;
+                v->param = p;
+                v->strip_id = id;
+                v->bus_id = p == BM_PARAM_SEND ? m->buses[s].id : 0;
+                v->source = (uint8_t)mix_value_locked(
+                    a, kind, slot, id, p, p == BM_PARAM_SEND ? (uint8_t)m->buses[s].slot : 0,
+                    v->bus_id, &v->value);
+                if (v->source != BM_TAKE_NONE) out->n++;
+            }
+        }
+    }
+    bm_mutex_unlock(a->lock);
+}
+
+/* Whether the take's mix can be edited, and which parameter is meant. */
+static int edit_target_locked(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                              uint32_t bus_id, uint16_t *slot, uint8_t *send)
+{
+    uint32_t index;
+    drain_engine_events_locked(a);
+    if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) return BM_ERR_STATE;
+    mix_follow_locked(a);
+    if (a->mix_dir[0] == '\0') return BM_ERR_NOT_FOUND;
+    const int rc = locate_strip(a, kind, strip_id, &index, slot);
+    if (rc != BM_OK) return rc;
+    if (!bm_param_is_automatable(param) || !bm_param_applies(kind, param)) return BM_ERR_INVALID;
+    return locate_send(a, param, bus_id, send);
+}
+
+int bm_app_take_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                          uint32_t bus_id, float value, uint32_t client)
+{
+    bm_mutex_lock(a->lock);
+    uint16_t slot;
+    uint8_t send;
+    int rc = edit_target_locked(a, kind, strip_id, param, bus_id, &slot, &send);
+    if (kind == BM_STRIP_MASTER) strip_id = 0;
+    if (param != BM_PARAM_SEND) bus_id = 0;
+    const float v = bm_param_clamp(param, value);
+    const bm_mix_edit *e = NULL;
+    if (rc == BM_OK) e = bm_take_mix_find(&a->mix, (uint8_t)kind, strip_id, (uint8_t)param, bus_id);
+    if (rc == BM_OK && !(e && e->value == v)) {
+        rc = bm_take_mix_set(&a->mix, (uint8_t)kind, strip_id, (uint8_t)param, bus_id, v);
+        if (rc == BM_OK) {
+            const bm_mix_edit now = { (uint8_t)kind, (uint8_t)param, strip_id, bus_id, v };
+            edit_now_locked(a, &now, true);
+            mix_changed_locked(a);
+            emit_take_param_locked(a, (uint8_t)kind, slot, strip_id, (uint8_t)param, send, bus_id,
+                                   client);
+        }
+    }
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
+int bm_app_take_reset_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                            uint32_t bus_id)
+{
+    bm_mutex_lock(a->lock);
+    uint16_t slot;
+    uint8_t send;
+    int rc = edit_target_locked(a, kind, strip_id, param, bus_id, &slot, &send);
+    if (kind == BM_STRIP_MASTER) strip_id = 0;
+    if (param != BM_PARAM_SEND) bus_id = 0;
+    if (rc == BM_OK &&
+        !bm_take_mix_unset(&a->mix, (uint8_t)kind, strip_id, (uint8_t)param, bus_id))
+        rc = BM_ERR_NOT_FOUND;
+    if (rc == BM_OK) {
+        const bm_mix_edit was = { (uint8_t)kind, (uint8_t)param, strip_id, bus_id, 0.0f };
+        edit_now_locked(a, &was, false);
+        mix_changed_locked(a);
+        emit_take_param_locked(a, (uint8_t)kind, slot, strip_id, (uint8_t)param, send, bus_id, 0);
+    }
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
+int bm_app_take_reset(bm_app *a)
+{
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    mix_follow_locked(a);
+    int rc = BM_OK;
+    if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
+    else if (a->mix_dir[0] == '\0') rc = BM_ERR_NOT_FOUND;
+    else if (a->mix.n) {
+        for (uint32_t i = 0; i < a->mix.n; i++) edit_now_locked(a, &a->mix.edit[i], false);
+        a->mix.n = 0;
+        mix_changed_locked(a);
+        emit_type_locked(a, BM_APP_EVT_TAKE_MIX);
+    }
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
 /* ------------------------------------------------------------------------
  * Sessions
  * --------------------------------------------------------------------- */
@@ -2334,6 +2565,7 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
             const bool restart = a->running &&
                                  next.settings.sample_rate != a->model.settings.sample_rate;
             if (restart) engine_stop_locked(a);
+            mix_forget_locked(a);
             /* The previous session's take must not stay open for Play. */
             if (a->playback) bm_playback_close(a->playback);
             /* Not the strips: a controller may have moved one meanwhile. */
@@ -2390,6 +2622,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
                 autosave_locked(a, "before the other one was opened");
             const bool was_running = a->running;
             if (was_running) engine_stop_locked(a);
+            mix_forget_locked(a);
             loaded->revision = a->model.revision + 1;
             if (a->playback) bm_playback_close(a->playback);
             a->open_take = 0;
@@ -2440,6 +2673,7 @@ int bm_app_session_close(bm_app *a)
         rc = BM_ERR_STATE;
     } else if (a->model.session_dir[0]) {
         autosave_locked(a, "when it was closed");
+        mix_forget_locked(a);
         if (a->playback) bm_playback_close(a->playback);
         a->open_take = 0;
         a->model.session_dir[0] = '\0';
@@ -2542,6 +2776,8 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
 {
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
+    mix_follow_locked(a);
+    if (a->mix_unsaved && bm_time_ns() >= a->mix_save_ns) mix_save_locked(a);
 
     int n = 0;
     bm_mutex_lock(a->evlock);
@@ -2552,7 +2788,9 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
         uint32_t keep = 0;
         for (uint32_t i = 0; i < a->ev_count; i++) {
             const bm_app_event ev = a->evq[(a->ev_head + i) % APP_EVENT_QUEUE];
-            if (ev.type != BM_APP_EVT_PARAM)
+            if (ev.type == BM_APP_EVT_TAKE_PARAM)
+                a->ev_lost |= 1u << BM_APP_EVT_TAKE_MIX;
+            else if (ev.type != BM_APP_EVT_PARAM)
                 a->evq[(a->ev_head + keep++) % APP_EVENT_QUEUE] = ev;
         }
         a->ev_count = keep;
@@ -2562,8 +2800,10 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
          * none all the same, it is made good here: each of these means
          * "ask for it again", and carries nothing that could be lost.  (A
          * notice that found no room is in the daemon's log.) */
+        if (a->ev_lost & (1u << BM_APP_EVT_TAKE_PARAM)) a->ev_lost |= 1u << BM_APP_EVT_TAKE_MIX;
         static const bm_app_event_type again[] = { BM_APP_EVT_TRANSPORT, BM_APP_EVT_MIDI,
-                                                   BM_APP_EVT_TAKES, BM_APP_EVT_DEVICES };
+                                                   BM_APP_EVT_TAKES, BM_APP_EVT_DEVICES,
+                                                   BM_APP_EVT_TAKE_MIX };
         for (size_t i = 0; i < BM_ARRAY_LEN(again) && n < max; i++) {
             if (!(a->ev_lost & (1u << again[i]))) continue;
             memset(&out[n], 0, sizeof out[n]);

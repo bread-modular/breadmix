@@ -65,13 +65,17 @@ export class Controls {
 
   // Called by this page's own controls.
   set(key, v, from) {
+    if (!this.store.canSet(key)) return;
     this.client.set(key, v);
+    from?.node?.classList.toggle("edited", this.store.isEdited(key));
     for (const view of this.views.get(key) || []) if (view !== from) this.#render(view, true);
   }
 
   #render(view, atOnce) {
     const v = this.store.value(view.key);
     if (v === undefined) return;
+    view.node?.classList.toggle("edited", this.store.isEdited(view.key));
+    view.lock?.(!this.store.canSet(view.key));
     if (view.glide && view.norm) {
       const n = view.norm(v);
       view.value?.(v);
@@ -134,9 +138,10 @@ export class Controls {
       client.hold(key);
       node.classList.add("held");
       const second = e.timeStamp - lastTap < 350 && Math.hypot(e.clientX - tapX, e.clientY - tapY) < 12;
+      const { mode } = store;                      // the mix under the hand: the page may change to the other
       let lastY = e.clientY, n = s.norm(store.value(key)), still = e.pointerType !== "mouse", moved = false, v = store.value(key);
       const move = (ev) => {
-        if (ev.pointerId !== active) return;
+        if (ev.pointerId !== active || store.mode !== mode) return;
         if (still) { if (Math.abs(ev.clientY - e.clientY) < TOUCH_SLOP) return; still = false; lastY = ev.clientY; }
         if (ev.clientY === lastY) return;
         moved = true;
@@ -304,6 +309,7 @@ export class Controls {
     b.type = "button";
     b.title = title;
     const view = {
+      lock: (off) => { b.disabled = off; },
       show: (v) => {
         b.classList.toggle("on", v !== 0);
         b.setAttribute("aria-pressed", v !== 0);
@@ -327,7 +333,7 @@ export class Controls {
       box.append(b);
       return b;
     });
-    const view = { show: (v) => buttons.forEach((b, i) => { b.classList.toggle("sel", i === v); b.setAttribute("aria-pressed", i === v); }) };
+    const view = { lock: (off) => buttons.forEach((b) => { b.disabled = off; }), show: (v) => buttons.forEach((b, i) => { b.classList.toggle("sel", i === v); b.setAttribute("aria-pressed", i === v); }) };
     this.bind(key, box, view);
     return { node: box, view };
   }

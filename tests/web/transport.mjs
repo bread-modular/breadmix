@@ -1,6 +1,6 @@
 // The transport of the top bar against a real daemon (dummy backend, real time), in headless
-// Firefox: play, stop, seek and type a position in a session of two takes; a fader that follows
-// the take's automation, and one that the user takes over; Record, where the daemon can.
+// Firefox: play, stop, seek and type a position in a session of two takes; the take's automation
+// is heard and the mixer's fader stays the user's; Record, where the daemon can.
 //
 // The two takes are written here (take.json, 24-bit WAVE files, automation.bmal as
 // docs/SESSION_FORMAT.md has them), so the test does not depend on the capture side.
@@ -10,7 +10,7 @@
 // BREADMIXD=... picks the daemon (default build/breadmixd), FIREFOX=... the browser.
 // Exit status 0 only if every check passed and the console stayed free of errors and warnings.
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -100,6 +100,12 @@ const state = (s, ms = 5000) => f.until(`breadmix.store.transport.state === "${s
 let id = 0;
 const gain = () => f.eval(`breadmix.store.values.get("track:${id}:gain")`);
 const frame = () => f.eval("breadmix.transport.frame");
+// What track 1's fader does to the sound, dB, with the take frame it was measured at: the level after
+// the fader against the level before it, 3 dB of which are the pan law.
+const heard = () => f.eval(`new Promise((done) => {
+  const m = breadmix.mixer, fr = m.frame;
+  m.frame = function (x) { m.frame = fr; fr.call(m, x); done([(Math.max(x.levels[2], x.levels[3]) - x.levels[0]) / 100 + 3.01, x.frame]); };
+})`);
 
 console.log(`${f.info.browserName} ${f.info.browserVersion} against breadmixd on port ${port}, screenshots in ${shots}`);
 try {
@@ -116,7 +122,7 @@ try {
     ok(await f.eval(`document.getElementById("play").disabled`), "Play is offered with no take");
   });
 
-  let length = 0;
+  let length = 0, mix = 0;                                             // mix: where the user has track 1's fader
   await step("a session with two takes: the bar lists them, one is chosen", async () => {
     const session = join(root, "web transport"), ids = await f.eval("breadmix.store.state.tracks.map((t) => t.id)");
     ok(await call("session.close") === "ok", "session.close");
@@ -129,40 +135,49 @@ try {
     ok(takes[0].length === Math.round(3.6 * RATE) && takes[1].pos === takes[0].length, JSON.stringify(takes));
     await f.eval(`(() => { const s = document.getElementById("take"); s.value = "1"; s.dispatchEvent(new Event("change")); })()`);
     await f.until("breadmix.store.transport.take === 1 && breadmix.store.transport.length > 0", "take 1 to be chosen");
+    await f.until(`document.body.classList.contains("takemode")`, "the take's mix on the page");
+    await f.click("#modeLive");
+    await f.until(`!document.body.classList.contains("takemode")`, "the live mix");
     const t = await tp();
     length = t.length;
     ok(t.state === "stopped" && t.frame === 0 && t.take_start === 0 && length === takes[0].length, JSON.stringify(t));
     ok(!(await f.eval(`document.getElementById("play").disabled`)), "Play is not offered");
   });
 
-  await step("Play: the clock and the line run, the fader follows the take, the end stops it", async () => {
-    ok(await call("param", { t: "track", id, p: "gain", v: -6 }) === "ok", "param");
+  await step("Play: the clock and the line run, the take's fader is heard, the mixer's stays, the end stops it", async () => {
+    await f.drag(`[data-map="track:${id}:gain"]`, 0, 40, { steps: 8 });
+    await sleep(120);
+    mix = await gain();
+    ok(mix < -3 && mix > -30, `the drag left the fader at ${mix}`);
     await f.click("#play");
     await state("playing");
     ok(await f.eval(`document.body.classList.contains("playing") && document.getElementById("rec").disabled`), "the bar does not show it");
     ok((await call("transport.record")) !== "ok", "a recording started during playback");
-    near(await gain(), 0, 0.01, "the fader at the start of the take (it stood at -6 dB)");
-    const now0 = await f.eval(`document.querySelector('[data-map="track:${id}:gain"]').getAttribute("aria-valuenow")`);
-    await f.until(`breadmix.store.values.get("track:${id}:gain") < -8`, "the fader to move", 4000);
-    const at = await frame(), g = await gain();
-    near(g, ramp(at / RATE), 2.5, `the fader at frame ${at}`);        // the page hears of the position 20 times a second
-    const now1 = await f.eval(`document.querySelector('[data-map="track:${id}:gain"]').getAttribute("aria-valuenow")`);
-    ok(Number(now1) < Number(now0), `the fader on the page: ${now0} -> ${now1}`);
+    const thumb = () => f.eval(`document.querySelector('[data-map="track:${id}:gain"]').getAttribute("aria-valuenow")`), now0 = await thumb();
+    await f.until(`breadmix.transport.frame > ${1.2 * RATE}`, "the position to run", 4000);
+    const [db, at] = await heard();
+    ok(db < -8, `the take's fader is heard at ${db} dB`);
+    near(db, ramp(at / RATE), 1.5, `what is heard at frame ${at}`);
+    near(await gain(), mix, 0.01, "the mixer's fader while the take plays");
+    ok(await thumb() === now0, `the fader on the page: ${now0} -> ${await thumb()}`);
     ok(await f.eval(`document.getElementById("seekFill").style.transform`) !== "scaleX(0.00000)", "the line");
     ok(await clock() !== "0:00:00.0", "the clock");
     await f.shot(join(shots, "transport-playing.png"));
     await state("stopped", 6000);
-    near(await gain(), -30, 0.01, "the fader at the end of the take");
+    near(await gain(), mix, 0.01, "the mixer's fader at the end of the take");
+    await sleep(150);
+    near((await heard())[0], mix, 0.3, "what is heard after the take");
   });
 
-  await step("a click on the line while stopped: position and faders of that place", async () => {
+  await step("a click on the line while stopped: the position moves and no fader does", async () => {
     const r = await f.eval(`(() => { const r = document.getElementById("seek").getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`);
     await f.click([Math.round(r[0] + r[2] * 0.4), Math.round(r[1] + r[3] / 2)]);
     await f.until(`breadmix.store.transport.frame > 0 && breadmix.store.transport.frame < ${length - 10}`, "the position to move");
     const t = await tp();
     ok(t.state === "stopped", t.state);
     near(t.frame, 0.4 * length, 0.01 * length, "frame");
-    await f.until(`Math.abs(breadmix.store.values.get("track:${id}:gain") - (${ramp(t.frame / RATE)})) < 0.2`, `the fader to stand at ${ramp(t.frame / RATE)} dB`);
+    await sleep(150);
+    near(await gain(), mix, 0.01, "the fader");
     ok((await clock()).startsWith("0:00:01"), `the clock shows ${await clock()}`);
   });
 
@@ -171,7 +186,6 @@ try {
     await f.type("0:02");
     await f.key("Enter");
     await f.until(`breadmix.store.transport.frame === ${2 * RATE}`, "the position 0:02");
-    near(await gain(), ramp(2), 0.2, "the fader at 0:02");
     await f.click("#play");
     await state("playing");
     await f.until(`breadmix.transport.frame > ${2.3 * RATE}`, "the position to run");
@@ -180,31 +194,61 @@ try {
     await f.until(`breadmix.store.transport.frame !== ${2 * RATE}`, "the place where it stopped", 2000).catch(() => {});
     const t = await tp();
     ok(t.frame > 2.3 * RATE && t.frame < length, `stopped at ${t.frame}`);
-    near(await gain(), ramp(t.frame / RATE), 0.5, "the fader where it stopped");
+    near(await gain(), mix, 0.01, "the fader where it stopped");
     await f.click("#toStart");
     await f.until("breadmix.store.transport.frame === 0", "the start");
-    near(await gain(), 0, 0.01, "the fader at the start");
+    near(await gain(), mix, 0.01, "the fader at the start");
   });
 
-  await step("a fader that is taken while it is replayed stays with the user; a seek gives it back", async () => {
+  await step("a fader moved during a play: shown at once, heard after the stop", async () => {
     await f.click("#play");
     await state("playing");
-    await f.until(`breadmix.store.values.get("track:${id}:gain") < -3`, "the fader to move", 4000);
+    await f.until(`breadmix.transport.frame > ${0.7 * RATE}`, "the position to run", 4000);
     await f.drag(`[data-map="track:${id}:gain"]`, 0, -60, { steps: 8 });
     await sleep(120);
     const mine = await gain();
-    ok(mine > -3, `the drag left it at ${mine}`);
-    await sleep(700);
+    ok(mine > mix + 3, `the drag left it at ${mine}`);
+    const [db, at] = await heard();
+    near(db, ramp(at / RATE), 1.5, `what is heard at frame ${at}, after the drag`);
     ok((await tp()).state === "playing", "no longer playing");
-    near(await gain(), mine, 0.01, "the fader 0.7 s after the user let go");
+    near(await gain(), mine, 0.01, "the fader on the page");
     await f.click("#stop");
     await state("stopped");
+    await sleep(200);
     near(await gain(), mine, 0.01, "the fader after Stop");
-    await f.eval(`document.getElementById("seek").focus()`);
-    await f.key("End");
-    await f.until(`breadmix.store.transport.frame === ${length}`, "the end");
-    // the stop may still be fading out: the take's values come when the engine stands still
-    await f.until(`Math.abs(breadmix.store.values.get("track:${id}:gain") + 30) < 0.01`, "the fader at the take's value after a seek to the end", 1000);
+    near((await heard())[0], mine, 0.3, "what is heard after Stop");
+  });
+
+  await step("TAKE: the fader shows the take, an edit is heard in it and not live, and is kept", async () => {
+    const live = await gain(), shown = () => f.eval(`breadmix.store.value("track:${id}:gain")`), key = `track:${id}:gain`;
+    ok(await call("transport.seek", { frame: 2 * RATE }) === "ok", "seek");
+    await f.click("#modeTake");
+    await f.until(`document.body.classList.contains("takemode") && Math.abs(breadmix.store.value("${key}") - ${ramp(2)}) < 0.5`, "the take's fader at 2 s");
+    await f.click("#toStart");
+    await f.until(`breadmix.store.value("${key}") === 0`, "the take's fader at the start");
+    await f.click("#play");
+    await state("playing");
+    await f.until(`breadmix.transport.frame > ${1.3 * RATE}`, "the position to run", 4000);
+    const at = await frame();
+    near(await shown(), ramp(at / RATE), 3, `the fader on the page at frame ${at}`);
+    await f.drag(`[data-map="${key}"]`, 0, -25, { steps: 6 });
+    await sleep(150);
+    const mine = await shown();
+    ok(await f.eval(`breadmix.store.edited.has("${key}")`), "not marked as changed");
+    near((await heard())[0], mine, 0.4, "what is heard of the edit");
+    near(await gain(), live, 0.01, "the live fader");
+    await f.shot(join(shots, "transport-take-mode.png"));
+    await state("stopped", 6000);
+    await sleep(200);
+    near((await heard())[0], live, 0.3, "what is heard after the take");
+    near(await shown(), mine, 0.01, "the edit after the take");
+    await sleep(700);
+    const file = JSON.parse(await readFile(join(root, "web transport", "takes", "0001", "mix.json"), "utf8"));
+    ok(file.edits.length === 1 && file.edits[0].id === id && Math.abs(file.edits[0].v - mine) < 0.01, JSON.stringify(file));
+    await f.click("#takeReset");
+    await f.until(`breadmix.store.edited.size === 0 && breadmix.store.value("${key}") === 0`, "the recorded mix");
+    await f.click("#modeLive");
+    near(await shown(), live, 0.01, "the live fader on the page");
   });
 
   await step("Space plays and stops; a seek beyond the end is the end", async () => {

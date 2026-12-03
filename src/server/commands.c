@@ -18,7 +18,8 @@
 /* What a command sends to the asking client after the ack. */
 enum {
     THEN_STATE = 1u << 0, THEN_TRANSPORT = 1u << 1, THEN_MIDI = 1u << 2, THEN_STATUS = 1u << 3,
-    THEN_DEVICES = 1u << 4, THEN_TAKES = 1u << 5, THEN_SESSIONS = 1u << 6, THEN_PONG = 1u << 7
+    THEN_DEVICES = 1u << 4, THEN_TAKES = 1u << 5, THEN_SESSIONS = 1u << 6, THEN_PONG = 1u << 7,
+    THEN_TAKE_MIX = 1u << 8
 };
 
 typedef struct cmd {
@@ -28,8 +29,10 @@ typedef struct cmd {
     uint32_t       id;          /* ack: "id" of a new strip; 0 = none */
     unsigned       then;
     char           text[160];   /* for the error message; "" = the usual */
-    /* cmd_param */
+    /* cmd_param, cmd_take_param */
     bool           clamped;
+    bool           take;        /* it was the take's ... */
+    float          take_value;  /* ... and has this value now */
     bm_strip_kind  kind;
     bm_param       param;
     uint32_t       strip_id, bus_id;
@@ -208,7 +211,8 @@ static int explain_device(cmd *k, int rc)
  * 5.1 Parameters
  * --------------------------------------------------------------------- */
 
-static int cmd_param(cmd *k)
+/* The target and "v", a value for it. */
+static int get_target_value(cmd *k, float *value)
 {
     int rc = get_target(k);
     if (rc != BM_OK) return rc;
@@ -220,8 +224,16 @@ static int cmd_param(cmd *k)
     else return explain(k, CMD_BAD_REQUEST, v ? "\"v\" is of the wrong type" : "\"v\" is missing");
 
     /* A float cannot hold every double; nothing sensible is that large. */
-    const float value = (float)(want < -1e6 ? -1e6 : want > 1e6 ? 1e6 : want);
-    k->clamped = bm_param_clamp(k->param, value) != value;
+    *value = (float)(want < -1e6 ? -1e6 : want > 1e6 ? 1e6 : want);
+    k->clamped = bm_param_clamp(k->param, *value) != *value;
+    return BM_OK;
+}
+
+static int cmd_param(cmd *k)
+{
+    float value;
+    int rc = get_target_value(k, &value);
+    if (rc != BM_OK) return rc;
     rc = bm_app_set_param(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
                           BM_ORIGIN_UI, k->c->id | (k->clamped ? BM_CLIENT_CLAMPED : 0));
     return explain_target(k, rc);
@@ -238,6 +250,14 @@ static void after_clamped_param(cmd *k)
     s->clamp_seen = false;
     bm_server_pump(s);
     if (s->clamp_seen) return;
+    if (k->take) {
+        const bm_take_value tv = { (uint8_t)k->kind, (uint8_t)k->param, BM_TAKE_EDITED,
+                                   k->strip_id, k->bus_id, k->take_value };
+        bm_msg_take_param(s, &tv);
+        bm_conn_send_json(s, k->c, (bm_topic){ BM_TOPIC_TAKE_PARAM, tv.strip_kind, tv.param,
+                                               tv.strip_id, tv.bus_id });
+        return;
+    }
 
     bm_app_get_model(s->app, s->model);
     const bm_model *m = s->model;
@@ -491,6 +511,45 @@ static int cmd_take_select(cmd *k)
     return explain_state(k, rc, false, false);
 }
 
+/* Why the take's mix cannot be changed. */
+static int explain_take_edit(cmd *k, int rc)
+{
+    if (rc == BM_ERR_STATE) return explain(k, rc, "not while recording");
+    if (rc == BM_ERR_NOT_FOUND) {
+        bm_app_get_take_mix(k->s->app, k->s->take);
+        if (k->s->take->take == 0) return explain(k, rc, "no take is selected");
+    }
+    if (rc == BM_ERR_INVALID && bm_param_applies(k->kind, k->param))
+        return explain(k, rc, "a take has no \"%s\"", bm_param_name((uint8_t)k->param));
+    return explain_target(k, rc);
+}
+
+static int cmd_take_param(cmd *k)
+{
+    float value;
+    int rc = get_target_value(k, &value);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_take_set_param(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
+                               k->c->id | (k->clamped ? BM_CLIENT_CLAMPED : 0));
+    k->take_value = bm_param_clamp(k->param, value);
+    k->take = true;
+    return explain_take_edit(k, rc);
+}
+
+/* One edit ("t", "id", "p", "bus"), or without a target all of them. */
+static int cmd_take_reset(cmd *k)
+{
+    if (!bm_json_get(k->msg, "t")) {
+        const int all = bm_app_take_reset(k->s->app);
+        if (all == BM_ERR_NOT_FOUND) return explain(k, all, "no take is selected");
+        return all == BM_ERR_STATE ? explain(k, all, "not while recording") : all;
+    }
+    int rc = get_target(k);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_take_reset_param(k->s->app, k->kind, k->strip_id, k->param, k->bus_id);
+    return explain_take_edit(k, rc);
+}
+
 static int cmd_take_export_midi(cmd *k)
 {
     uint32_t take;
@@ -694,7 +753,7 @@ static int cmd_session_close(cmd *k)
 
 static int cmd_state_get(cmd *k)
 {
-    k->then = THEN_STATE | THEN_TRANSPORT | THEN_MIDI | THEN_STATUS;
+    k->then = THEN_STATE | THEN_TRANSPORT | THEN_TAKE_MIX | THEN_MIDI | THEN_STATUS;
     return BM_OK;
 }
 
@@ -731,6 +790,8 @@ static const struct {
     { "transport.seek", cmd_transport_seek },
     { "transport.set", cmd_transport_set },
     { "take.select", cmd_take_select },
+    { "take.param", cmd_take_param },
+    { "take.reset", cmd_take_reset },
     { "take.export_midi", cmd_take_export_midi },
     { "take.delete", cmd_take_delete },
     { "take.cut", cmd_take_cut },
@@ -799,6 +860,10 @@ static void send_then(bm_server *s, bm_conn *c, unsigned then)
         bm_msg_transport(s, &t);
         bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_TRANSPORT, 0, 0, 0, 0 });
     }
+    if (then & THEN_TAKE_MIX) {
+        bm_msg_take_mix(s);
+        bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_TAKE_MIX, 0, 0, 0, 0 });
+    }
     if (then & THEN_MIDI) {
         bm_msg_midi(s);
         bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_MIDI, 0, 0, 0, 0 });
@@ -830,7 +895,8 @@ void bm_server_greet(bm_server *s, bm_conn *c)
     bm_server_pump(s);
     bm_msg_hello(s, c);
     bm_conn_send_json(s, c, no_topic);
-    send_then(s, c, THEN_STATE | THEN_TRANSPORT | THEN_MIDI | THEN_DEVICES | THEN_STATUS);
+    send_then(s, c, THEN_STATE | THEN_TRANSPORT | THEN_TAKE_MIX | THEN_MIDI | THEN_DEVICES |
+                        THEN_STATUS);
     c->greeted = true;
 }
 

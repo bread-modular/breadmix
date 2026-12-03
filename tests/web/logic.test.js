@@ -152,6 +152,42 @@ test("store: state, param, busy controls and conflicts", () => {
   s.apply({ op: "future.message", x: 1 });
 });
 
+test("store: the take's mix beside the live one", () => {
+  const s = new Store(), gain = "track:3:gain", mute = "track:3:mute", P3 = { t: "track", id: 3 };
+  s.apply(STATE(17));
+  assert.ok(P.isTakeKey(gain) && P.isTakeKey("track:3:send:1") && !P.isTakeKey("track:3:send_pre:1") && !P.isTakeKey("track:3:arm"));
+  const mix = { op: "take_mix", take: 1, values: [{ ...P3, p: "gain", v: -12, edited: false }, { ...P3, p: "mute", v: 1, edited: true }] };
+  assert.deepEqual(s.apply(mix).keys, []);                                        // LIVE shows nothing of it
+  assert.equal(s.value(gain), -3.5);
+  assert.equal(s.isEdited(mute), false);
+  assert.equal(s.wire(gain), gain);
+
+  s.mode = "take";
+  assert.equal(s.value(gain), -12);
+  assert.equal(s.value(mute), 1);
+  assert.equal(s.value("track:3:pan"), 0);                                        // the take has none: the live one
+  assert.deepEqual([s.isEdited(gain), s.isEdited(mute)], [false, true]);
+  assert.deepEqual([s.canSet(gain), s.canSet("track:3:arm"), s.wire(gain), s.wire("track:3:arm")], [true, false, `@${gain}`, "track:3:arm"]);
+  assert.deepEqual(s.apply({ op: "take_param", ...P3, p: "gain", v: -20, edited: false }).keys, [gain]);
+  assert.equal(s.value(gain), -20);
+  s.apply({ op: "param", ...P3, p: "gain", v: 6, src: "midi" });                    // a controller moves the live one
+  assert.equal(s.value(gain), -20);
+  s.setLocal(s.wire(gain), -1);
+  assert.deepEqual([s.value(gain), s.isEdited(gain)], [-1, true]);
+  s.isBusy = (k) => k === `@${gain}`;
+  s.apply(mix);
+  s.apply({ op: "take_param", ...P3, p: "gain", v: -30, edited: false });
+  assert.equal(s.value(gain), -1);                                                // not out of the hand
+  assert.ok(s.conflicts.has(`@${gain}`));
+  s.apply(STATE(18, 6));
+  assert.ok(s.conflicts.has(`@${gain}`));
+  s.isBusy = () => false;
+  s.apply({ op: "take_param", ...P3, p: "mute", v: null, edited: false });
+  assert.deepEqual([s.value(mute), s.isEdited(mute)], [0, false]);
+  s.mode = "live";
+  assert.equal(s.value(gain), 6);
+});
+
 // ---- the client against the mock daemon
 
 function join(server, extra = {}) {
@@ -209,6 +245,33 @@ test("client: a held control is not fought, and is right again after it was let 
     await until(() => a.store.value(key) === -25);                                // through state.get
     assert.ok(server.received.some((m) => m.op === "state.get"));
   } finally { a.client.stop(); server.destroy(); }
+});
+
+test("client: in the mode take the same control edits the take and leaves the live mix", async () => {
+  const server = new MockServer({ tracks: 4 }), a = join(server), b = join(server);
+  try {
+    await until(() => a.client.link === "synced" && b.client.link === "synced" && b.store.takeValues.size > 0);
+    const key = `track:${server.state.tracks[1].id}:gain`, live = server.state.tracks[1].gain;
+    a.store.mode = b.store.mode = "take";
+    a.client.hold(key);
+    a.client.set(key, -22);
+    a.client.release(key);
+    await until(() => b.store.value(key) === -22 && b.store.isEdited(key));
+    assert.equal(server.state.tracks[1].gain, live);
+    server.change(P.keyTarget(key), -33, "midi");                                 // live moves, the take does not
+    await until(() => b.store.values.get(key) === -33);
+    assert.equal(b.store.value(key), -22);
+    // a hand that is on the control when the page changes to the other mix does not stay there
+    a.client.hold(key);
+    a.client.letGo();
+    a.store.mode = "live";
+    a.client.release(key);
+    assert.equal(a.client.held.size, 0);
+    assert.equal(a.store.value(key), -33);
+    await a.client.call("take.reset");
+    await until(() => !b.store.isEdited(key) && b.store.value(key) !== -22);
+    await assert.rejects(a.client.call("take.param", { t: "track", id: server.state.tracks[1].id, p: "arm", v: 1 }), (e) => e.code === "invalid");
+  } finally { a.client.stop(); b.client.stop(); server.destroy(); }
 });
 
 test("client: reconnects and resynchronises everything", async () => {

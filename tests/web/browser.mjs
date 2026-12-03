@@ -228,10 +228,11 @@ try {
     await f.until(`!document.body.classList.contains("recording") && breadmix.store.takes.length === 4`);
     is(await f.eval(`document.getElementById("take").value`), "4", "the new take is selected");
   });
-  await step("play: take list, seek line, typed position, automation on the faders, stop", async () => {
+  await step("play: take list, seek line, typed position, the faders stay, stop", async () => {
     await f.click('.tab[data-tab="session"]');
     await f.click("#takeList .take:nth-child(3) .slotrow");                        // newest first: take 2
-    await f.until("breadmix.store.transport.take === 2 && !document.getElementById('arrange').hidden", "take 2, shown in the arrangement view");
+    await f.until(`breadmix.store.transport.take === 2 && document.body.classList.contains("takemode") && !document.getElementById("arrange").hidden`, "take 2 and its mix, in the arrangement view");
+    await f.click("#modeLive");
     await f.click("#viewMixer");
     ok(await f.eval("document.getElementById('take').offsetParent === null"), "choosing a take is nothing for the mixer view");
     const len = await f.eval("breadmix.store.transport.length"), r = await f.eval(`document.getElementById("seek").getBoundingClientRect()`);
@@ -243,7 +244,7 @@ try {
     await f.until(`document.body.classList.contains("playing")`);
     const a = await f.eval(`breadmix.store.value("track:${await id(0)}:gain")`);
     await sleep(700);
-    ok(a !== await f.eval(`breadmix.store.value("track:${await id(0)}:gain")`), "faders follow the automation");
+    ok(a === await f.eval(`breadmix.store.value("track:${await id(0)}:gain")`), "a fader of the mixer moved with the take");
     ok((await f.eval(`document.getElementById("time").textContent`)).startsWith("1:02:0"), "clock");
     await f.shot(join(shots, "playing.png"));
     await f.click("#auto"); await f.until("breadmix.mock.tr.automation === false");
@@ -252,6 +253,66 @@ try {
     await f.until("breadmix.store.transport.take === 3");
     await f.click("#play");
     await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("44100"))`, "a take of another rate is refused");
+    await f.click("#auto"); await f.until("breadmix.mock.tr.automation === true");
+    await f.click("#modeLive");
+  });
+  await step("LIVE / TAKE: the take's mix moves and is edited, the live one stays; back to recorded", async () => {
+    const g = `track:${await id(1)}:gain`, m = `track:${await id(1)}:mute`, sel = await ctl(1, "gain"), mute = await ctl(1, "mute");
+    const on = `document.querySelector('${mute}').classList.contains("on")`, thumb = `document.querySelector('${sel} .fthumb').style.transform`, live = await daemon("tracks[1].gain"), liveMute = await daemon("tracks[1].mute");
+    const text = (n) => f.eval(`document.getElementById("${n}").textContent`);
+    await f.click("#takeList .take:nth-child(3) .slotrow");
+    await f.until(`document.body.classList.contains("takemode") && breadmix.store.transport.take === 2`, "the take's mix");
+    await f.click("#viewMixer");
+    is([await text("modeTake"), await text("takeBarText"), await f.eval(`document.getElementById("takeReset").disabled`)], ["TAKE 2", "Take 2: the recorded mix", true], "the bar");
+    await shows(`[...document.querySelectorAll("#tracks .mb.arm, #tracks .mb.mst, #tracks .mb.pre")].every((b) => b.disabled) && !document.querySelector('${mute}').disabled`, true, "what a take does not have is locked");
+    await f.click("#play");
+    await f.until(`document.body.classList.contains("playing")`);
+    await sleep(200);
+    const a = await f.eval(thumb);
+    await sleep(700);
+    ok(a !== await f.eval(thumb), "the take's fader does not move");
+    await f.click(mute);
+    await f.until(`breadmix.mock.edits.get(2).get("${m}") === 1 && ${on}`, "the take's mute");
+    is([await daemon("tracks[1].mute"), await daemon("tracks[1].gain")], [liveMute, live], "the live strip");
+    await f.drag(sel, 0, -30, { steps: 10 });
+    await sleep(120);
+    const mine = await f.eval(`breadmix.mock.edits.get(2).get("${g}")`), b = await f.eval(thumb);
+    ok(typeof mine === "number", "the take's fader was not set");
+    await sleep(500);
+    await shows(`[${thumb}, breadmix.store.value("${g}")]`, [b, mine], "an edited fader stays where it was put");
+    is(await text("takeBarText"), "Take 2: 2 changes to the recorded mix", "the bar");
+    await shows(`document.querySelector('${sel}').classList.contains("edited") && document.querySelector('${mute}').classList.contains("edited")`, true, "the marks");
+    await f.shot(join(shots, "take-mode.png"));
+    await f.eval(`breadmix.mock.change({ t: "track", id: ${await id(1)}, p: "gain" }, -41)`);
+    await sleep(100);
+    is(await f.eval(`breadmix.store.value("${g}")`), mine, "a controller moved the take");
+    await f.eval("document.activeElement?.blur()");
+    await f.key("t");
+    await f.until(`!document.body.classList.contains("takemode") && breadmix.store.value("${g}") === -41`, "LIVE");
+    await shows(`[${on}, document.getElementById("takeBar").hidden, document.querySelectorAll(".edited").length]`, [liveMute, true, 0], "LIVE");
+    await f.click("#modeTake");
+    await f.until(on, "the take's mute again");
+    await f.click(sel, { button: 2 });
+    await f.eval(`[...document.querySelectorAll(".popover .mitem")].find((b) => b.textContent === "Back to the recorded value").click()`);
+    await f.until(`!breadmix.mock.edits.get(2).has("${g}") && !document.querySelector('${sel}').classList.contains("edited")`, "one change taken back");
+    await f.click("#takeReset");
+    await f.until(`breadmix.mock.edits.get(2).size === 0 && !(${on})`, "all taken back");
+    await f.click("#stop"); await f.until("breadmix.store.transport.state === 'stopped'");
+    // a recording is of the live mix
+    await f.click("#rec");
+    await f.until(`document.body.classList.contains("recording") && !document.body.classList.contains("takemode") && document.getElementById("modeTake").disabled`, "LIVE while recording");
+    await f.click("#stop"); await f.until("breadmix.store.transport.state === 'stopped'");
+    await f.click("#viewArrange");
+    await f.until("breadmix.arrange.rows.length > 0 && breadmix.arrange.store.layout.takes.length > 2", "the arrangement");
+    await sleep(300);
+    const at = await f.eval(`(() => { const a = breadmix.arrange, r = document.getElementById("arrView").getBoundingClientRect(); return [Math.round(r.x + a.win.x(a.length / 2)), Math.round(r.y + 20)]; })()`);
+    await f.click(at, { button: 2 });
+    ok(!(await f.eval(`document.body.classList.contains("takemode")`)), "the right button changes the mode");
+    await f.key("Escape");
+    await f.click(at);
+    await f.until(`document.body.classList.contains("takemode") && breadmix.arrange.sel.ids().length === 1`, "a click on a clip selects it and opens the take");
+    await f.click("#modeLive");
+    await f.click("#viewMixer");
   });
 
   await step("audio panel: cards, clock master, rate, block; a refused change keeps the draft", async () => {

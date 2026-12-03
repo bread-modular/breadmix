@@ -6,7 +6,7 @@
 //
 // Nothing here may be imported by the rest of the page except through main.js's mock switch.
 
-import { PROTO, PARAMS, encodeMeters, keyTarget, paramKey, peakToLevel, stateValues } from "./protocol.js";
+import { PROTO, PARAMS, encodeMeters, isTakeKey, keyTarget, paramKey, peakToLevel, stateValues } from "./protocol.js";
 import { DEFAULT_LIMITS, Taper, clamp } from "./levels.js";
 import { mockFetch } from "./mock_arrange.js";
 
@@ -68,6 +68,7 @@ export class MockServer {
       { take: 3, start_ms: Date.now() - 3 * 3600e3, length: 44100 * 61, sample_rate: 44100, tracks: 2, recording: false, recovered: false },
     ] : [];
     this.tr = { state: "stopped", frame: 0, take: session ? 2 : 0, length: session ? this.takes[1].length : 0, recording_take: 0, automation: true };
+    this.edits = new Map();                 // take -> Map(key -> value): changes to its mix
     this.sessions = [
       { name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, mtime_ms: Date.now() - 3 * 3600e3 },
       { name: "Album sketches", dir: `${ROOT}/Album sketches`, mtime_ms: Date.now() - 9 * 86400e3 },
@@ -106,7 +107,7 @@ export class MockServer {
   fetch(path) { return new Promise((r) => setTimeout(() => r(mockFetch(this, path)), 3)); }
 
   // What was deleted inside a take (take.cut): { cuts: [{ from, to, tracks }], applied }
-  #edits(n) {
+  #cuts(n) {
     if (this.tr.state === "recording") throw new Fail("state", "not while recording");
     const t = this.takes.find((x) => x.take === n);
     if (!t) throw new Fail("not_found", `there is no take ${n}`);
@@ -122,6 +123,7 @@ export class MockServer {
   #sendAll(sock) {
     this.#send(sock, this.state);
     this.#send(sock, this.#transport());
+    this.#send(sock, this.#takeMix());
     this.#send(sock, this.#midi());
     this.#send(sock, { op: "devices", audio: CARDS, midi: PORTS });
     this.#send(sock, this.#status());
@@ -148,6 +150,32 @@ export class MockServer {
   // ---- messages
 
   #transport() { return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate }; }
+  // The mix of the selected take: an invented recording (#recorded) and the edits.
+  #takeMix() {
+    const edits = this.#edits(), keys = new Set([...edits.keys(), ...(this.tr.take ? stateValues(this.state).keys() : [])].filter(isTakeKey));
+    const values = [...keys].map((k) => this.#takeValue(k, edits)).filter((x) => x.v !== null);
+    this.sentTake = new Map(values.map((x) => [paramKey(x), x.v]));
+    return { op: "take_mix", take: this.tr.take, values };
+  }
+  #edits() { const n = this.tr.take; if (!this.edits.has(n)) this.edits.set(n, new Map()); return this.edits.get(n); }
+  #takeValue(key, edits = this.#edits()) { const edited = edits.has(key); return { ...keyTarget(key), v: edited ? edits.get(key) : this.#recorded(key), edited }; }
+  // The first four faders ride slowly, the fourth track's mute toggles; every other fader of a
+  // strip stood at 0 dB.  Pans and sends were not recorded: they are the live mixer's.
+  #recorded(key) {
+    const m = keyTarget(key), i = m.t === "track" ? this.state.tracks.findIndex((t) => t.id === m.id) : -1, s = this.tr.frame / this.state.engine.sample_rate;
+    if (!this.tr.take || (m.t === "track" && i < 0)) return null;
+    if (m.p === "gain") return i >= 0 && i < 4 ? Math.round(100 * (-14 + 12 * Math.sin(s * (0.8 + 0.3 * i) + i))) / 100 : 0;
+    if (m.p === "mute") return i === 3 ? Math.floor(s / 3) % 2 : 0;
+    return m.p === "solo" ? 0 : null;
+  }
+  #replay() {
+    for (const [key, old] of this.sentTake) {
+      const x = this.#takeValue(key);
+      if (x.edited || x.v === old) continue;
+      this.sentTake.set(key, x.v);
+      this.#broadcast({ op: "take_param", ...x });
+    }
+  }
   #midi() { return { op: "midi", learn: this.learn, mappings: this.mappings }; }
   #changed() { this.state.rev++; this.#broadcast(copy(this.state)); }
   #notice(level, msg) { this.#broadcast({ op: "notice", level, msg }); }
@@ -179,14 +207,14 @@ export class MockServer {
     if (this.tr.state !== "stopped") this.tr.frame += dt * e.sample_rate;
     if (this.tr.state === "playing") {
       if (this.tr.frame >= this.tr.length) { this.#stop(); return; }
-      if (this.tr.automation) this.#automate();
+      if (this.tr.automation) this.#replay();
     }
     if (this.tr.state === "recording") this.freeBytes -= dt * e.sample_rate * 3 * this.state.tracks.filter((x) => x.arm).length;
     const { tracks, buses, master } = this.state, gain = (db) => (db <= -60 ? 0 : Math.pow(10, db / 20));
     const levels = new Int16Array(4 * tracks.length + 2 * buses.length + 2), busSum = buses.map(() => 0);
-    const solo = tracks.some((x) => x.solo);
+    const heard = tracks.map((x) => this.#heard(x)), solo = heard.some((x) => x.solo);
     let sum = 0, k = 0;
-    tracks.forEach((s, i) => {
+    heard.forEach((s, i) => {
       const beat = 0.5 + 0.5 * Math.abs(Math.sin(t * (1.1 + (i % 7) * 0.37) + i)) ** 6, hit = Math.random() < 0.004 ? 1.6 : 1;
       const dead = !s.input.device && s.source === "live";
       const amp = dead ? 0 : Math.min(1, beat * (0.25 + ((i * 7) % 10) / 14) * (0.8 + 0.2 * Math.random()) * hit);
@@ -214,12 +242,12 @@ export class MockServer {
     for (const c of this.clients) if (c.readyState === 1) c.onmessage?.({ data: frame.slice(0) });
   }
 
-  // "Recorded" moves: the first four faders ride slowly, the fourth track's mute toggles.
-  #automate() {
-    const s = this.tr.frame / this.state.engine.sample_rate;
-    this.state.tracks.slice(0, 4).forEach((x, i) => this.change({ t: "track", id: x.id, p: "gain" }, -14 + 12 * Math.sin(s * (0.8 + 0.3 * i) + i), "auto"));
-    const t4 = this.state.tracks[3];
-    if (t4) this.change({ t: "track", id: t4.id, p: "mute" }, Math.floor(s / 3) % 2, "auto");
+  // The strip as it sounds.  While a take plays with its automation that is the take's mix.  The
+  // strip itself stays the user's.
+  #heard(x) {
+    if (this.tr.state !== "playing" || !this.tr.automation) return x;
+    const of = (p) => this.#takeValue(`track:${x.id}:${p}`).v;
+    return { ...x, gain: of("gain"), pan: of("pan") ?? x.pan, mute: !!of("mute"), solo: !!of("solo") };
   }
 
   // Sets a value the way the daemon does; also the test hook for "a controller moved".
@@ -315,12 +343,13 @@ export class MockServer {
       Object.assign(this.tr, { take, length, frame: 0, recording_take: 0 });
     }
     this.#broadcast(this.#transport());
+    this.#broadcast(this.#takeMix());
     if (was === "recording") this.#broadcast({ op: "takes", takes: this.takes });
   }
 
   ops = {
     "ping": (m, c) => { this.#send(c, { op: "pong", t: m.t }); },
-    "state.get": (m, c) => { this.#send(c, this.state); this.#send(c, this.#transport()); this.#send(c, this.#midi()); this.#send(c, this.#status()); },
+    "state.get": (m, c) => { this.#send(c, this.state); this.#send(c, this.#transport()); this.#send(c, this.#takeMix()); this.#send(c, this.#midi()); this.#send(c, this.#status()); },
     "param": (m, c) => {
       if (typeof m.v !== "number" && typeof m.v !== "boolean") throw new Fail("bad_request", "v must be a number");
       this.change(m, m.v, "ui", c);
@@ -400,6 +429,7 @@ export class MockServer {
       if (!this.tr.take) throw new Fail("not_found", "no take is selected");
       this.tr.frame = clamp(m.frame, 0, this.tr.length);
       this.#broadcast(this.#transport());
+      this.#broadcast(this.#takeMix());
     },
     "transport.set": (m) => { this.tr.automation = !!m.automation; this.#broadcast(this.#transport()); },
     "take.select": (m) => {
@@ -408,6 +438,23 @@ export class MockServer {
       if (!t) throw new Fail("not_found", `no take ${m.take}`);
       Object.assign(this.tr, { take: t.take, length: t.length, frame: 0 });
       this.#broadcast(this.#transport());
+      this.#broadcast(this.#takeMix());
+    },
+    "take.param": (m, c) => {
+      this.#noRec();
+      const key = paramKey(m), p = m.p;
+      if (!this.tr.take) throw new Fail("not_found", "no take is selected");
+      if (!stateValues(this.state).has(key)) throw new Fail("not_found", "no such control");
+      if (!isTakeKey(key)) throw new Fail("invalid", `a take has no "${p}"`);
+      const v = p === "gain" || p === "send" ? clamp(Number(m.v), -60, 12) : p === "pan" ? clamp(Number(m.v), -1, 1) : m.v ? 1 : 0;
+      this.#edits().set(key, v);
+      this.#broadcast({ op: "take_param", ...this.#takeValue(key) }, v === Number(m.v) ? c : null);
+    },
+    "take.reset": (m) => {
+      this.#noRec();
+      if (!m.t) { this.#edits().clear(); this.#broadcast(this.#takeMix()); return; }
+      if (!this.#edits().delete(paramKey(m))) throw new Fail("not_found", "it is not changed");
+      this.#broadcast({ op: "take_param", ...this.#takeValue(paramKey(m)) });
     },
     "take.export_midi": () => {},
     "take.delete": (m) => {
@@ -417,12 +464,14 @@ export class MockServer {
       this.takes.splice(i, 1);
       const t = this.takes[Math.min(i, this.takes.length - 1)];
       if (this.tr.take === m.take) Object.assign(this.tr, { take: t?.take ?? 0, length: t?.length ?? 0, frame: 0 });
+      this.edits.delete(m.take);
       this.#broadcast({ op: "takes", takes: this.takes });
       this.#broadcast(this.#transport());
+      this.#broadcast(this.#takeMix());
     },
-    "take.cut": (m) => { const e = this.#edits(m.take); e.cuts = [...e.cuts.slice(0, e.applied), { from: m.from, to: m.to, tracks: m.tracks }]; e.applied++; this.#edited(); },
-    "take.undo": (m) => { const e = this.#edits(m.take); if (!e.applied) throw new Fail("not_found", "nothing to undo"); e.applied--; this.#edited(); },
-    "take.redo": (m) => { const e = this.#edits(m.take); if (e.applied === e.cuts.length) throw new Fail("not_found", "nothing to redo"); e.applied++; this.#edited(); },
+    "take.cut": (m) => { const e = this.#cuts(m.take); e.cuts = [...e.cuts.slice(0, e.applied), { from: m.from, to: m.to, tracks: m.tracks }]; e.applied++; this.#edited(); },
+    "take.undo": (m) => { const e = this.#cuts(m.take); if (!e.applied) throw new Fail("not_found", "nothing to undo"); e.applied--; this.#edited(); },
+    "take.redo": (m) => { const e = this.#cuts(m.take); if (e.applied === e.cuts.length) throw new Fail("not_found", "nothing to redo"); e.applied++; this.#edited(); },
     "takes.get": (m, c) => { this.#send(c, { op: "takes", takes: this.takes }); },
 
     "midi.learn": (m) => {
@@ -455,9 +504,11 @@ export class MockServer {
       if (m.bit_depth) this.state.engine.bit_depth = m.bit_depth;
       this.takes = [];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      this.edits.clear();
       this.#changed();
       this.#broadcast({ op: "takes", takes: this.takes });
       this.#broadcast(this.#transport());
+      this.#broadcast(this.#takeMix());
     },
     "session.open": (m) => {
       this.#stopped();
@@ -466,9 +517,11 @@ export class MockServer {
       this.state.session = { open: true, name: s.name, dir: s.dir };
       this.takes = [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
       Object.assign(this.tr, { take: 1, length: this.takes[0].length, frame: 0 });
+      this.edits.clear();
       this.#changed();
       this.#broadcast(this.#midi());
       this.#broadcast(this.#transport());
+      this.#broadcast(this.#takeMix());
       this.#broadcast({ op: "takes", takes: this.takes });
       this.#notice("warning", "Take 1 was cut short by a crash and has been repaired");
     },
@@ -478,9 +531,11 @@ export class MockServer {
       this.state.session = { open: false, name: "", dir: "" };
       this.takes = [];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0 });
+      this.edits.clear();
       this.#changed();
       this.#broadcast({ op: "takes", takes: [] });
       this.#broadcast(this.#transport());
+      this.#broadcast(this.#takeMix());
     },
   };
 }
