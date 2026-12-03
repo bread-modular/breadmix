@@ -1,29 +1,48 @@
 /*
  * bm_mixer.h - the mixer engine: strips, sends, buses, master, meters.
  *
- * OWNER: phase (b).  Implementation in src/mixer/, tests in
- * tests/test_mixer*.c.  Phase 1 ships a stub (silent outputs).
+ * OWNER: phase (b).  Implementation in src/mixer/mixer.c, tests in
+ * tests/test_mixer*.c.
  *
  * The signatures marked GLUE are called by src/engine/engine.c on the
  * realtime thread and must keep their shape; anything else may be added.
  *
  * The mixer knows nothing about devices, files or transport.  Each block
  * the engine hands it one source buffer per track channel (live input or
- * recorded take, already chosen) and two output buffers.  The graph:
+ * recorded take, already chosen) and two output buffers.  The graph
+ * (docs/ARCHITECTURE.md, section 5, has every rule):
  *
- *   track t:  in -> inserts -> mute/solo -> fader -> pan --+--> master sum
- *                                   |                      |   (if to_master)
- *                                   +- pre-fader send k    +--> post-fader
- *                                      (after mute)             send k
- *                                                 sends k --> bus k sum
- *   bus k:    sum -> inserts -> mute/solo -> fader -> balance --> master sum
+ *   track t:  in -> inserts -+-> direct gate -> fader -> pan -+-> master sum
+ *                            |                                |  (if to_master)
+ *                            |               send gate k <----+  post-fader
+ *                            +-> send gate k (pre-fader) -+   |  send k
+ *                                                         v   v
+ *   bus k:    sum of sends k -> inserts -> mute/solo -> fader -> balance
+ *                                                         --> master sum
  *   master:   sum -> inserts -> mute -> fader --> out_left, out_right
  *
- * Details that phase (b) implements and docs/ARCHITECTURE.md specifies:
- * constant-power pan (-3 dB centre) for mono tracks, balance for stereo;
- * solo-in-place among tracks and, separately, among buses; every gain
- * change is ramped (no zipper noise, no clicks on mute); peaks for the
- * meters.
+ * - The source buffers are never written: the mixer copies each one before
+ *   the inserts, so what the engine gives the recorder (the same buffers)
+ *   is untouched by anything the mixer does.
+ * - Pan: constant power for a mono track (L = cos, R = sin of
+ *   (pan + 1) * pi / 4; -3 dB at centre), balance for a stereo track and a
+ *   bus.
+ * - Solo is solo-in-place and additive.  With nothing soloed everything is
+ *   heard.  Otherwise a soloed track is heard directly and through every
+ *   bus, a soloed bus is heard with everything that feeds it, and nothing
+ *   else is: an unsoloed track's direct output is silent, and its send to
+ *   bus k passes only if bus k is soloed.  Mute always wins.
+ * - Every gain coefficient is a per-sample linear ramp from its old to its
+ *   new value: BM_MIX_RAMP_MS for fader, pan, send level, send mode and
+ *   to_master, BM_MIX_RAMP_FAST_MS for mute and solo.  A strip that is
+ *   switched on fades in the same way, a strip switched off fades out.
+ * - A change stamped with a frame starts its ramp on exactly that sample,
+ *   whatever the block size.
+ * - Meters: peak, RMS and clip count of every strip.
+ * - Signals below BM_MIX_FLOOR, above BM_MIX_CEIL or not a number are
+ *   silence: each strip's input (after its inserts) maps them to 0.  That
+ *   keeps denormals and NaN out of the whole graph without touching the
+ *   floating-point mode, and changes no sample of a real signal.
  */
 #ifndef BREADMIX_BM_MIXER_H
 #define BREADMIX_BM_MIXER_H
@@ -35,6 +54,17 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Ramp times (docs/ARCHITECTURE.md, section 5). */
+#define BM_MIX_RAMP_MS       20u    /* fader, pan, send, send mode, to_master */
+#define BM_MIX_RAMP_FAST_MS  10u    /* mute, solo, strip switched on or off */
+
+/* What counts as a signal (see the top of this file). */
+#define BM_MIX_FLOOR  1e-15f        /* -300 dBFS */
+#define BM_MIX_CEIL   1e9f          /* +180 dBFS */
+
+/* Frame-stamped changes the mixer can hold for blocks to come. */
+#define BM_MIX_MAX_TIMED 1024u
 
 typedef struct bm_mixer bm_mixer;
 
@@ -62,8 +92,9 @@ typedef struct bm_mix_io {
     bm_sample_t *out_right;
 } bm_mix_io;
 
-/* Control thread.  Allocates every strip up to the BM_MAX_* limits; all
- * strips start unused.  NULL when out of memory. */
+/* Control thread.  Allocates every strip up to the BM_MAX_* limits and
+ * touches the memory; all strips start unused, the master at 0 dB.  NULL
+ * when out of memory or for a block size of 0 or above BM_MAX_BLOCK. */
 bm_mixer *bm_mixer_create(const bm_mixer_config *cfg);
 
 /* Control thread, with the audio stream stopped.  Does not destroy inserted
@@ -71,25 +102,75 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg);
 void bm_mixer_destroy(bm_mixer *m);
 
 /*
- * GLUE, RT.  Applies one control message at a block boundary:
- * BM_CTL_PARAM, BM_CTL_TRACK_CONFIG, BM_CTL_BUS_CONFIG, BM_CTL_INSERT_SET,
+ * GLUE, RT.  Applies one control message: BM_CTL_PARAM,
+ * BM_CTL_TRACK_CONFIG, BM_CTL_BUS_CONFIG, BM_CTL_INSERT_SET,
  * BM_CTL_INSERT_BYPASS, BM_CTL_INSERT_PARAM.  Other types, parameters the
- * mixer does not use (BM_PARAM_SOURCE, BM_PARAM_REC_ARM) and out-of-range
- * slots are ignored.
+ * mixer does not use (BM_PARAM_SOURCE, BM_PARAM_REC_ARM), parameters of a
+ * strip that is switched off and out-of-range slots are ignored.
+ *
+ * When.  Everything but a stamped BM_CTL_PARAM applies at the first sample
+ * of the next block.  A BM_CTL_PARAM whose `frame` is not BM_FRAME_NOW is
+ * stamped with an ENGINE frame (the timeline of bm_mix_io.frame; the
+ * engine converts the take frames of its timed queue): the ramp to the new
+ * value starts on exactly that sample, so the sample before it still has
+ * the old gain.  A frame that has already passed means "now".  A frame
+ * beyond the next block is kept until its block comes (up to
+ * BM_MIX_MAX_TIMED changes; one more applies at once and is counted, see
+ * bm_mixer_timed_overflows).  Values are limited to their ranges
+ * (bm_param_clamp).
+ *
+ * Strips.  A track or bus switched on by its CONFIG message starts with
+ * the model's defaults (0 dB, centre, not muted, not soloed, to master,
+ * sends off and post-fader) and fades in from silence; the parameter
+ * messages that follow it in the same block set its real values before a
+ * sample is heard.  A CONFIG that repeats what the slot already is (the
+ * controller re-sends it when only the input routing changes) changes
+ * nothing.  Switching a strip off fades it out; switching a bus off also
+ * resets every track's send to it.
  *
  * Returns NULL, or for BM_CTL_INSERT_SET the processor that left the slot
- * (the engine sends it back to the control side to be destroyed).
+ * (the engine sends it back to the control side to be destroyed; for a
+ * strip or slot that does not exist that is the processor in the message).
  */
 void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg);
 
-/* GLUE, RT.  Mixes one block. */
+/* GLUE, RT.  Mixes one block.  No locks, no allocation, no system calls. */
 void bm_mixer_rt_process(bm_mixer *m, const bm_mix_io *io);
 
 /*
- * GLUE, RT.  Copies the peaks gathered since the previous call into `out`
- * (the four peak arrays only; the engine fills the rest) and restarts them.
+ * GLUE, RT.  Copies the levels gathered since the previous call into `out`
+ * (the peak, RMS and clip arrays only; the engine fills the rest) and
+ * restarts them.  Unused strips and the right input channel of a mono
+ * track read 0.
  */
 void bm_mixer_rt_collect_meters(bm_mixer *m, bm_meter_snapshot *out);
+
+/*
+ * The length in frames of the ramp a change of `param` starts at this
+ * mixer's sample rate: BM_MIX_RAMP_FAST_MS for BM_PARAM_MUTE and
+ * BM_PARAM_SOLO, BM_MIX_RAMP_MS for the others.  The n-th sample after the
+ * change (n = 1 .. length) has the gain old + (new - old) * n / length; the
+ * last one is the new value exactly.  Any thread.
+ */
+uint32_t bm_mixer_ramp_frames(const bm_mixer *m, bm_param param);
+
+/*
+ * RT (or any thread while the stream is stopped).  True when no gain is
+ * moving and no stamped change is waiting: the next block is mixed with
+ * constant gains.
+ */
+bool bm_mixer_rt_settled(const bm_mixer *m);
+
+/* RT (or any thread while the stream is stopped).  Stamped changes that
+ * were applied early because BM_MIX_MAX_TIMED of them were waiting. */
+uint64_t bm_mixer_timed_overflows(const bm_mixer *m);
+
+/*
+ * The pan law, for anyone who needs the same numbers (tests, a UI that
+ * draws them): the gains a strip's pan position gives its left and right
+ * side.  channels == 1: constant power; otherwise balance.  Pure function.
+ */
+void bm_mixer_pan_gains(uint32_t channels, float pan, float *left, float *right);
 
 #ifdef __cplusplus
 }
