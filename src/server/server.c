@@ -29,7 +29,6 @@
 bm_server *bm_server_create(const bm_server_config *cfg)
 {
     if (!cfg || !cfg->app) return NULL;
-    if (cfg->bind_ip && strcmp(cfg->bind_ip, "127.0.0.1") != 0) return NULL;
     bm_server *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->cfg = *cfg;
@@ -47,7 +46,15 @@ bm_server *bm_server_create(const bm_server_config *cfg)
         return NULL;
     }
     s->cfg.web_root = s->web_root;
-    s->cfg.bind_ip = "127.0.0.1";
+    if (!bm_strlcpy(s->bind_ip, cfg->bind_ip ? cfg->bind_ip : "127.0.0.1", sizeof s->bind_ip)) {
+        bm_server_destroy(s);
+        return NULL;
+    }
+    s->cfg.bind_ip = s->bind_ip;
+    if (strcmp(s->bind_ip, "127.0.0.1") != 0) {
+        if (bm_net_hostname(s->lan_name, sizeof s->lan_name) != BM_OK) s->lan_name[0] = '\0';
+        s->lan = s->lan_name;
+    }
     if (!bm_server_arrange_create(s)) bm_log(BM_LOG_WARN, "no arrangement view: out of memory");
     return s;
 }

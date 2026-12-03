@@ -46,11 +46,23 @@ bool bm_http_eq_nocase(bm_http_str s, const char *text);
 /* Whether any header `name` has `token` in its comma-separated list. */
 bool bm_http_has_token(const bm_http_request *req, const char *name, const char *token);
 
-/* Exactly one Host header, 127.0.0.1 or localhost with this port. */
-bool bm_http_host_ok(const bm_http_request *req, uint16_t port);
+/*
+ * Exactly one Host header, 127.0.0.1 or localhost with this port.
+ *
+ * `lan` NULL: nothing else.  Otherwise the server is open to the network and
+ * `lan` is this machine's name ("" = not known): any IPv4 address, the name
+ * and its first label with ".local" are good too.  Not any other name: a page from
+ * elsewhere can point a name of its own at us (DNS rebinding), but not an
+ * address.
+ */
+bool bm_http_host_ok(const bm_http_request *req, uint16_t port, const char *lan);
 
-/* No Origin header, or exactly one that is our own page's. */
-bool bm_http_origin_ok(const bm_http_request *req, uint16_t port);
+/*
+ * No Origin header, or exactly one that is our own page's: the same as the
+ * Host header (which bm_http_host_ok has approved).  Without `lan`,
+ * 127.0.0.1 and localhost also stand for each other.
+ */
+bool bm_http_origin_ok(const bm_http_request *req, uint16_t port, const char *lan);
 
 /*
  * Whether a path may name a file under the web root: only A-Z a-z 0-9 . _

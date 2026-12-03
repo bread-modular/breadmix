@@ -69,7 +69,7 @@ static bool start(daemon_proc *d, const char *web, const char *tracks)
         char *text = NULL;
         unsigned port = 0;
         if (bm_fs_read_all(d->log, &text, NULL, 1 << 20) == BM_OK) {
-            const char *at = strstr(text, "http://127.0.0.1:");
+            const char *at = strstr(text, "http://localhost:");
             if (at && strchr(at, '\n')) port = (unsigned)atoi(at + 17);
         }
         free(text);

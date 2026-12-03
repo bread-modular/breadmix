@@ -168,26 +168,66 @@ bool bm_http_has_token(const bm_http_request *req, const char *name, const char 
  * Who is asking
  * --------------------------------------------------------------------- */
 
-/* "127.0.0.1:<port>" or "localhost:<port>"; without the port if it is 80. */
-static bool is_our_authority(bm_http_str s, uint16_t port)
+/* Takes ":<port>" off the end; it may be missing if the port is 80. */
+static bool strip_port(bm_http_str *s, uint16_t port)
 {
-    static const char *const names[] = { "127.0.0.1", "localhost" };
-    for (int i = 0; i < 2; i++) {
-        char text[32];
-        snprintf(text, sizeof text, "%s:%u", names[i], (unsigned)port);
-        if (bm_http_eq_nocase(s, text)) return true;
-        if (port == 80 && bm_http_eq_nocase(s, names[i])) return true;
+    char text[8];
+    size_t n = (size_t)snprintf(text, sizeof text, ":%u", (unsigned)port);
+    if (s->len >= n && memcmp(s->s + s->len - n, text, n) == 0) {
+        s->len -= n;
+        return true;
     }
-    return false;
+    return port == 80;
 }
 
-bool bm_http_host_ok(const bm_http_request *req, uint16_t port)
+/* Four decimal numbers 0..255 without leading zeros, as browsers write it. */
+static bool is_ipv4(bm_http_str s)
+{
+    size_t i = 0;
+    for (int part = 0; part < 4; part++) {
+        if (part && (i >= s.len || s.s[i++] != '.')) return false;
+        size_t start = i;
+        unsigned v = 0;
+        while (i < s.len && i - start < 3 && s.s[i] >= '0' && s.s[i] <= '9')
+            v = v * 10 + (unsigned)(s.s[i++] - '0');
+        if (i == start || v > 255 || (i - start > 1 && s.s[start] == '0')) return false;
+    }
+    return i == s.len;
+}
+
+static bool is_local(bm_http_str host)
+{
+    return bm_http_eq_nocase(host, "127.0.0.1") || bm_http_eq_nocase(host, "localhost");
+}
+
+static bool is_our_authority(bm_http_str s, uint16_t port, const char *lan)
+{
+    if (!strip_port(&s, port)) return false;
+    if (is_local(s)) return true;
+    if (!lan) return false;
+    if (is_ipv4(s)) return true;
+    if (!*lan) return false;
+    char mdns[300];
+    snprintf(mdns, sizeof mdns, "%.*s.local", (int)strcspn(lan, "."), lan);
+    return bm_http_eq_nocase(s, lan) || bm_http_eq_nocase(s, mdns);
+}
+
+static bool same_nocase(bm_http_str a, bm_http_str b)
+{
+    char text[300];
+    if (a.len != b.len || a.len >= sizeof text) return false;
+    memcpy(text, a.s, a.len);
+    text[a.len] = '\0';
+    return bm_http_eq_nocase(b, text);
+}
+
+bool bm_http_host_ok(const bm_http_request *req, uint16_t port, const char *lan)
 {
     bm_http_str host;
-    return bm_http_header(req, "Host", &host) == 1 && is_our_authority(host, port);
+    return bm_http_header(req, "Host", &host) == 1 && is_our_authority(host, port, lan);
 }
 
-bool bm_http_origin_ok(const bm_http_request *req, uint16_t port)
+bool bm_http_origin_ok(const bm_http_request *req, uint16_t port, const char *lan)
 {
     static const char scheme[] = "http://";
     const size_t n = sizeof scheme - 1;
@@ -195,7 +235,13 @@ bool bm_http_origin_ok(const bm_http_request *req, uint16_t port)
     unsigned count = bm_http_header(req, "Origin", &o);
     if (count == 0) return true;
     if (count > 1 || o.len < n || memcmp(o.s, scheme, n) != 0) return false;
-    return is_our_authority((bm_http_str){ o.s + n, o.len - n }, port);
+    o = (bm_http_str){ o.s + n, o.len - n };
+    if (!lan) return is_our_authority(o, port, NULL);
+    /* Any address is a good Host, but a page at another address (or at the
+     * localhost of another machine) is not ours. */
+    bm_http_str host;
+    return bm_http_header(req, "Host", &host) == 1 && strip_port(&o, port) &&
+           strip_port(&host, port) && same_nocase(o, host);
 }
 
 /* ------------------------------------------------------------------------

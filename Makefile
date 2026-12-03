@@ -83,15 +83,20 @@ all: $(LIB) $(DAEMON) tests
 # program holds it): the card is then chosen in the page's side panel.
 #   make run RUN_BACKEND=dummy      test signals instead of a sound card
 #   make run PORT=9000 RUN_ARGS="--sessions /mnt/takes --tracks 16"
+#   make run BIND=127.0.0.1         only this machine can open the page
 #   make run OPEN=                  do not start a browser
+# Other machines on the network can open the page too (BIND=0.0.0.0); there
+# is no password.  breadmixd by itself listens on 127.0.0.1 only.
 RUN_BACKEND ?= $(if $(filter Linux,$(UNAME_S)),alsa,dummy)
 PORT        ?= 8686
+BIND        ?= 0.0.0.0
+RUN_HOST    := $(if $(filter 0.0.0.0 127.0.0.1,$(BIND)),localhost,$(BIND))
 RUN_ARGS    ?=
 OPEN        ?= $(firstword $(shell command -v xdg-open) $(shell command -v open))
 run: $(DAEMON)
-	@echo "BreadMix: http://127.0.0.1:$(PORT)/   (Ctrl-C ends it)"
-	@if [ -n "$(OPEN)" ]; then (sleep 1; $(OPEN) http://127.0.0.1:$(PORT)/ >/dev/null 2>&1 || true) & fi; \
-	exec $(DAEMON) --backend $(RUN_BACKEND) --port $(PORT) --web web $(RUN_ARGS)
+	@echo "BreadMix: http://$(RUN_HOST):$(PORT)/   (Ctrl-C ends it)"
+	@if [ -n "$(OPEN)" ]; then (sleep 1; $(OPEN) http://$(RUN_HOST):$(PORT)/ >/dev/null 2>&1 || true) & fi; \
+	exec $(DAEMON) --backend $(RUN_BACKEND) --bind $(BIND) --port $(PORT) --web web $(RUN_ARGS)
 
 tests: $(TEST_BINS)
 

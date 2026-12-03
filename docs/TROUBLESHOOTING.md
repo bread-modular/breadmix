@@ -10,10 +10,13 @@ Look first at three places:
 
 ## The page does not open
 
-- Is the daemon running? Its terminal shows `web UI: http://127.0.0.1:8686/`.
-- Use the address exactly as printed, on the same computer. The daemon answers only to
-  `127.0.0.1` and `localhost`.
-- `cannot start the web server on port 8686: busy`: another program has the port, maybe
+- Is the daemon running? Its terminal shows `web UI: http://localhost:8686/`.
+- Use the address exactly as printed.
+- From another computer: the terminal must show `from other machines: http://...`. It does
+  with `make run`; `breadmixd` by itself needs `--bind 0.0.0.0`. Use one of those addresses
+  (the one on the same network), or this computer's name. Any other name gets "403". If
+  nothing answers, a firewall may be closing TCP port 8686.
+- `cannot start the web server on 0.0.0.0 port 8686: busy`: another program has the port, maybe
   another `breadmixd`. End it, or start with `--port 8687` (`make run PORT=8687`).
 - A page with "404": the daemon did not find the page's files. Start it from the
   BreadMix directory, or give `--web DIR`.

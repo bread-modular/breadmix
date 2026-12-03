@@ -19,6 +19,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -43,6 +45,7 @@ static int map_errno(int e)
     switch (e) {
     case 0:            return BM_OK;
     case ENOENT:
+    case EADDRNOTAVAIL:
     case ENOTDIR:      return BM_ERR_NOT_FOUND;
     case EEXIST:
     case ENOTEMPTY:    return BM_ERR_EXISTS;
@@ -807,6 +810,30 @@ uint16_t bm_tcp_port(bm_socket *listener)
     socklen_t len = sizeof sa;
     if (getsockname(listener->fd, (struct sockaddr *)&sa, &len) != 0) return 0;
     return ntohs(sa.sin_port);
+}
+
+int bm_net_hostname(char *buf, size_t buflen)
+{
+    if (!buf || buflen == 0) return BM_ERR_INVALID;
+    if (gethostname(buf, buflen) != 0) return map_errno(errno);
+    buf[buflen - 1] = '\0';   /* not promised when the name was cut */
+    return BM_OK;
+}
+
+int bm_net_addresses(char (*out)[16], int max)
+{
+    struct ifaddrs *list = NULL;
+    int n = 0;
+    if (getifaddrs(&list) != 0) return 0;
+    for (const struct ifaddrs *a = list; a && n < max; a = a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET) continue;
+        if (!(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK)) continue;
+        struct sockaddr_in sa;
+        memcpy(&sa, a->ifa_addr, sizeof sa);
+        if (inet_ntop(AF_INET, &sa.sin_addr, out[n], 16)) n++;
+    }
+    freeifaddrs(list);
+    return n;
 }
 
 int bm_tcp_accept(bm_socket *listener, bm_socket **out)

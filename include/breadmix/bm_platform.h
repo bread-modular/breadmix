@@ -278,6 +278,13 @@ typedef struct bm_socket bm_socket;
 int bm_tcp_listen(bm_socket **out, const char *ip, uint16_t port);
 uint16_t bm_tcp_port(bm_socket *listener);
 
+/* This machine's name. */
+int bm_net_hostname(char *buf, size_t buflen);
+
+/* The IPv4 addresses other machines may reach this one by (interfaces that
+ * are up, without loopback), as dotted decimal.  Returns how many, <= max. */
+int bm_net_addresses(char (*out)[16], int max);
+
 /* Takes one waiting connection; BM_ERR_WOULD_BLOCK when there is none. */
 int bm_tcp_accept(bm_socket *listener, bm_socket **out);
 

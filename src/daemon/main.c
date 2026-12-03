@@ -40,6 +40,7 @@ typedef struct options {
     unsigned    rate;
     unsigned    block;
     unsigned    port;
+    const char *bind_ip;       /* the address to listen on */
     const char *midi_file;     /* dummy backend: bytes appended to it are MIDI input */
     bool        server;
     bool        exercise;
@@ -66,7 +67,9 @@ static void usage(FILE *f)
         "  --signal NAME      dummy backend: sine | counter | noise | impulse | silence\n"
         "  --rate HZ          sample rate                        (default: %u)\n"
         "  --block FRAMES     frames per block                   (default: %u)\n"
-        "  --port N           HTTP / WebSocket port on 127.0.0.1 (default: %u)\n"
+        "  --port N           HTTP / WebSocket port              (default: %u)\n"
+        "  --bind IP          address to listen on; 0.0.0.0 = every one, so that other\n"
+        "                     machines can open the page, WITHOUT a password  (default: 127.0.0.1)\n"
         "  --no-server        do not start the web server\n"
         "  --web DIR          directory with the web UI          (default: web)\n"
         "  --sessions DIR     where sessions are kept            (default: ~/BreadMix)\n"
@@ -134,6 +137,7 @@ static int parse_args(int argc, char **argv, options *o)
         else if (!strcmp(a, "--cards")) { ok = parse_unsigned(val, BM_MAX_DEVICES, &o->cards) && o->cards > 0; took = true; }
         else if (!strcmp(a, "--rate")) { ok = parse_unsigned(val, 768000, &o->rate); took = true; }
         else if (!strcmp(a, "--block")) { ok = parse_unsigned(val, BM_MAX_BLOCK, &o->block); took = true; }
+        else if (!strcmp(a, "--bind")) { o->bind_ip = val; took = true; }
         else if (!strcmp(a, "--port")) { ok = parse_unsigned(val, 65535, &o->port); took = true; }
         else ok = false;
 
@@ -187,6 +191,23 @@ static bool pace_throttle(void *user)
     return !p->full;
 }
 
+/* Where the page is. */
+static void log_addresses(const char *bind_ip, unsigned port)
+{
+    const bool every = !strcmp(bind_ip, "0.0.0.0");
+    const bool local = !strcmp(bind_ip, "127.0.0.1");
+    bm_log(BM_LOG_INFO, "web UI: http://%s:%u/", every || local ? "localhost" : bind_ip, port);
+    if (local) return;
+    if (every) {
+        char ip[8][16];
+        int n = bm_net_addresses(ip, (int)BM_ARRAY_LEN(ip));
+        for (int i = 0; i < n; i++)
+            bm_log(BM_LOG_INFO, "from other machines: http://%s:%u/", ip[i], port);
+    }
+    bm_log(BM_LOG_WARN, "the page is open to the network without a password: anyone there can "
+           "control BreadMix");
+}
+
 int main(int argc, char **argv)
 {
     options o;
@@ -198,6 +219,7 @@ int main(int argc, char **argv)
     o.rate = BM_DEFAULT_SAMPLE_RATE;
     o.block = BM_DEFAULT_BLOCK_FRAMES;
     o.port = BM_DEFAULT_PORT;
+    o.bind_ip = "127.0.0.1";
     o.server = true;
 
     int pa = parse_args(argc, argv, &o);
@@ -357,14 +379,15 @@ int main(int argc, char **argv)
         memset(&sc, 0, sizeof sc);
         sc.app = app;
         sc.port = (uint16_t)o.port;
+        sc.bind_ip = o.bind_ip;
         sc.web_root = o.web_root;
         server = bm_server_create(&sc);
         rc = server ? bm_server_start(server) : BM_ERR_NOMEM;
         if (rc == BM_OK) {
-            bm_log(BM_LOG_INFO, "web UI: http://127.0.0.1:%u/", (unsigned)bm_server_port(server));
+            log_addresses(o.bind_ip, (unsigned)bm_server_port(server));
         } else {
-            bm_log(BM_LOG_ERROR, "cannot start the web server on port %u: %s", o.port,
-                   bm_strerror(rc));
+            bm_log(BM_LOG_ERROR, "cannot start the web server on %s port %u: %s", o.bind_ip,
+                   o.port, bm_strerror(rc));
             exit_code = 1;
             goto done;
         }

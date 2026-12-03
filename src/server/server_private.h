@@ -98,6 +98,9 @@ typedef struct bm_conn {
 struct bm_server {
     bm_server_config cfg;
     char        web_root[BM_PATH_LEN];
+    char        bind_ip[16];
+    char        lan_name[256];    /* this machine's name; "" if not known */
+    const char *lan;              /* lan_name, or NULL: only this machine (http.h) */
     bm_app     *app;
     bm_socket  *listener;
     uint16_t    port;
