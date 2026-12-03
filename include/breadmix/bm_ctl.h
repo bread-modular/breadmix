@@ -1,0 +1,211 @@
+/*
+ * bm_ctl.h - control messages and the lock-free queue that carries them.
+ *
+ * SHARED, FROZEN (phase 1).  Implemented in src/core/ctl.c, tested in
+ * tests/test_ctl.c.
+ *
+ * The realtime audio thread takes no lock, so nothing may change mixer state
+ * behind its back.  Every change travels as one fixed-size bm_ctl_msg
+ * through a bm_ctlq (single producer, single consumer) and is applied by the
+ * RT thread at the start of a block.  The same message type travels the
+ * other way, RT thread to control side, for notifications (BM_EVT_*).
+ *
+ * The queues of a running engine (see bm_engine.h):
+ *
+ *   control queue   bm_app (under its lock) -> RT      commands, "now"
+ *   timed queue     automation reader       -> RT      replayed parameter
+ *                                                      changes stamped with
+ *                                                      take frames
+ *   event queue     RT -> bm_app                       BM_EVT_* messages
+ */
+#ifndef BREADMIX_BM_CTL_H
+#define BREADMIX_BM_CTL_H
+
+#include "bm_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum bm_ctl_type {
+    BM_CTL_NOP = 0,
+
+    /* ---- commands: control side -> RT -------------------------------- */
+
+    /*
+     * Set a strip parameter.
+     *   strip_kind, strip   which strip (slot index)
+     *   param               bm_param
+     *   index               bus slot for BM_PARAM_SEND / BM_PARAM_SEND_PRE
+     *   value.f             the value (dB, pan position, or 0 / 1)
+     *   origin              bm_origin
+     *   frame               BM_FRAME_NOW, or a take frame on the timed queue
+     *   aux                 timed queue only: the play epoch (see
+     *                       BM_CTL_TRANSPORT_PLAY)
+     */
+    BM_CTL_PARAM = 1,
+
+    /*
+     * Configure a track slot.
+     *   strip      track slot
+     *   value.u    0 = slot unused, 1 = mono, 2 = stereo
+     *   aux        input routing: low 16 bits = flat input channel of the
+     *              left (or only) channel, high 16 bits = right channel;
+     *              BM_NO_INPUT (0xFFFF) = not connected
+     */
+    BM_CTL_TRACK_CONFIG = 2,
+
+    /* Configure a bus slot.  strip = bus slot, value.u = 0 unused / 1 used. */
+    BM_CTL_BUS_CONFIG = 3,
+
+    /*
+     * Where the master goes.  aux: low 16 bits = output channel of master
+     * left, high 16 bits = master right (BM_NO_INPUT = none).
+     */
+    BM_CTL_OUTPUT_CONFIG = 4,
+
+    /*
+     * Put a processor into an insert slot (or clear it).
+     *   strip_kind, strip   which strip
+     *   index               insert slot, 0..BM_MAX_INSERTS-1
+     *   data.ptr            bm_processor *, already prepared; NULL = empty
+     * The RT thread swaps the pointer and hands the previous processor back
+     * in a BM_EVT_INSERT_RETIRED event; the control side destroys it.
+     */
+    BM_CTL_INSERT_SET = 5,
+
+    /* Bypass an insert slot.  index = slot, value.u = 0 / 1. */
+    BM_CTL_INSERT_BYPASS = 6,
+
+    /* Set one parameter of an inserted processor.
+     * index = slot, aux = the processor's parameter number, value.f. */
+    BM_CTL_INSERT_PARAM = 7,
+
+    /*
+     * Start recording at the next block (take frame 0 = its first frame).
+     * The recorder has been started on the control side before this is
+     * sent.  Ignored unless the transport is stopped.
+     */
+    BM_CTL_TRANSPORT_RECORD = 16,
+
+    /*
+     * Start playing at the next block.
+     *   data.u64   take frame to start from
+     *   aux        play epoch: a number the control side increases on every
+     *              play / seek.  Timed-queue messages carry the epoch they
+     *              were read for; the RT thread drops those of another
+     *              epoch, so a seek never applies stale automation.
+     */
+    BM_CTL_TRANSPORT_PLAY = 17,
+
+    /* Stop recording or playing at the next block. */
+    BM_CTL_TRANSPORT_STOP = 18,
+
+    /* ---- events: RT -> control side ----------------------------------- */
+
+    /*
+     * A parameter changed without the control side knowing: an automation
+     * event was replayed.  Same fields as BM_CTL_PARAM; `frame` is the take
+     * frame it was applied at.
+     */
+    BM_EVT_PARAM = 64,
+
+    /*
+     * The transport changed state.
+     *   value.u    the new bm_transport_state
+     *   frame      engine frame of the first block in the new state
+     *   data.u64   take frame: 0 at record start, the start position for
+     *              play, the take length (frames recorded / position
+     *              reached) for stop
+     *   aux        1 = stopped by itself (end of take), else 0
+     */
+    BM_EVT_TRANSPORT = 65,
+
+    /* An insert slot gave up a processor: data.ptr = bm_processor * to
+     * destroy (never NULL). */
+    BM_EVT_INSERT_RETIRED = 66
+} bm_ctl_type;
+
+/* One control message.  Plain data, 32 bytes on 64-bit targets. */
+typedef struct bm_ctl_msg {
+    bm_frames_t frame;        /* when: BM_FRAME_NOW or a take frame */
+    uint16_t    type;         /* bm_ctl_type */
+    uint8_t     strip_kind;   /* bm_strip_kind */
+    uint8_t     param;        /* bm_param */
+    uint16_t    strip;        /* slot index */
+    uint8_t     index;        /* send / insert slot */
+    uint8_t     origin;       /* bm_origin */
+    union {
+        float    f;
+        int32_t  i;
+        uint32_t u;
+    } value;
+    uint32_t aux;
+    union {
+        void    *ptr;
+        uint64_t u64;
+    } data;
+} bm_ctl_msg;
+
+/* Builds a BM_CTL_PARAM message that applies at the next block. */
+static inline bm_ctl_msg bm_ctl_param(bm_strip_kind kind, uint16_t slot,
+                                      bm_param param, uint8_t index,
+                                      float value, bm_origin origin)
+{
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_PARAM;
+    m.strip_kind = (uint8_t)kind;
+    m.param = (uint8_t)param;
+    m.strip = slot;
+    m.index = index;
+    m.origin = (uint8_t)origin;
+    m.value.f = value;
+    return m;
+}
+
+/* ------------------------------------------------------------------------
+ * bm_ctlq: SPSC queue of bm_ctl_msg
+ *
+ * One producer thread, one consumer thread, no locks, no allocation after
+ * create.  When several control threads feed one queue they must serialise
+ * themselves with a mutex (bm_app does); the consumer side never waits.
+ * --------------------------------------------------------------------- */
+
+typedef struct bm_ctlq bm_ctlq;
+
+/* Creates a queue for at least `min_capacity` messages (rounded up to a
+ * power of two).  NULL when out of memory.  Not RT-safe. */
+bm_ctlq *bm_ctlq_create(uint32_t min_capacity);
+
+/* NULL is allowed.  Not RT-safe. */
+void bm_ctlq_destroy(bm_ctlq *q);
+
+/* Producer.  Returns false, and counts a drop, when the queue is full. */
+bool bm_ctlq_push(bm_ctlq *q, const bm_ctl_msg *msg);
+
+/* Consumer.  Returns false when the queue is empty. */
+bool bm_ctlq_pop(bm_ctlq *q, bm_ctl_msg *out);
+
+/*
+ * Consumer.  The oldest message without removing it, or NULL when empty.
+ * The pointer is valid until the next bm_ctlq_pop / bm_ctlq_discard.
+ */
+const bm_ctl_msg *bm_ctlq_peek(bm_ctlq *q);
+
+/* Consumer.  Removes the oldest message (after a peek).  No-op if empty. */
+void bm_ctlq_discard(bm_ctlq *q);
+
+/* Any thread.  Messages waiting (may be out of date at once). */
+uint32_t bm_ctlq_count(bm_ctlq *q);
+
+uint32_t bm_ctlq_capacity(bm_ctlq *q);
+
+/* Any thread.  Pushes refused because the queue was full, since create. */
+uint64_t bm_ctlq_dropped(bm_ctlq *q);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* BREADMIX_BM_CTL_H */
