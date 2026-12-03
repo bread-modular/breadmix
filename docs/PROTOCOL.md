@@ -191,6 +191,15 @@ One parameter changed (`BM_APP_EVT_PARAM`).
 `state`). `src`: `"ui"`, `"midi"`, `"auto"` (replayed automation) or
 `"internal"`.
 
+`"auto"` comes while a take plays with `automation` on (4.4), and after a
+seek or `take.select` with the transport stopped: every parameter of the
+take's log then takes the value it has at that place, and those that
+changed are sent. A parameter that a page or a MIDI controller moves
+**while it is being replayed** belongs to the user from that moment: no
+`"auto"` follows for it, and the take's later changes of it are not applied,
+until the next `transport.play` or `transport.seek`, which begin with the
+take's values again. The other parameters go on being replayed.
+
 The server does **not** send a `param` back to the connection that caused it
 (a fader being dragged must not be fought by its own echo), with one
 exception: if the stored value differs from the one requested (it was
@@ -205,14 +214,25 @@ every meter frame.
 ```json
 {"op":"transport","state":"playing","frame":480000,
  "take":4,"length":13824000,"recording_take":0,
- "sample_rate":48000,"automation":true}
+ "sample_rate":48000,"automation":true,
+ "take_start":41472000,"timeline_end":55296000}
 ```
 
-- `state`: `"stopped"`, `"recording"`, `"playing"`.
-- `frame`: take frame; while stopped, where play would start.
+- `state`: `"stopped"`, `"recording"`, `"playing"`. It is what the transport
+  is going to do: a `transport.play` is answered with `"playing"` at once,
+  the audio follows some milliseconds later (5.4).
+- `frame`: take frame; while stopped, where play would start. While
+  playing: where this play started (the running position is
+  `transport_frame` of the meter frames, section 6).
 - `take`: the selected take's number, `0` = none; `length` its frames.
 - `recording_take`: the number of the take being recorded, else `0`.
 - `automation`: whether playback replays the take's automation.
+- `take_start`: where frame 0 of `take` (while recording: of
+  `recording_take`) lies on the session timeline; `take_start` + the take
+  frame is the position on the timeline. `timeline_end`: where the last
+  take ends. The timeline is the one of 9.1: takes end to end in ascending
+  number, in frames of the session's sample rate. (Added in phase g; a
+  client that does not know them loses nothing.)
 
 ### 4.5 `midi`
 
@@ -272,7 +292,7 @@ Once a second, and at once when a counter that should stay at zero moves
         "ring_fill":0.02,"ring_fill_peak":0.11,"error":null,
         "armed_channels":16},
  "disk":{"known":true,"free_bytes":214748364800,"seconds_left":93206.7},
- "play":{"underruns":0,"ring_fill":0.5},
+ "play":{"underruns":0,"underrun_frames":0,"read_errors":0,"ring_fill":0.5},
  "queues":{"commands_dropped":0,"events_dropped":0,"automation_dropped":0}}
 ```
 
@@ -291,6 +311,13 @@ Once a second, and at once when a counter that should stay at zero moves
 - `disk.seconds_left`: free space divided by what the armed tracks consume
   at the session's format; `null` when unknown (no session open, nothing
   armed). The UI warns below ten minutes.
+- `play.underruns`: blocks of a playing take that the disk did not deliver
+  in time; they were silence (`underrun_frames`: the same in frames), and
+  the take went on in sync when the data came. `read_errors`: reads of a
+  track file that failed; what could not be read is silence. All three stay
+  0 on a healthy system; a `notice` says so when a play ends in which they
+  did not.
+  `ring_fill` 0..1: how much of the read-ahead is filled.
 - `queues`: counters that stay 0 on a healthy system.
 
 Everything counts from the last engine start.
@@ -308,9 +335,12 @@ be read.
  "sessions":[{"name":"Friday rehearsal","dir":"/home/user/BreadMix/Friday rehearsal","mtime_ms":1796262301000}]}
 
 {"op":"takes",
- "takes":[{"take":1,"start_ms":1796259301000,"length":13824000,"sample_rate":48000,
+ "takes":[{"take":1,"pos":0,"start_ms":1796259301000,"length":13824000,"sample_rate":48000,
            "tracks":16,"recording":false,"recovered":false}]}
 ```
+
+`pos`: where the take starts on the session timeline (as `pos` in 9.1;
+added in phase g).
 
 `sessions` is newest first, `takes` in ascending number. `recovered`: the
 take was cut short by a crash and repaired (its end is missing).
@@ -388,16 +418,18 @@ settings fails, the old settings are restored and the engine runs on.
 | `transport.record` | — | `bm_app_record` | `transport` (recording) |
 | `transport.play` | `from`? (frame; default: where it stopped) | `bm_app_play` | `transport` (playing) |
 | `transport.stop` | — | `bm_app_stop` | `transport` (stopped), after a recording also `takes` |
-| `transport.seek` | `frame` | `bm_app_seek` | `transport` |
+| `transport.seek` | `frame` (of the selected take), or `timeline` (a frame of the session timeline; selects the take that lies there) | `bm_app_seek`, `bm_app_seek_timeline` | `transport`; `param`s (`"auto"`) |
 | `transport.set` | `automation` (boolean) | `bm_app_set_automation_replay` | `transport` |
-| `take.select` | `take` | `bm_app_take_select` | `transport` |
+| `take.select` | `take` | `bm_app_take_select` | `transport`; `param`s (`"auto"`) |
 | `takes.get` | — | `bm_session_list_takes` | `takes` (to the asking client) |
 | `take.export_midi` | `take` | `bm_app_take_export_mid` | — |
 
 Errors: `state` (engine not running; recording while playing or playing
 while recording: there is no overdubbing; no session open for `record`),
 `invalid` (`record` with no armed track), `not_found` (no such take, or no
-take selected), `no_space`, `unsupported` (take of another sample rate).
+take selected), `no_space`, `unsupported` (take of another sample rate than
+the engine runs at: it is refused, not converted), `bad_request` (`seek`
+with both or neither of `frame` and `timeline`).
 
 `take.export_midi` writes the take's `automation.mid` again (section 1 of
 this document serves it, SESSION_FORMAT section 7 describes it): for a take
@@ -406,7 +438,37 @@ being recorded or not repaired yet, `not_found` for one that does not exist
 or has no automation. The `ack` comes when the file is complete.
 
 Recording stops by itself, with a `notice`, when the disk is full or fails.
-Playback stops by itself at the end of the take.
+Playback stops by itself at the end of the take; the position then is the
+take's start.
+
+**What the commands do, in any order and from any number of pages.** They
+say what is wanted; the daemon brings the audio thread there (states and
+transitions: `include/breadmix/bm_transport.h`). The `transport` message
+that follows a command shows the wanted state at once.
+
+- `transport.play` while playing: starts again at `from` (or does nothing
+  without `from`). A `from`, or a stopped position, at or beyond the end of
+  the take plays from its start. While recording: `state`.
+- `transport.record`: only from a full stop; while playing, or while a stop
+  is still being carried out: `state`.
+- `transport.stop`: always accepted. After a play the position is where it
+  stopped.
+- `transport.seek`, stopped: the position moves and every parameter of the
+  take's automation takes the value it has there (4.3). Playing: the take
+  goes on from there; all its tracks fade out over 10 ms and start again on
+  the same frame, fading in over 10 ms, typically 15 ms after the command.
+  A position beyond the end is the end. `timeline` beyond the last take is the end of the last take; a take that
+  is being recorded or cannot be read takes no room on the timeline.
+  Recording: `state`.
+- `take.select` is a seek to frame 0 of that take: while playing, the play
+  goes on with that take from its start.
+- A track plays the take only where its `source` is `take` (4.3) and the
+  take has a file for it; a track on `live` is heard live at all times,
+  also while a take plays. Throwing the switch crossfades over 10 ms.
+- A track file that is missing, damaged or shorter than the take plays as
+  silence where there is nothing; a `notice` names the first such file when
+  the take is selected. A read error or a disk that is too slow gives
+  silence for the gap (`status.play`), never a blocked audio thread.
 
 ### 5.5 MIDI
 
