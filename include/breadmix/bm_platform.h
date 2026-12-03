@@ -101,6 +101,22 @@ bm_thread_prio bm_thread_priority(bm_thread *t);
  */
 bm_thread_prio bm_thread_set_self_priority(bm_thread_prio prio);
 
+/*
+ * What the calling thread has gone through since it started, as the OS
+ * counts it.  For tests and diagnostics of the realtime thread, which must
+ * never wait and never fault: a block that took long with `preempted`
+ * moved on was the scheduler's doing, one with `waits` or `page_faults`
+ * moved on was the code's.  BM_ERR_UNSUPPORTED where the OS does not count
+ * per thread.
+ */
+typedef struct bm_thread_usage {
+    uint64_t page_faults;   /* with and without a read from the disk */
+    uint64_t waits;         /* the thread gave the CPU up: a lock, a sleep, a read */
+    uint64_t preempted;     /* the CPU was taken from it */
+} bm_thread_usage;
+
+int bm_thread_self_usage(bm_thread_usage *out);
+
 /* Mutex.  Not recursive.  Never taken on the realtime audio thread. */
 typedef struct bm_mutex bm_mutex;
 bm_mutex *bm_mutex_create(void);
@@ -164,6 +180,7 @@ int bm_file_sync(bm_file *f);
 
 typedef struct bm_fs_info {
     bool     is_dir;
+    bool     is_file;    /* a regular file: not a pipe, a socket, a device */
     uint64_t size;       /* bytes; 0 for directories */
     int64_t  mtime_ms;   /* modification time, ms since 1970 UTC */
 } bm_fs_info;

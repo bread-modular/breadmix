@@ -275,8 +275,9 @@ static void respond_file(bm_conn *c, const char *path, const char *type, const c
     bm_fs_info info;
     bm_file *f = NULL;
     int64_t size = -1;
-    /* The type first: a directory opens but cannot be read. */
-    if (bm_fs_stat(path, &info) == BM_OK && !info.is_dir &&
+    /* The type first: a directory opens but cannot be read, and a named
+     * pipe would keep the server's thread until somebody writes to it. */
+    if (bm_fs_stat(path, &info) == BM_OK && info.is_file &&
         bm_file_open(&f, path, BM_FILE_READ) == BM_OK)
         size = bm_file_size(f);
     if (size < 0) {

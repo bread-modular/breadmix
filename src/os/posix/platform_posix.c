@@ -227,6 +227,21 @@ bm_thread_prio bm_thread_set_self_priority(bm_thread_prio prio)
     return BM_PRIO_NORMAL;
 }
 
+int bm_thread_self_usage(bm_thread_usage *out)
+{
+    memset(out, 0, sizeof *out);
+#ifdef RUSAGE_THREAD
+    struct rusage u;
+    if (getrusage(RUSAGE_THREAD, &u) != 0) return map_errno(errno);
+    out->page_faults = (uint64_t)u.ru_minflt + (uint64_t)u.ru_majflt;
+    out->waits = (uint64_t)u.ru_nvcsw;
+    out->preempted = (uint64_t)u.ru_nivcsw;
+    return BM_OK;
+#else
+    return BM_ERR_UNSUPPORTED;
+#endif
+}
+
 static void *thread_trampoline(void *p)
 {
     bm_thread *t = p;
@@ -616,6 +631,7 @@ int bm_fs_stat(const char *path, bm_fs_info *out)
     if (stat(path, &st) != 0) return map_errno(errno);
     if (out) {
         out->is_dir = S_ISDIR(st.st_mode);
+        out->is_file = S_ISREG(st.st_mode);
         out->size = out->is_dir ? 0 : (uint64_t)st.st_size;
         out->mtime_ms = (int64_t)st.st_mtime * 1000;
     }
