@@ -1,0 +1,373 @@
+# BreadMix user guide
+
+How to build and start BreadMix, and a five-minute first session, are in the
+[README](../README.md). Sound cards are in [SOUND_CARDS.md](SOUND_CARDS.md),
+problems in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+Contents:
+[The page](#1-the-page) ·
+[The mixer](#2-the-mixer) ·
+[Live input or take](#3-live-input-or-take) ·
+[The arrangement view](#4-the-arrangement-view) ·
+[MIDI learn](#5-midi-learn) ·
+[Sessions](#6-sessions) ·
+[Recording](#7-recording) ·
+[Playback](#8-playback) ·
+[Files on disk](#9-files-on-disk) ·
+[Disk space and slow disks](#10-disk-space-and-slow-disks) ·
+[Crash recovery](#11-crash-recovery)
+
+## 1. The page
+
+Open <http://127.0.0.1:8686/> while `breadmixd` runs. Only the computer that
+runs the daemon can open it. Several pages can be open at the same time (at
+most 8); a change in one shows in the others.
+
+**Closing the page does not stop anything.** The daemon goes on recording,
+playing and mixing. To end BreadMix, press Ctrl-C in its terminal.
+
+The bar at the top has, from left to right: REC, to the start, play, stop, the
+position (click it to type one), the take to play, AUTOMATION, LEARN, the view
+switch MIXER / ARRANGE, status numbers (ENGINE, CPU, XRUNS, DROPPED, DISK) and
+the menu button. A SOLO button appears while something is soloed; click it to
+clear every solo. The thin line under the bar is the position in the take:
+click or drag it to move.
+
+The menu button opens the side panel with four tabs:
+
+| Tab | For |
+|---|---|
+| Session | make, open, save and close sessions; the list of takes |
+| Audio | sound cards, sample rate, bit depth, block size, master outputs |
+| MIDI | learn, MIDI inputs, the list of mappings |
+| Status | load, xruns, disk, drift of each card, the log |
+
+Keys:
+
+| Key | Does |
+|---|---|
+| V | mixer view / arrangement view |
+| Space | play and stop a take. It never stops a recording. |
+| Esc | cancel MIDI learn |
+
+## 2. The mixer
+
+Each track is a vertical strip. Buses and the master are at the right.
+
+```
+track ──> inserts ──> fader ──> pan ──┬──> master
+            │                         └──> sends (post-fader) ──> buses ──> master
+            └──> sends (pre-fader) ──────────────────────────────> buses
+```
+
+The exact signal path, the pan law and the solo rules are in
+[ARCHITECTURE.md, section 5](ARCHITECTURE.md#5-the-mixer-graph).
+
+**Moving controls.** Drag a fader or knob up and down. Hold Shift for fine
+steps. The mouse wheel and the arrow keys work too. Double-click sets the
+default. You can also click the number and type a value.
+
+**Tracks.**
+
+- **+ Track** adds a track. There can be 64.
+- The text under the name is the input. Click it to choose the card, mono or
+  stereo, and the channel. A stereo track takes two adjacent inputs.
+- Click the name to rename, move or remove the track. You can also drag the
+  name sideways with the mouse.
+- Strips and inputs cannot be changed while recording.
+
+| Control | Meaning |
+|---|---|
+| M | mute: the track and all its sends are silent |
+| S | solo |
+| R | record arm: the next take records this track. On for new tracks. |
+| IN / TAKE | what you hear on this track: the live input or the recorded take ([section 3](#3-live-input-or-take)) |
+| MST | the track goes to the master directly, besides its sends. On by default. Switch it off to hear the track only through buses. |
+| Pan | on a stereo track this is a balance |
+| Level | the fader, from −60 dB to +12 dB. The bottom means off. |
+
+**Sends and buses.** Send number 1 of every track feeds bus 1, send number 2
+feeds bus 2, and so on. There are 2 buses to begin with, so each track has 2
+sends. **+ Bus** or **+ send** adds a bus, and with it a send on every track. There
+can be 8 buses. Removing a bus removes its send from every track.
+
+A send starts switched off. It is after the fader (POST). Click POST to make it
+PRE: then the track's fader does not change what the bus gets. Mute silences both
+kinds.
+
+**Master.** The sum of all tracks and buses. It goes to two outputs of the clock
+master card: choose them on the Audio tab ("Master out L" and "Master out R").
+It is not recorded.
+
+**Solo.**
+
+- Solo a track: you hear that track, directly and through the buses it sends
+  to. Nothing else.
+- Solo a bus: you hear that bus with everything that feeds it. The dry tracks
+  are not heard.
+- Several solos add up. Mute wins over solo.
+
+Solo and mute change what you hear, not what is recorded.
+
+**Inserts.** Each strip shows 4 empty slots for effects. There are no effects yet
+([ROADMAP.md](ROADMAP.md#3-effects-later)).
+
+**Meters.** A track has an input meter (what is recorded) and an output meter
+(after the fader). CLIP lights when a level is above full scale. An input that
+reaches full scale is distorted in the recording: turn it down on the sound card
+or preamp.
+
+## 3. Live input or take
+
+The switch **IN / TAKE** on each track decides what you hear.
+
+- **IN**: you hear the live input at all times, also while a take plays. So you
+  can play along with a take. What you play then is not recorded.
+- **TAKE**: while a take plays you hear the recorded track. At other times the
+  track is silent.
+
+You do not have to throw the switches to hear a take. If no track is on TAKE when you
+start to play, BreadMix switches every track that the take recorded to TAKE, and
+back to IN when the transport stops. As soon as you have put one track on TAKE
+yourself, nothing is switched for you.
+
+When a recording starts, an armed track that stands on TAKE goes back to IN.
+
+## 4. The arrangement view
+
+Switch with **MIXER / ARRANGE** in the top bar or the key **V**. The browser
+remembers the view.
+
+The arrangement view shows the session's takes one after the other on a timeline:
+take 1, then take 2 directly behind it. The pauses between takes are not shown.
+Each track has a lane with its waveform. It is a display: nothing can be moved or
+edited.
+
+Each lane's header has the same M, S, R and IN / TAKE as the mixer, and meters.
+
+| To | Do |
+|---|---|
+| go to a position | click the ruler at the top. A click in another take selects that take. Not while recording. |
+| scroll along the time | drag the lanes, Shift + wheel, or ← and → |
+| scroll the lanes | wheel, or ↑ and ↓ |
+| zoom | Ctrl + wheel, or + and − |
+| see everything | FIT, or the key 0 |
+| follow the playhead | FOLLOW, or the key F |
+| show every automation lane | AUTO LANES, or the key A |
+| show one strip's automation lanes | the arrow in its header |
+| choose which automation lanes are shown | right-click the header |
+| change the lane height | drag the lower edge of a header, or Alt + wheel |
+| go to the start or end | Home, End |
+
+A take appears while it is being recorded.
+
+## 5. MIDI learn
+
+Every MIDI input is opened by itself, also one that you plug in later. The MIDI tab
+lists them.
+
+**To bind a control:**
+
+1. Click **LEARN** in the top bar.
+2. Click a fader, a send, a pan, M or S.
+3. Move a knob or fader on the controller.
+4. Click **Done**.
+
+Or right-click the control and choose **Learn MIDI**. The first movement is only
+used to find the controller. From the next one on, the control follows it.
+
+**To remove a binding:** right-click the control and choose **Remove mapping**, or
+use **Remove** on the MIDI tab.
+
+What to know:
+
+- A controller is bound to one control only, and a control to one controller. If
+  you learn again, the new binding replaces the old one.
+- The control jumps to the controller's position. There is no pick-up mode.
+- Faders and sends follow the same curve as on the page.
+- M and S are on from value 64. If a button sends 127 when pressed and 0 when
+  released, set it to toggle on the controller.
+- Only control change (CC) messages 0 to 119 work. Notes, pitch bend, 14-bit
+  controllers and NRPN do not.
+- R, IN / TAKE and MST cannot be learned in the page.
+- There can be 256 bindings.
+
+**Where bindings are stored:** in the session, in `session.json`
+([SESSION_FORMAT.md, section 3](SESSION_FORMAT.md#3-sessionjson)). Without an open
+session they are lost when the daemon ends. A new session starts with the mixer
+and the bindings as they are at that moment. A binding names the controller by its
+name, so it works again after the controller was unplugged.
+
+More detail: [PROTOCOL.md, section 5.5](PROTOCOL.md#55-midi).
+
+## 6. Sessions
+
+A session is a directory. It holds the mixer settings, the MIDI bindings, the
+choice of sound cards, and the takes.
+
+- **New…** makes one. The name becomes a directory under `~/BreadMix`. (Start the
+  daemon with `--sessions DIR` for another place, or use "Another folder" in the
+  dialog.) The sample rate and bit depth are chosen here. The new session starts with
+  the mixer as it is.
+- **Open…** opens one and loads its mixer settings. They replace what is on the page,
+  and the engine restarts with the session's sound cards.
+- **Save** writes the mixer settings now.
+- **Close** saves and closes.
+
+A session is also saved by itself: before a take starts, after it ends, when you
+close it, when you open or make another one, and when the daemon exits. If you
+**Open…** the session that is already open, the changes since the last save are
+given up.
+
+The daemon does not open the last session when it starts. Use **Open…**.
+
+> **Never open the same session in two running daemons.** Opening a session
+> repairs takes that look unfinished, and a take that another daemon is
+> recording looks unfinished
+> ([known problem](ROADMAP.md#6-known-problems)).
+
+## 7. Recording
+
+Click **REC**. It needs an open session, a running engine and at least one armed
+track (R). Click stop to end the take. Space does not stop a recording.
+
+**What is recorded:**
+
+- Each armed track, as it comes from the input: before the inserts, the fader, pan,
+  mute and solo. One file per track.
+- The automation: every move of faders, pans, sends, mutes and solos on the tracks,
+  buses and master, whether you used the page or a MIDI controller. The audio and
+  the moves are stamped with the same sample counter, so they cannot drift apart.
+
+**What is not recorded:** the master and the buses.
+
+- An armed track without an open input is recorded as silence. A message says so.
+- Files are 24 bit unless the session was made with 16 bit. 24-bit samples from
+  the card are stored unchanged.
+- If a sound card goes away during a take, the take goes on. Its tracks have
+  silence there ([SOUND_CARDS.md](SOUND_CARDS.md)).
+- There is no overdubbing. REC is refused while a take plays.
+
+Each recording makes a new take. Nothing is ever overwritten.
+
+## 8. Playback
+
+Choose a take in the top bar, in the list of takes on the Session tab, or by clicking
+the ruler in the arrangement view. Then press play or Space.
+
+- The take plays through the mixer: your faders, buses and master apply.
+- **AUTOMATION** on: the faders move as they did in the take. Moving the
+  position while stopped sets the faders to their values at that place. Off:
+  the faders stay where you put them.
+- If you move a control while a take plays, it is yours until the next play or seek.
+  The rest goes on being replayed. Nothing you do during playback is recorded.
+- Play stops at the end of the take. It does not go on with the next take.
+- A take with another sample rate than the engine's is refused.
+- A track file that is missing or damaged plays as silence, and a message says so.
+
+## 9. Files on disk
+
+```
+~/BreadMix/Friday rehearsal/
+  session.json            mixer, MIDI bindings, sound card settings
+  session.json.bak        the version before
+  takes/
+    0001/
+      take.json           which track is in which file, and the format
+      track-0003.wav      one file per recorded track
+      track-0004.wav
+      automation.bmal     the automation log
+      automation.mid      the automation as a MIDI file
+    0002/
+  cache/                  waveform pictures. Can be deleted at any time.
+```
+
+- The number in `track-0003.wav` is the track's internal number, not its place in
+  the mixer. `take.json` has the names.
+- The files are WAV. Above 4 GiB a file becomes RF64, in the same place. At 24 bit
+  and 48 kHz that is after 8 h 17 min for a mono track and 4 h 8 min for a stereo
+  track. Other programs must support RF64 to open such a file.
+- All files of a take have the same length and start at the same sample. In another
+  program, put them all at the same position.
+- `automation.bmal` is the complete record of the moves, and what BreadMix plays
+  back. `automation.mid` is a copy for other programs. It has 7-bit values, so it
+  is coarser. To line it up with the audio, import it at the start of the take in
+  a project at 120 BPM. Its CC numbers are fixed (7 = fader, 10 = pan, 12 = mute, 13 = solo,
+  20 and up = sends) and do not depend on your MIDI bindings.
+- **MIDI** beside a take in the list of takes downloads `automation.mid`.
+
+BreadMix cannot delete takes. To delete one, stop, then delete its directory. The
+waveform files of a deleted take stay in `cache/`; you can delete that directory
+too.
+
+Every detail: [SESSION_FORMAT.md](SESSION_FORMAT.md).
+
+## 10. Disk space and slow disks
+
+Size per mono track. A stereo track takes twice as much.
+
+| Format | Per hour |
+|---|---|
+| 44.1 kHz / 24 bit | 476 MB |
+| 48 kHz / 16 bit | 346 MB |
+| **48 kHz / 24 bit** | **518 MB** |
+| 96 kHz / 24 bit | 1037 MB |
+
+So 16 mono tracks at 48 kHz / 24 bit need 8.3 GB per hour, and 66 GB for 8 hours.
+Waveform pictures add 0.6 %. The automation log takes 24 bytes per change.
+
+**DISK** in the top bar shows how long you can still record with the tracks that are
+armed. The page warns below ten minutes.
+
+**When the disk is nearly full,** the take ends by itself, while there is still room to
+close the files properly: when less than 64 MiB plus ten seconds of the take is
+left. A message says "Take N was stopped early". The files are valid. A new take is
+refused until there is room.
+
+**When the disk is slow,** the audio waits in memory. The memory holds at least 4
+seconds of audio, and more with fewer tracks: over 30 seconds with 16 mono tracks at
+48 kHz. If that is not enough, the missing part is silence in every file, so the
+tracks stay aligned. **DROPPED** counts these frames, and a message says so at the
+end of the take.
+
+**While playing from a slow disk,** the missing parts are silent and the take stays in
+time.
+
+## 11. Crash recovery
+
+While a take is recorded, its files are brought up to date every 2 seconds. If
+the daemon is killed, the computer crashes or the power fails, the take stays on
+the disk in a state that can be repaired.
+
+**To repair it:** start the daemon and open the session (Session tab, **Open…**).
+That is all. There is no separate command. The message "Repaired 1 unfinished
+take(s) in this session" appears, and the take is marked "repaired after a crash: its
+end is missing".
+
+The repair cuts all tracks to the same length, so they stay aligned, and cuts the
+automation at the same place. It cannot bring back what had not reached the disk.
+
+**How much is lost:**
+
+- Daemon killed (`kill -9`): in the tests on the development machine 52 ms on average
+  on an idle disk, at most 1861 ms with other programs writing heavily to it
+  ([integration.md](notes/integration.md)).
+- Power cut: not tested. By design up to the last 2 seconds, plus the time the disk
+  needs to write.
+
+An unfinished take cannot be played before it is repaired. Its directory holds a file
+named `RECORDING`. After the repair there is a file named `RECOVERED` instead, with
+the length that was kept. Do not delete `RECORDING` by hand: without it the take is
+taken for complete and is never repaired.
+
+A repaired take has no `automation.mid`. Click **MIDI** beside it in the list of takes,
+and it is made.
+
+To see recovery for yourself without risk, use the test signals and a directory of
+your own:
+
+1. `build/breadmixd --backend dummy --sessions /tmp/bm-try`
+2. Make a session in the page, click REC, wait ten seconds.
+3. In another terminal: `pkill -9 -f bm-try` (it ends only the daemon that was
+   started with that directory)
+4. Start the daemon again with the same command, and open the session.
