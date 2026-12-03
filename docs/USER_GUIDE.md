@@ -91,17 +91,19 @@ default. You can also click the number and type a value.
 | S | solo |
 | R | record arm: the next take records this track. On for new tracks. |
 | MST | the track goes to the master directly, besides its sends. On by default. Switch it off to hear the track only through buses. |
-| Pan | on a stereo track this is a balance |
+| Pan | the knob; MST sits beside it. On a stereo track this is a balance. |
 | Level | the fader, from −60 dB to +12 dB. The bottom means off. |
 
-**Sends and buses.** Send number 1 of every track feeds bus 1, send number 2
-feeds bus 2, and so on. There are 2 buses to begin with, so each track has 2
-sends. **+ Bus** or **+ send** adds a bus, and with it a send on every track. There
-can be 8 buses. Removing a bus removes its send from every track.
+**Sends and buses.** Each track has one send knob per bus, lettered as in
+Ableton: send A feeds the first bus, send B the second, and so on (a bus strip
+shows its letter, "send A", under its name). There are 2 buses to begin with, so
+each track has sends A and B. **+ Bus** adds a bus, and its send appears on every
+track by itself. There can be 8 buses. Removing a bus removes its send from every
+track, and the letters after it move up.
 
-A send starts switched off. It is after the fader (POST). Click POST to make it
-PRE: then the track's fader does not change what the bus gets. Mute silences both
-kinds.
+A send starts switched off. It is after the fader (post). Click its letter to make
+it pre-fader (the letter turns amber): then the track's fader does not change what
+the bus gets. Mute silences both kinds.
 
 **Master.** The sum of all tracks and buses. It goes to two outputs of the clock
 master card: choose them on the Audio tab ("Master out L" and "Master out R").
@@ -315,7 +317,7 @@ In TAKE you can change the take:
 - Changes are kept with the take (`mix.json`). The recording itself is not changed.
 - **BACK TO RECORDED** takes all changes of the take back. For a single one, right-click
   the control and choose "Back to the recorded value".
-- R, MST and PRE / POST are not part of a take. Change them in LIVE.
+- R, MST and pre / post (a send's letter) are not part of a take. Change them in LIVE.
 
 What you hear:
 

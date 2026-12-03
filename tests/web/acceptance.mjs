@@ -213,9 +213,7 @@ try {
   await step("two sends on every track; a third is added with its bus; one master", async () => {
     ok((await S("breadmix.store.state.buses.length")) === 2, "two buses by default");
     ok((await S(`${strip(ids[0])}.querySelectorAll(".send").length`)) === 2, "two sends on a track");
-    await clickOn(`${strip(ids[0])}.querySelector(".addsend")`, "+ send");
-    await f.until(`!!document.querySelector("dialog[open]")`, "the question");
-    await clickOn(button("Add", `document.querySelector("dialog[open]")`), "Add");
+    await clickOn(`document.getElementById("addBus")`, "+ Bus");
     await f.until("breadmix.store.state.buses.length === 3", "the third bus");
     buses = await S("breadmix.store.state.buses.map((b) => b.id)");
     for (const id of ids) ok((await S(`${strip(id)}.querySelectorAll(".send").length`)) === 3, `three sends on track ${id}`);
@@ -251,12 +249,8 @@ try {
     l = await w.levels();
     ok(l.master === -Infinity, "a muted master has a level");
     await f.click(`#mixer [data-map="master:0:mute"]`);
-    // a send: its knob typed to 0 dB, and the bus has the track
-    const box = `${strip(ids[1])}.querySelector(".send .sendcol input, .send input")`;
-    await clickOn(box, "the send's value box");
-    await f.key("Home"); await S(`(() => { const i = ${box}; i.select(); })()`);
-    await f.type("0");
-    await f.key("Enter");
+    // a send: its knob set to 0 dB, and the bus has the track
+    await S(`breadmix.controls.set("track:${ids[1]}:send:${buses[0]}", 0, null)`);
     await f.until(`breadmix.store.values.get("track:${ids[1]}:send:${buses[0]}") === 0`, "the send at 0 dB");
     l = await w.levels();
     near(l.buses[0], l.tracks[1].out, 0.3, "bus 1 carries track 2");

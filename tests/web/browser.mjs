@@ -124,8 +124,10 @@ try {
     const bus = await daemon("buses[0].id");
     await f.drag(await ctl(0, `send:${bus}`), 0, -90); await sleep(60);
     ok(Math.abs(await daemon("tracks[0].sends[0].level") - (-60 + 72 * Math.SQRT1_2)) < 0.1, "send");
-    await f.click("#tracks .strip .mb.pre"); await sleep(60);
-    is([await daemon("tracks[0].sends[0].pre"), await f.eval(`document.querySelector("#tracks .strip .mb.pre").textContent`)], [true, "PRE"], "pre");
+    is(await f.eval(`[...document.querySelectorAll("#tracks .strip:first-of-type .sletter")].map((b) => b.textContent).join("")`), "AB", "lettered sends");
+    ok(await f.eval(`!document.querySelector("#tracks .addsend")`), "no + send on a track");
+    await f.click("#tracks .strip .sletter"); await sleep(60);
+    is([await daemon("tracks[0].sends[0].pre"), await f.eval(`document.querySelector("#tracks .strip .sletter").classList.contains("on")`)], [true, true], "pre");
   });
   await step("a controller moves the fader smoothly; a held fader is left alone", async () => {
     const tid = await id(0), sel = await ctl(0, "gain");
@@ -170,9 +172,9 @@ try {
     await f.until(`document.querySelectorAll("#tracks .strip").length === 8`);
   });
   await step("buses: adding one adds a send to every track", async () => {
-    await f.click("#tracks .addsend");
-    await f.click("dialog .btn.primary");
+    await f.click("#addBus");
     await f.until(`document.querySelectorAll("#buses .strip").length === 3 && document.querySelectorAll("#tracks .strip:first-of-type .send").length === 3`);
+    is(await f.eval(`document.querySelector("#tracks .strip:first-of-type .send:nth-of-type(3) .sletter").textContent`), "C", "the new bus is send C");
     await f.click("#buses .strip:nth-of-type(3) .shead");
     await f.click(".popover .mitem.danger");
     await f.click("dialog .btn.active");
@@ -290,7 +292,7 @@ try {
     await f.until(`document.body.classList.contains("takemode") && breadmix.store.transport.take === 2`, "the take's mix");
     await f.click("#viewMixer");
     is([await text("modeTake"), await text("takeBarText"), await f.eval(`document.getElementById("takeReset").disabled`)], ["TAKE", "Take 2: the recorded mix", true], "the bar");
-    await shows(`[...document.querySelectorAll("#tracks .mb.arm, #tracks .mb.mst, #tracks .mb.pre")].every((b) => b.disabled) && !document.querySelector('${mute}').disabled`, true, "what a take does not have is locked");
+    await shows(`[...document.querySelectorAll("#tracks .mb.arm, #tracks .mb.mst, #tracks .sletter")].every((b) => b.disabled) && !document.querySelector('${mute}').disabled`, true, "what a take does not have is locked");
     await f.click("#play");
     await f.until(`document.body.classList.contains("playing")`);
     await sleep(200);

@@ -376,11 +376,13 @@ section 3 with stereo meters.
 2. Strip buttons: **M** (mute → `--critical` when on, like the reference's
    OFF), **S** (solo → `--accent`), **R** (record arm → `--critical` when
    armed; it pulses only while recording).
-3. Sends: one row per bus: a 30 px knob (`svg.knob`, narrow size), the bus
-   name as caption, the level in a value box on hover or focus. A send at
-   −60 dB reads `off` and its knob is dimmed (`opacity: 0.35`).
-4. Pan: a bipolar knob (arc from the top), caption "PAN", value "L 30",
-   "C", "R 12".
+3. Sends: caption "SENDS", then a two-column grid of 30 px knobs
+   (`svg.knob`), one per bus, each with the bus's letter under it (A, B,
+   C… in bus order, as in Ableton). A send at −60 dB reads `off` and its
+   knob is dimmed (`opacity: 0.35`).
+4. Pan: a bipolar knob (arc from the top), caption "PAN", no value box
+   (the value, "L 30", "C", "R 12", is in the knob's tooltip and aria text).
+   On a track, **MST** sits on the same row, right of the knob.
 5. Inserts: four empty `.slot` outlines at 0.35 opacity with the caption
    "INSERTS" (no interaction in v1). Collapsible; collapsed by default when
    the window is shorter than 860 px (the reference's breakpoint).
@@ -435,8 +437,11 @@ Where the page in `web/` departs from or adds to the text above:
 - **Touch**: faders and knobs use `touch-action: pan-x`, so a sideways swipe
   that starts on one scrolls the mixer.
 - **Wheel** on a fader or knob: 2 % of the travel per notch, Shift = fine.
-- **Sends** always show their value box, with a POST / PRE button under it;
-  "+ send" adds a bus. **MST** beside PAN is `to_master` (outlined in amber
+- **Sends** are lettered knobs with no value box (the value is in the
+  knob's tooltip and aria text). The letter (`.sletter`) is the pre / post
+  switch: amber = pre-fader. There is no "+ send" on a track: **+ Bus**
+  adds a bus, and its send appears on every track. A bus strip's subtitle
+  is its letter ("send C"). **MST** right of the pan knob is `to_master` (outlined in amber
   when on, because it is on for almost every track).
 - **MIDI learn** also has a mode (LEARN in the bar): a click on a control
   arms it. Pan, mute and solo can be learned too.
