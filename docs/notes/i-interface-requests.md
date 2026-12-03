@@ -37,3 +37,9 @@ Each in a commit of its own:
   frame), the track's subtitle once on this branch (same kind of race). The
   long press had failed in an earlier run; it could not be made to fail again
   and its cause is not known.
+- `tests/test_recorder.c` (phase c's file): `feed_until_error` sleeps after a
+  refused block. `disk_nearly_full_stops_the_take_cleanly` failed once in
+  `make test-long`; on `main` too when a sync takes 1.5 s (2 of 3 runs): a
+  stopping recorder refuses blocks before it reports the error, and the test
+  used up its 2,000,000 blocks while the files were being closed. No check
+  was changed.
