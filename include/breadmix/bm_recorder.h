@@ -14,6 +14,11 @@
  * every few seconds, and writes silence wherever a record is missing, so
  * every file always has the same length and stays aligned to the sample
  * clock whatever the disk does.
+ *
+ * When the disk fails or fills up the disk thread stops the take by itself:
+ * it brings every file to the same length, closes them as valid files and
+ * reports the reason in bm_recorder_stats.error.  The realtime thread is
+ * never held up; blocks offered after that are refused.
  */
 #ifndef BREADMIX_BM_RECORDER_H
 #define BREADMIX_BM_RECORDER_H
@@ -32,7 +37,9 @@ typedef struct bm_recorder_config {
     uint32_t max_channels;       /* most channels a take can have;        */
                                  /* 0 = BM_MAX_TRACKS * 2                 */
     uint32_t ring_ms;            /* audio the ring can hold while the disk */
-                                 /* stalls; 0 = 4000                      */
+                                 /* stalls, at max_channels (a take with   */
+                                 /* fewer channels has in proportion more  */
+                                 /* time); 0 = 4000                        */
     uint32_t flush_interval_ms;  /* header rewrite + sync; 0 = 2000       */
 } bm_recorder_config;
 
@@ -60,7 +67,10 @@ typedef struct bm_take_spec {
 
 typedef struct bm_recorder_stats {
     bool     active;             /* between start and stop */
-    uint64_t frames_written;     /* take frames on disk, silence included */
+    uint64_t frames_written;     /* take frames given to the files, silence */
+                                 /* included (up to one flush interval of   */
+                                 /* them may not be synced yet); after stop */
+                                 /* or an error: the length of the take     */
     uint64_t bytes_written;      /* audio bytes, all files */
     uint64_t dropped_blocks;     /* blocks the ring refused (disk too slow) */
     uint64_t dropped_frames;     /* frames replaced by silence */
@@ -68,6 +78,15 @@ typedef struct bm_recorder_stats {
     float    ring_fill_peak;     /* 0..1 highest since start */
     int      error;              /* BM_OK, or what stopped the disk thread */
                                  /* (BM_ERR_NO_SPACE, BM_ERR_IO)           */
+    /* Added by phase (c); everything above is as phase 1 defined it. */
+    uint64_t silence_frames;     /* frames of silence the disk thread put   */
+                                 /* in for dropped blocks; equals           */
+                                 /* dropped_frames once the take has stopped */
+    bool     disk_known;         /* the two numbers below are valid */
+    uint64_t disk_free_bytes;    /* on the take's volume, at the last flush */
+    double   seconds_left;       /* recording time left for THIS take before */
+                                 /* it is stopped for lack of space; -1 when */
+                                 /* unknown or no take is active             */
 } bm_recorder_stats;
 
 /* Control thread.  Allocates the ring (and touches its pages). */
@@ -80,6 +99,11 @@ void bm_recorder_destroy(bm_recorder *r);
  * GLUE, control thread.  Creates the take directory, the RECORDING marker,
  * take.json and one file per track, and starts the disk thread.  Only after
  * this has returned BM_OK does bm_app tell the engine to record.
+ *
+ * Everything is synced before it returns (each file, the take directory,
+ * the directory above it).  When it fails, what it created is removed
+ * again.  BM_ERR_EXISTS if the directory is there, BM_ERR_STATE if a take
+ * is active, BM_ERR_NO_SPACE if the disk is too full to start.
  */
 int bm_recorder_start(bm_recorder *r, const bm_take_spec *spec);
 
@@ -98,11 +122,48 @@ bool bm_recorder_rt_write(bm_recorder *r, bm_frames_t take_frame, uint32_t nfram
  * Writes what is left in the ring, pads every file with silence to exactly
  * `take_frames` frames (the length the engine counted), finalises the
  * headers, removes the RECORDING marker and stops the disk thread.
+ *
+ * If the take was stopped early by an error (bm_recorder_stats.error) that
+ * error is returned; the files are then valid at the length
+ * bm_recorder_stats.frames_written, shorter than take_frames, and the
+ * marker is removed all the same.  Only when closing the files itself
+ * failed does the marker stay, so that the recovery pass repairs the take
+ * the next time the session is opened.
  */
 int bm_recorder_stop(bm_recorder *r, bm_frames_t take_frames);
 
 /* GLUE, any thread. */
 void bm_recorder_get_stats(bm_recorder *r, bm_recorder_stats *out);
+
+/* ---- disk space ---------------------------------------------------------- */
+
+/*
+ * A take is never allowed to fill the disk.  At every flush the disk thread
+ * looks at the free space of the take's volume; when less than the RESERVE
+ * is left it stops the take while there is still room to do it properly:
+ * everything received is written, the files are closed complete and equal
+ * in length, and bm_recorder_stats.error becomes BM_ERR_NO_SPACE.
+ * bm_recorder_start refuses (BM_ERR_NO_SPACE) when the reserve is not free
+ * to begin with.
+ *
+ * The default reserve is 64 MiB plus ten seconds of the take.
+ */
+uint64_t bm_recorder_default_reserve(uint32_t sample_rate, uint32_t bit_depth,
+                                     uint32_t channels);
+
+/* Control thread, no take active.  Sets the reserve for the takes that
+ * follow; 0 = the default again.  (Tests use small values.) */
+void bm_recorder_set_disk_reserve(bm_recorder *r, uint64_t bytes);
+
+/*
+ * How long a take of `channels` channels could record into `dir` (or, when
+ * it does not exist yet, the nearest directory above it that does) before
+ * it would be stopped: (free bytes - default reserve) / bytes per second.
+ * For the status display before a take starts; during a take use
+ * bm_recorder_stats.seconds_left.  Either out parameter may be NULL.
+ */
+int bm_recorder_time_left(const char *dir, uint32_t sample_rate, uint32_t bit_depth,
+                          uint32_t channels, uint64_t *free_bytes, double *seconds);
 
 /* ---- recovery ----------------------------------------------------------- */
 
