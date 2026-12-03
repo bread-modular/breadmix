@@ -160,7 +160,8 @@ a level. The mixer (`src/mixer/mixer.c`, phase b) implements exactly this:
   master. Switched off, the track reaches the master only through buses.
 - **Mute** closes every gate of its strip: a muted track's direct output and
   all its sends (pre-fader ones too), a muted bus's output, the master's
-  output. Mute wins over solo.
+  output, unless the strip itself is soloed: its own solo overrides its
+  mute (section 5.1).
 - **Solo**: section 5.1.
 - **Insert chains**: `bm_insert_chain_process` is called for every strip
   that is switched on, at the place the picture shows, on the strip's
@@ -222,9 +223,11 @@ at least one track or bus is soloed.
 | send of track *t* to bus *k* (pre- or post-fader) | open | open if *t* is soloed or *k* is soloed |
 | bus *k* output | open | open if *k* is soloed or any track is soloed |
 
-and in every case a gate is closed while its strip is **muted** (the track
-for the first two rows, the bus for the third). A muted strip that is soloed
-is silent itself and still silences the others. The master has no solo.
+and in every case a gate is closed while its strip is **muted** and not
+soloed (the track for the first two rows, the bus for the third). A strip's
+own solo overrides its mute: a muted strip that is soloed is heard, as if it
+were not muted, and silences the others; when its solo is cleared its mute
+holds again. The master has no solo.
 
 What follows from the table:
 

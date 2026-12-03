@@ -113,7 +113,9 @@ It is not recorded.
   to. Nothing else.
 - Solo a bus: you hear that bus with everything that feeds it. The dry tracks
   are not heard.
-- Several solos add up. Mute wins over solo.
+- Several solos add up.
+- Solo overrides mute: a muted track or bus that you solo is heard. Clear the
+  solo and it is muted again, if its mute is still on.
 
 Solo and mute change what you hear, not what is recorded.
 

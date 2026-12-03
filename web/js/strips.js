@@ -77,12 +77,13 @@ export class Mixer {
     requestAnimationFrame(() => { this.syncing = false; });
   }
 
-  // Strips that are silent because of mute or somebody's solo are dimmed.
+  // Strips that are silent because of mute or somebody's solo are dimmed. A
+  // strip's own solo overrides its mute.
   solo() {
     const { store } = this.app;
     for (const list of [this.order.tracks, this.order.buses]) {
       const any = list.some((s) => store.value(s.key("solo")));
-      for (const s of list) s.root.classList.toggle("silent", !!store.value(s.key("mute")) || (any && !store.value(s.key("solo"))));
+      for (const s of list) s.root.classList.toggle("silent", !store.value(s.key("solo")) && (!!store.value(s.key("mute")) || any));
     }
     this.order.master?.root.classList.toggle("silent", !!store.value("master:0:mute"));
     const n = [...this.order.tracks, ...this.order.buses].filter((s) => store.value(s.key("solo"))).length;

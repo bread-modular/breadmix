@@ -436,7 +436,9 @@ static void track_update(bm_mixer *m, track *t, int32_t len)
 {
     const bool on = t->state == ST_ON;
     const bool any_solo = m->any_track_solo || m->any_bus_solo;
-    const bool open = on && !t->mute;
+    /* A strip's own solo overrides its mute: soloed, it is heard; unsoloed,
+     * the mute holds again. */
+    const bool open = on && (!t->mute || t->solo);
     const float direct = (open && (!any_solo || t->solo)) ? t->fader : 0.0f;
     bool moving = false;
 
@@ -485,7 +487,7 @@ static void track_update(bm_mixer *m, track *t, int32_t len)
 static void bus_update(bm_mixer *m, bus *b, int32_t len)
 {
     const bool any_solo = m->any_track_solo || m->any_bus_solo;
-    const bool open = b->state == ST_ON && !b->mute &&
+    const bool open = b->state == ST_ON && (!b->mute || b->solo) &&
                       (!any_solo || b->solo || m->any_track_solo);
     const float g = open ? b->fader : 0.0f;
     bool moving = false;

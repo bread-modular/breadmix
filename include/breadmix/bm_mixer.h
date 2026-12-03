@@ -31,7 +31,9 @@
  *   heard.  Otherwise a soloed track is heard directly and through every
  *   bus, a soloed bus is heard with everything that feeds it, and nothing
  *   else is: an unsoloed track's direct output is silent, and its send to
- *   bus k passes only if bus k is soloed.  Mute always wins.
+ *   bus k passes only if bus k is soloed.  Mute closes every gate of its
+ *   strip unless the strip itself is soloed: a muted strip that is soloed
+ *   is heard, and is muted again when its solo is cleared.
  * - Every gain coefficient is a per-sample linear ramp from its old to its
  *   new value: BM_MIX_RAMP_MS for fader, pan, send level, send mode and
  *   to_master, BM_MIX_RAMP_FAST_MS for mute and solo.  A strip that is

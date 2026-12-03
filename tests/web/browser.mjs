@@ -106,7 +106,10 @@ try {
   });
   await step("switches, pan and sends", async () => {
     for (const p of ["mute", "solo"]) { await f.click(await ctl(0, p)); await sleep(60); is(await daemon(`tracks[0].${p}`), true, p); }
-    is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 8, "dimmed by solo and mute");
+    is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 7, "dimmed by solo; the soloed strip is heard though muted");
+    await f.click(await ctl(0, "solo")); await sleep(60);
+    is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 1, "unsoloed: muted again");
+    await f.click(await ctl(0, "solo")); await sleep(60);
     await f.click("#soloOff"); await f.click(await ctl(0, "mute")); await sleep(60);
     is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 0, "nothing dimmed");
     await f.click("#tracks .strip .mb.arm"); await sleep(60);
