@@ -207,6 +207,7 @@ async function boot() {
     $("mockTag").hidden = false;
     window.breadmix = app;                                             // for tests/web/browser.mjs
   }
+  if (query.get("test") === "1") window.breadmix = app;                // for tests/web/arrange.mjs
   app.client = new Client({
     connect, store: app.store,
     on: {
