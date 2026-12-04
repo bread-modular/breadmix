@@ -172,7 +172,8 @@ $ make check-plan FILES=src/transport/transport.c
 ## The smoke suite
 
 `tools/test/smoke.list`: chosen cases of existing test programs, a 10-minute
-fast-mode run of `breadmixd` with 16 tracks, and the page's Node unit tests.
+fast-mode run of `breadmixd` with 16 tracks, the page's Node unit tests and
+the packaged daemon (`make dist`) run away from the repository.
 No browser, no sound card (the dummy backend), about 3 s of tests on 8 at a
 time. The cases are picked by name; a name that matches no test fails the run
 (`tests/bm_test.h` exits 2), so a renamed test cannot silently drop out.
@@ -197,6 +198,7 @@ The workflows it checks, as `make smoke` prints them:
 | 14 | 16 tracks for ten minutes of audio, nothing dropped | `breadmixd --mode fast` |
 | 15 | The page's own logic: levels and fader taper, meter frames, messages, the client, the timeline, dragging | `node --test tests/web/logic.test.js timeline.test.js drag.test.js` |
 | 16 | Export a take: the master, its stems or one track, a range, WAV or MP3; download it | `test_export_server` (over the WebSocket and HTTP; compared with the renderer when the build has it), `test_export` (WAV to the sample, MP3 frames and the bundled encoder's LAME tag) |
+| 17 | The package of `make dist`, moved anywhere: its own encoder, its page, an MP3 export | `tools/test/dist_check.sh`: the tarball extracted outside the repository and started from another folder with no library path variables; the running daemon must have loaded `lib/`'s encoder and no other LAME; with Node a take is exported as MP3 and its LAME tag (and ffmpeg, when present) must give the take's exact length |
 
 ### How much of what users do
 

@@ -76,4 +76,7 @@ test_recover
 
 ## Export a take: the master, its stems or one track, a range, WAV or MP3; download it
 test_export_server a_page_exports_the_master_and_downloads_it stems_and_one_track_in_16_bit the_download_is_what_the_renderer_renders
-test_export master_wav_24_is_the_source_to_the_sample mp3_through_lame_when_it_is_installed
+test_export master_wav_24_is_the_source_to_the_sample mp3_through_bundled_lame
+
+## The package of make dist, moved anywhere: its own encoder, its page, an MP3 export
+@run tools/test/dist_check.sh $BUILD

@@ -10,5 +10,9 @@
   tests, builds and runs them; `smoke.list` is the smoke suite;
   `selftest.sh` tests the routing, the decision of `make check-plan` (scope,
   next command, when to stop) and that failures reach the exit status.
+  `dist_check.sh` (in the smoke suite) extracts `make dist` outside the
+  repository and checks that the daemon loads its own bundled encoder, serves
+  its page and, with Node (`dist_export.mjs`), exports a take as MP3 of the
+  exact length.
 
 `make soak` runs the phase 1 soak directly through `breadmixd`.
