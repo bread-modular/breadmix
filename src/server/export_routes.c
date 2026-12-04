@@ -132,14 +132,18 @@ int bm_server_export_start(bm_server *s, const bm_export_start *in, uint32_t *id
             rc = nt;
             snprintf(why, why_len, "take.json of take %u cannot be read", (unsigned)in->take);
         } else {
+            /* Playback plays the take's files of tracks that are in the
+             * mixer; a track removed since has no stem. */
             if (nt > BM_MAX_TRACKS) nt = BM_MAX_TRACKS;
-            rq->n_tracks = (uint32_t)nt;
-            for (int i = 0; i < nt; i++) {
-                rq->track_ids[i] = ids[i];
+            rq->n_tracks = 0;
+            for (int i = 0; i < nt; i++)
                 for (uint32_t m = 0; m < s->model->n_tracks; m++)
-                    if (s->model->tracks[m].id == ids[i])
-                        bm_strlcpy(rq->track_names[i], s->model->tracks[m].name, BM_NAME_LEN);
-            }
+                    if (s->model->tracks[m].id == ids[i]) {
+                        rq->track_ids[rq->n_tracks] = ids[i];
+                        bm_strlcpy(rq->track_names[rq->n_tracks], s->model->tracks[m].name, BM_NAME_LEN);
+                        rq->n_tracks++;
+                        break;
+                    }
         }
     }
     free(takes);
@@ -157,7 +161,8 @@ int bm_server_export_start(bm_server *s, const bm_export_start *in, uint32_t *id
     switch (rc) {
     case BM_OK: break;
     case BM_ERR_NOT_FOUND:
-        snprintf(why, why_len, "take %u has no track %u", (unsigned)in->take, (unsigned)in->track_id);
+        snprintf(why, why_len, "take %u has no track %u in the mixer", (unsigned)in->take,
+                 (unsigned)in->track_id);
         break;
     case BM_ERR_UNSUPPORTED: {
         bm_export_caps caps;
@@ -170,7 +175,8 @@ int bm_server_export_start(bm_server *s, const bm_export_start *in, uint32_t *id
         snprintf(why, why_len, "%u exports are waiting already", BM_EXPORT_MAX_QUEUED);
         break;
     case BM_ERR_INVALID:
-        snprintf(why, why_len, "%s", in->what == BM_EXPORT_STEMS ? "the take has no tracks" : "invalid export");
+        snprintf(why, why_len, "%s", in->what == BM_EXPORT_STEMS ? "the take has no track that is in the mixer"
+                                                                 : "invalid export");
         break;
     default: break;
     }
