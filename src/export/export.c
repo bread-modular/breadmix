@@ -602,8 +602,10 @@ static int open_all(run *r)
     return BM_OK;
 }
 
-/* Counts samples beyond full scale, keeps the peak, and makes a NaN or an
- * infinity silence (an encoder must not see them). */
+/* Counts samples beyond full scale, keeps the peak, makes a NaN or an
+ * infinity silence (an encoder must not see them) and clips the rest to full
+ * scale, so that every format clips as PROTOCOL.md 10 says (the WAV writer
+ * would; LAME would encode the overshoot). */
 static void measure(float *s, uint32_t n, bm_export_file_info *f)
 {
     float peak = f->peak;
@@ -615,8 +617,11 @@ static void measure(float *s, uint32_t n, bm_export_file_info *f)
             clipped++;
             continue;
         }
-        if (a > 1.0f) clipped++;
         if (a > peak) peak = a;
+        if (a > 1.0f) {
+            clipped++;
+            s[i] = s[i] > 0.0f ? 1.0f : -1.0f;
+        }
     }
     f->peak = peak;
     f->clipped += clipped;
