@@ -161,9 +161,15 @@ int bm_mem_lock_all(void)
 
 uint64_t bm_time_ns(void)
 {
+#if defined(__APPLE__)
+    /* Darwin's CLOCK_MONOTONIC ticks in microseconds, which can miss an
+     * entire mixer block. RAW has finer resolution and still counts sleep. */
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
 }
 
 void bm_sleep_ns(uint64_t ns)
