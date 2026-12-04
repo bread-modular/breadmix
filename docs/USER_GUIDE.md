@@ -429,6 +429,10 @@ What AUTOMATION does elsewhere:
       edits.json          what you deleted in the take, if anything
     0002/
   cache/                  waveform pictures. Can be deleted at any time.
+  exports/                audio you exported (below)
+    take-0001-20261204-060312-master/
+      take-0001-master.wav
+      export.json         what was exported: take, range, format, levels
 ```
 
 - The number in `track-0003.wav` is the track's internal number, not its place in
@@ -447,6 +451,37 @@ What AUTOMATION does elsewhere:
 
 To go back to a take as it was recorded, delete its `edits.json` while the session is
 closed.
+
+### Exporting audio
+
+A take can be exported as audio files that any other program opens:
+
+- **the master**: the mix, as Play plays it (its moves, your changes to the take's
+  mix, deletions, muted lanes, the mixer), or
+- **stems**: one file per track of the take: what the track itself sends to the
+  master, after its fader and pan, without its sends (the buses). A track that is
+  muted, or silenced by another track's solo, is silent in its stem, as you hear it.
+  The master can come along. Or
+- **one track**, the same as its stem.
+
+Over the whole take or over a range of it, to the sample, as **WAV** (24 or 16 bit,
+the take's sample rate) or **MP3** (128 to 320 kbit/s). The export uses the mix as it
+is when you start it; you can go on working, also recording, meanwhile (while
+recording, exports write slowly to leave the disk to the recorder). Several exports
+wait their turn.
+
+The files are made on the computer that runs BreadMix, in the session's `exports/`
+folder, and the page downloads them from there: also a page opened on another
+computer. They stay in `exports/` until you delete the export. An export that cannot
+finish (the disk is full: an export always leaves 1 GiB free; a file of the take
+cannot be read) leaves no files behind and says why.
+
+- Levels above full scale are clipped in the file; the export says how many samples
+  were, so that you can lower the master and export again.
+- **MP3** needs LAME on the computer that runs BreadMix (Linux: the `lame` package of
+  your distribution; macOS: `brew install lame`). Without it only WAV is offered.
+  MP3 players that read LAME's header (most do) play exactly the exported range;
+  others add a few milliseconds of silence at the start.
 
 Every detail: [SESSION_FORMAT.md](SESSION_FORMAT.md).
 

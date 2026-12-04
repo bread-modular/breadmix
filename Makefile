@@ -69,6 +69,11 @@ ifeq ($(UNAME_S),Linux)
   ALL_LDFLAGS += -Wl,-z,now
 endif
 ALL_LDLIBS  := -lm $(LDLIBS)
+# dlopen (bm_dl_open: the MP3 encoder is loaded when it is installed, never
+# linked).  In libc since glibc 2.34; older ones need libdl.
+ifeq ($(UNAME_S),Linux)
+  ALL_LDLIBS += -ldl
+endif
 ifeq ($(UNAME_S),Darwin)
   ALL_LDLIBS += -framework CoreAudio -framework CoreMIDI -framework CoreFoundation \
                 -framework AudioUnit -framework AudioToolbox \
@@ -118,6 +123,20 @@ $(BACKENDS_CONFIG): darwin-backends-force
 	@printf '%s\n' '$(strip $(DARWIN_BACKENDS))' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 endif
+
+# The export (src/export/) renders through the offline renderer (src/render/,
+# bm_render.h) when that module is in the tree; without it an export answers
+# `unsupported`.  Its presence is tracked like the Darwin backends', so a
+# reused build directory is rebuilt when it appears.
+HAVE_RENDER := $(if $(wildcard src/render/*.c),-DBM_HAVE_RENDER)
+RENDER_CONFIG := $(BUILD)/obj/src/export/.render
+$(BUILD)/obj/src/export/export_render.o: BACKEND_FLAGS += $(HAVE_RENDER)
+$(BUILD)/obj/src/export/export_render.o: $(RENDER_CONFIG)
+.PHONY: render-config-force
+$(RENDER_CONFIG): render-config-force
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(strip $(HAVE_RENDER))' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # `make run`: the daemon on this machine's sound card, and its page in the
 # browser.  The page comes up also when the card cannot be opened (another

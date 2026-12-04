@@ -5,6 +5,7 @@
 #include "server_private.h"
 
 #include "../session/model_json.h"
+#include "breadmix/bm_export.h"
 #include "breadmix/bm_session.h"
 #include "breadmix/bm_util.h"
 
@@ -701,6 +702,91 @@ static int cmd_take_redo(cmd *k)
     return explain_edit(k, rc, take);
 }
 
+/* ------------------------------------------------------------------------
+ * 10. Exports
+ * --------------------------------------------------------------------- */
+
+/* An optional string member; `*out` keeps its default when it is absent. */
+static int get_opt_str(cmd *k, const char *key, const char **out)
+{
+    return bm_json_get(k->msg, key) ? get_str(k, k->msg, key, out) : BM_OK;
+}
+
+static int cmd_export_start(cmd *k)
+{
+    bm_export_start in;
+    memset(&in, 0, sizeof in);
+    const char *what = NULL, *format = "wav";
+    int64_t v = 0;
+    int rc = get_id(k, "take", &in.take);
+    if (rc == BM_OK) rc = get_str(k, k->msg, "what", &what);
+    if (rc == BM_OK) rc = get_opt_str(k, "format", &format);
+    if (rc != BM_OK) return rc;
+    if (strcmp(what, "master") == 0) in.what = BM_EXPORT_MASTER;
+    else if (strcmp(what, "stems") == 0) in.what = BM_EXPORT_STEMS;
+    else if (strcmp(what, "track") == 0) in.what = BM_EXPORT_TRACK;
+    else return explain(k, BM_ERR_INVALID, "\"what\" must be \"master\", \"stems\" or \"track\"");
+    if (strcmp(format, "wav") == 0) in.format = BM_EXPORT_WAV;
+    else if (strcmp(format, "mp3") == 0) in.format = BM_EXPORT_MP3;
+    else return explain(k, BM_ERR_INVALID, "\"format\" must be \"wav\" or \"mp3\"");
+
+    if (in.what == BM_EXPORT_TRACK && (rc = get_id(k, "track", &in.track_id)) != BM_OK) return rc;
+    const bm_json *m = bm_json_get(k->msg, "master");
+    if (m && bm_json_typeof(m) != BM_JSON_BOOL)
+        return explain(k, CMD_BAD_REQUEST, "\"master\" must be true or false");
+    in.with_master = bm_json_bool(m, false);
+    if (bm_json_get(k->msg, "from")) {
+        if ((rc = get_int(k, k->msg, "from", 0, INT64_MAX, &v)) != BM_OK) return rc;
+        in.has_from = true;
+        in.from = (bm_frames_t)v;
+    }
+    if (bm_json_get(k->msg, "to")) {
+        if ((rc = get_int(k, k->msg, "to", 0, INT64_MAX, &v)) != BM_OK) return rc;
+        in.has_to = true;
+        in.to = (bm_frames_t)v;
+    }
+    in.bits = 24;
+    in.kbps = 320;
+    if (bm_json_get(k->msg, "bits")) {
+        if ((rc = get_int(k, k->msg, "bits", 0, 64, &v)) != BM_OK) return rc;
+        if (v != 16 && v != 24) return explain(k, BM_ERR_INVALID, "\"bits\" must be 16 or 24");
+        in.bits = (uint8_t)v;
+    }
+    if (bm_json_get(k->msg, "kbps")) {
+        if ((rc = get_int(k, k->msg, "kbps", 0, 1000, &v)) != BM_OK) return rc;
+        if (v != 128 && v != 160 && v != 192 && v != 256 && v != 320)
+            return explain(k, BM_ERR_INVALID, "\"kbps\" must be 128, 160, 192, 256 or 320");
+        in.kbps = (uint16_t)v;
+    }
+    char why[160] = "";
+    rc = bm_server_export_start(k->s, &in, &k->id, why, sizeof why);
+    if (rc != BM_OK && why[0]) return explain(k, rc, "%s", why);
+    return rc;
+}
+
+static int cmd_export_cancel(cmd *k)
+{
+    uint32_t id;
+    int rc = get_id(k, "id", &id);
+    if (rc != BM_OK) return rc;
+    bm_export *x = bm_server_exporter(k->s);
+    rc = x ? bm_export_cancel(x, id) : BM_ERR_NOT_FOUND;
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no export %u", (unsigned)id);
+    if (rc == BM_ERR_STATE) return explain(k, rc, "export %u has ended already", (unsigned)id);
+    return rc;
+}
+
+static int cmd_export_delete(cmd *k)
+{
+    uint32_t id;
+    int rc = get_id(k, "id", &id);
+    if (rc != BM_OK) return rc;
+    bm_export *x = bm_server_exporter(k->s);
+    rc = x ? bm_export_delete(x, id) : BM_ERR_NOT_FOUND;
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no export %u", (unsigned)id);
+    return rc;
+}
+
 static int cmd_takes_get(cmd *k)
 {
     k->then = THEN_TAKES;
@@ -925,6 +1011,9 @@ static const struct {
     { "take.param", cmd_take_param },
     { "take.reset", cmd_take_reset },
     { "take.export_midi", cmd_take_export_midi },
+    { "export.start", cmd_export_start },
+    { "export.cancel", cmd_export_cancel },
+    { "export.delete", cmd_export_delete },
     { "take.delete", cmd_take_delete },
     { "take.cut", cmd_take_cut },
     { "take.undo", cmd_take_undo },

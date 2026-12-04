@@ -215,6 +215,18 @@ int bm_fs_list(const char *dir, bm_fs_list_fn fn, void *user);
 int bm_fs_home(char *buf, size_t buflen);
 
 /*
+ * Shared libraries that are used when they are there (the MP3 encoder,
+ * src/export/): never a build dependency.  bm_dl_open tries the names in
+ * order, the way the OS's loader finds them (bare names: its search path),
+ * and returns NULL when none loads.  bm_dl_sym: NULL when the symbol is
+ * missing.  Not for the realtime thread.
+ */
+typedef struct bm_dl bm_dl;
+bm_dl *bm_dl_open(const char *const *names, size_t n);
+void *bm_dl_sym(bm_dl *lib, const char *symbol);
+void bm_dl_close(bm_dl *lib);   /* NULL is allowed */
+
+/*
  * Fault injection, for tests of the code that must survive a full or
  * failing disk (the recorder, the recovery pass).  While a hook is set it
  * is asked before every operation below that changes the disk, on the

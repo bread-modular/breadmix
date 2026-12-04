@@ -5,6 +5,11 @@
 Install Apple's Command Line Tools for Clang and `make` (`xcode-select --install`
 if needed). [source](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)
 
+For MP3 export, install LAME (`brew install lame`). It is loaded when
+`breadmixd` starts, from Homebrew's `/opt/homebrew/lib` or `/usr/local/lib`
+(or MacPorts' `/opt/local/lib`); `--mp3-lib PATH` names another. Without it
+the build and WAV export are unaffected.
+
 **Use headphones at low volume, or turn the speakers down and mute the master
 before assigning a microphone to a track.** A live mic routed to nearby speakers
 can feed back. To stop feedback, mute the mic track or master immediately. A

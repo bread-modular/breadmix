@@ -11,7 +11,9 @@ It has two parts:
   work. With `make run`, other computers on your network can open it too.
 
 The BreadMix core is C11. macOS uses a small Objective-C adapter for
-microphone consent. There are no third-party libraries.
+microphone consent. There are no third-party libraries to build it; MP3
+export uses LAME (libmp3lame) when it is installed, and WAV export works
+without it.
 
 ## What it does today
 
