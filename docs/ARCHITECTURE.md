@@ -45,14 +45,16 @@ development machine).
 
 ## 2. Hard rules
 
-1. **C11, and only libc, libm, pthreads and OS/kernel headers.** No
-   third-party library of any kind. WAV/RF64, MIDI files, MIDI parsing, the
+1. **C11 core, no third-party libraries.** The OS adapters use system
+   libraries and frameworks. The macOS microphone consent adapter is the
+   small Objective-C exception. WAV/RF64, MIDI files, MIDI parsing, the
    resampler, HTTP, WebSocket (with SHA-1 and base64) and JSON are ours.
 2. **The portable code never touches the OS.** Everything outside `src/os/`
    reaches the OS only through three interfaces: `bm_platform.h` (threads,
    time, files, sockets), `bm_audio_backend.h` and `bm_midi_backend.h`.
    `make lint` (part of `make test`) fails the build when a portable file
-   includes an OS header. Linux is the focus, macOS is next, Windows later.
+   includes an OS header. Linux uses ALSA; macOS uses CoreAudio and
+   CoreMIDI. Windows is planned.
 3. **Realtime rules.** On the realtime audio thread: no locks, no `malloc` /
    `free`, no system call that can block, no file or socket access, no
    logging. Reading the monotonic clock is allowed. Everything it needs is
@@ -532,7 +534,7 @@ cards. Details and measurements: `docs/notes/a-alsa.md`.
   there: cards with formats and period rules the development machine does
   not have, and any errno from any call.
 
-**MIDI (phase f, done)**, `src/os/linux/midi/`: raw `read` on
+**Linux MIDI (phase f, done)**, `src/os/linux/midi/`: raw `read` on
 `/dev/snd/midiC<c>D<d>`; every input port is opened. One thread sleeps in
 `poll` on the ports, an inotify watch of `/dev/snd` and a wake-up pipe, so it
 costs nothing while nothing moves. A port's id is
@@ -541,6 +543,25 @@ kernel derives from the device's name: a controller that returns on another
 card number keeps its id. Two identical controllers get ids by the order in
 which they were plugged in (`X`, `X_1`). The backend delivers raw bytes; the
 parser is portable (`bm_midi.h`).
+
+**macOS.** `--backend coreaudio` selects CoreAudio and CoreMIDI input behind
+the shared audio and MIDI interfaces. CoreMIDI feeds MIDI 1 bytes to the C
+parser. `make run` selects CoreAudio on Darwin; the daemon invoked without
+`--backend` still selects `dummy`.
+
+For distinct non-aggregate system defaults the audio backend creates a private
+CoreAudio aggregate, with the output as clock source and drift correction for
+the input. An explicitly selected duplex or user-created Aggregate Device is
+opened directly. macOS handles drift for aggregate members rather than the
+Linux resampler. The engine rate must match the active endpoints' current
+nominal rate; the backend does not change shared device rates.
+
+The macOS-only Objective-C adapter checks microphone consent during explicit
+non-realtime setup of capture routes, not during listing or automatic recovery.
+Darwin builds link system frameworks and embed the microphone usage description
+in the `breadmixd` executable. This does not change the C11 core or introduce
+an app bundle. See [Mac setup](MACOS.md) and
+[macOS validation](ROADMAP.md#macos-validation).
 
 **The dummy backend (phase 1)**: test signals that are a pure function of
 (channel, frame) (`bm_dummy_sample`), so anything recorded or mixed can be
@@ -899,6 +920,9 @@ src/core/        ring, control queue, insert chain, model, utilities      [1]
 src/os/posix/    platform layer for Linux and macOS                       [1]
 src/os/linux/audio/   ALSA PCM backend                                    [a]
 src/os/linux/midi/    raw MIDI backend                                    [f]
+src/os/macos/audio/   CoreAudio backend
+src/os/macos/midi/    CoreMIDI input backend
+src/os/macos/privacy/ Objective-C microphone consent adapter and usage plist
 src/backend/     dummy audio + MIDI backends, backend registry            [1]
 src/resample/    resampler, drift corrector                               [a]
 src/mixer/       mixer                                                    [b]
@@ -916,8 +940,8 @@ tests/           bm_test.h, test_*.c, os/<os>/test_*.c
 tools/           soak and maintenance scripts                             [h]
 ```
 
-`src/os/macos/` and `src/os/windows/` appear with those ports; the Makefile
-already selects `src/os/<os>/` by `uname`.
+The Makefile selects the OS directories by `uname`: Linux and Darwin both
+use `src/os/posix/` plus their own adapters. `src/os/windows/` is planned.
 
 ## 15. The server (phase d)
 

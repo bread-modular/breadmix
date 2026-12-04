@@ -626,7 +626,12 @@ have the xruns, the block times and the gaps between blocks),
 two seconds after the start) and `NAME.summary`. `hwrun.mjs` mutes the
 master and every track before anything else; nothing is played.
 
-## 10. What the macOS backend will need that the interface does not have
+## 10. Interface gaps noted before the macOS backend
+
+These are historical design notes from the Linux hardware pass, not current
+Mac setup or validation. The macOS backend checks consent before explicit
+capture setup, uses CoreAudio aggregate drift correction, and does not set
+shared hardware rates. See [macOS validation](../ROADMAP.md#macos-validation).
 
 `bm_audio_backend.h` was enough to build the ALSA backend, but these came
 up on hardware and had to go around it (into a device's name, into the log,
