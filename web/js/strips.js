@@ -58,6 +58,9 @@ export class Mixer {
     this.app.controls.tagAll();
   }
 
+  // A state that changed the insert slots and nothing else.
+  inserts() { for (const s of this.strips.values()) s.inserts.update(); }
+
   // Buses stay beside the master at the right edge while there is room for both.
   layout() {
     // buses and the master have fewer sections: their faders get the height of the tracks', so all scales line up
@@ -192,11 +195,9 @@ class Strip {
       this.root.append(el("div", "sec pansec", cap, kr));
     }
 
-    // inserts: the shape only, v1 has no effects
-    const ins = el("div", "sec inserts"), slots = el("div", "slots");
-    for (let i = 0; i < this.app.store.limits.inserts; i++) slots.append(el("div", "slot"));
-    ins.append(btn("cap fold", "Inserts", () => this.mixer.toggleInserts(), "Effect slots (none in this version); click to fold"), slots);
-    this.root.append(ins);
+    // inserts: four slots; a click opens the editor at the bottom (inserts.js)
+    this.inserts = this.app.fx.strip(this);
+    this.root.append(this.inserts.node);
 
     // fader and meters
     const g = this.key("gain"), capL = el("span", "", "Level");
@@ -234,6 +235,7 @@ class Strip {
   update(m, state) {
     this.model = m;
     setText(this.nameNode, m.name);
+    this.inserts.update();
     const rec = this.kind === "track" ? "drag to move, " : "";
     setTitle(this.head, this.kind === "master" ? "Master" : `${m.name}: click to rename, remove${this.kind === "track" ? " or move" : ""}${rec && " (mouse: drag sideways)"}`);
     if (this.kind === "track") {
@@ -287,6 +289,7 @@ class Strip {
   destroy() {
     for (const c of this.parts) { c.stop?.(); this.app.controls.unbind(c.view); }
     for (const r of this.sendRows.values()) for (const p of r.parts) this.app.controls.unbind(p.view);
+    this.inserts.destroy();
     this.mixer.sizes.unobserve(this.fadrow);
     this.mixer.seen.unobserve(this.root);
     this.root.remove();

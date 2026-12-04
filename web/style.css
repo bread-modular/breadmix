@@ -187,9 +187,32 @@ svg.knob { width: 34px; height: 34px; flex: 0 0 34px; cursor: ns-resize; touch-a
 .cap.fold { border: 0; background: none; padding: 0; width: 100%; margin: 0; cursor: pointer; color: var(--text-muted); font-size: 10px; min-height: 14px; }
 .cap.fold::after { content: "\25b8"; }
 body.fx-open .cap.fold::after { content: "\25be"; }
-.slots { display: none; gap: 3px; opacity: 0.35; padding: 3px 0; }
-body.fx-open .slots { display: grid; }
-.slot { border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); height: 12px; }
+
+/* insert slots (inserts.js): a power dot and the effect's name; folded, a row of small marks
+   (amber: an effect works there, outlined: bypassed, dashed: empty) that open the editor too */
+.slots { display: flex; gap: 3px; padding: 3px 0 1px; }
+body.fx-open .slots { display: grid; grid-template-columns: minmax(0, 1fr); padding: 3px 0; }
+.fxslot { position: relative; display: flex; align-items: center; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); }
+body.fx-open .fxslot { height: 22px; padding-left: 4px; }
+.fxopen { flex: 1 1 auto; align-self: stretch; min-width: 0; display: flex; align-items: center; border: 0; background: none; padding: 0 5px; cursor: pointer; text-align: left; border-radius: 5px; }
+.fxname { font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fxslot:hover { border-color: var(--text-muted); }
+.fxslot.free { border-style: dashed; background: none; }
+.fxslot.free .fxopen { justify-content: center; color: var(--text-muted); padding: 0; }
+.fxslot.free .fxname { font-weight: 400; font-size: 13px; line-height: 1; }
+.fxslot.byp .fxname { opacity: 0.45; }
+.fxslot.unknown .fxname { color: var(--warning); }
+.fxslot.sel { border-color: var(--accent); background: var(--surface-2); border-style: solid; }
+.fxopen:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-dim); }
+body:not(.fx-open) .fxslot { flex: 1 1 0; height: 10px; border-radius: 3px; }
+body:not(.fx-open) .fxslot .pwr, body:not(.fx-open) .fxslot .fxname { display: none; }
+body:not(.fx-open) .fxslot:not(.free) { background: var(--accent); border-color: var(--accent); }
+body:not(.fx-open) .fxslot.byp { background: transparent; border-color: var(--accent-dim); }
+body:not(.fx-open) .fxslot.sel { box-shadow: 0 0 0 1px var(--surface-1), 0 0 0 2px var(--text-primary); }
+.pwr { flex: 0 0 auto; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--text-muted); background: transparent; padding: 0; cursor: pointer; }
+.pwr.on { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 60%, transparent); }
+.strip.fxsel .shead { box-shadow: inset 0 -2px 0 var(--accent); }
+body.fxed-open #mixer { overflow-y: auto; }
 
 .strip > .sec.fad { flex: 1 1 0; display: flex; flex-direction: column; min-height: 100px; }
 .strip.bus > .sec.fad, .strip.master > .sec.fad { flex: 0 1 var(--fad-h, 100%); margin-top: auto; }
@@ -314,6 +337,131 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .alane.muted .alabel, .alane.muted .aval { opacity: 0.55; }
 .alabel { color: var(--text-muted); letter-spacing: 0.06em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aval { color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---- the insert editor (inserts.js): under the mixer, as the 32bit Master's effect panel */
+:root { --fx-h: clamp(240px, 38vh, 400px); --fx-px: min(var(--fx-h), max(160px, calc(100dvh - 300px))); }
+#fxEditor { position: relative; flex: 0 0 var(--fx-px); height: var(--fx-px); min-height: 0; margin: 0 12px 10px; background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; overflow: hidden; }
+#fxEditor:focus { box-shadow: none; }
+#fxEditor[inert] { opacity: 0.5; }
+body.view-arrange #fxEditor { display: none; }
+.fxgrip { position: absolute; left: 0; right: 0; top: 0; height: 6px; cursor: ns-resize; touch-action: none; z-index: 2; }
+.fxgrip:hover, .fxgrip:focus-visible { box-shadow: inset 0 2px 0 var(--accent-dim); }
+.fxhead { display: flex; align-items: center; gap: 6px 12px; padding: 5px 8px 5px 12px; min-height: 38px; border-bottom: 1px solid var(--line); flex: 0 0 auto; min-width: 0; }
+.dback { display: none; }
+.dpath { font-size: 11px; letter-spacing: 0.12em; color: var(--text-muted); font-weight: 700; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; max-width: 34%; }
+.fxnav { flex: 0 0 auto; }
+.fxnav button { min-width: 24px; position: relative; font-variant-numeric: tabular-nums; }
+.fxnav button.used:not(.sel)::after { content: ""; position: absolute; right: 2px; top: 2px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.dname { font-size: 14px; font-weight: 600; white-space: nowrap; flex: 0 0 auto; }
+.dhint { color: var(--text-muted); font-size: 11px; flex: 1 1 120px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fxacts { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.fxacts .tg { min-width: 84px; }
+.tg.fxpow:not(.on) { background: var(--critical); border-color: var(--critical); color: #fff; }
+.mini.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.mini.danger:hover:enabled { background: var(--critical); border-color: var(--critical); color: #fff; }
+.fxclose { width: 24px; padding: 0; flex: 0 0 auto; }
+.fxed .dbody { flex: 1 1 auto; min-height: 0; display: flex; gap: 10px; padding: 10px 12px; }
+.fxed .dcol { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+.fxed .dcol.grow { flex: 1 1 0; }
+.fxed .dcol.fixed { flex: 0 1 auto; max-width: 56%; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.fxed .dcol.fixed.row { flex-direction: row; flex-wrap: wrap; align-content: flex-start; }
+.fxed .dcol.scroll { overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.fxed .dcol > * { flex: 0 0 auto; }
+.fxed .dcol > .chart.grow { flex: 1 1 0; }
+.fxed .card { padding: 8px 10px; }
+.card h5 { margin: 0; font-size: 10px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); display: flex; align-items: center; gap: 8px; min-height: 14px; }
+.knobs { display: flex; flex-wrap: wrap; gap: 6px 4px; align-items: flex-start; }
+.kn { position: relative; display: flex; flex-direction: column; align-items: center; width: 64px; gap: 1px; }
+.klabel { font-size: 10px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 64px; border: 0; background: none; padding: 0; cursor: pointer; text-align: left; }
+button.klabel:hover { color: var(--text-secondary); }
+div.klabel { cursor: default; }
+.kn svg.knob { width: 40px; height: 40px; flex: 0 0 40px; }
+.kvalue { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-secondary); white-space: nowrap; min-width: 54px; height: 17px; text-align: center; border: 0; border-radius: 3px; padding: 0 2px; background: none; cursor: text; }
+.kvalue:hover { background: var(--surface-2); }
+.kinput { width: 60px; height: 17px; font-size: 11px; text-align: center; background: var(--surface-0); border: 1px solid var(--accent); border-radius: 3px; padding: 0 2px; user-select: text; }
+.kinput:focus { box-shadow: none; }
+.kn.off, .ctl.off { opacity: 0.35; }
+.ctl { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding-top: 1px; }
+.info { color: var(--text-muted); font-size: 11px; line-height: 1.45; max-width: 280px; }
+.chart { position: relative; min-height: 0; min-width: 0; background: var(--surface-0); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.chart.grow { flex: 1 1 0; min-height: 70px; }
+.chart.sq { flex: 0 0 clamp(170px, 17vw, 250px); }
+.chart.env { flex: 0 0 86px; height: 86px; }
+.chart svg { position: absolute; inset: 0; display: block; }
+.chart svg * { pointer-events: none; }  /* the graph is redrawn while dragging: events stay on the svg */
+.chart .ctitle { position: absolute; left: 8px; top: 5px; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); pointer-events: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart .readout { position: absolute; right: 8px; top: 5px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; pointer-events: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 10px; color: var(--text-muted); }
+.legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; background: var(--level); }
+.legend i.hin { background: var(--text-muted); height: 1px; }
+.legend i.ceil { background: repeating-linear-gradient(90deg, var(--critical) 0 4px, transparent 4px 7px); }
+svg text { font-family: inherit; }
+.ax { fill: var(--text-muted); font-size: 9px; font-variant-numeric: tabular-nums; }
+.gl { stroke: var(--grid); stroke-width: 1; }
+.gl0 { stroke: #3a3a36; stroke-width: 1; }
+.chart .cv { fill: none; stroke: var(--accent); stroke-width: 2; }
+.chart .cv.thin { stroke-width: 1.5; }
+.chart .cv.off { stroke: #6a6a63; }
+.chart .cv2 { fill: none; stroke: var(--accent-dim); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.chart .cvfill { fill: var(--accent); fill-opacity: 0.16; }
+.chart .cvfill.dim { fill-opacity: 0.05; }
+.chart .unity { stroke: #5a5a54; stroke-dasharray: 3 3; }
+.chart .mark { stroke: var(--accent-dim); stroke-dasharray: 2 3; }
+.chart .ceil { stroke: var(--critical); stroke-dasharray: 4 3; }
+.chart .burst { fill: #6a6a63; }
+.chart .dot { fill: var(--surface-0); stroke: var(--accent); stroke-width: 2; }
+.chart .dot.on { fill: var(--accent); stroke: var(--surface-0); }
+.chart .dotl { fill: var(--accent); font-size: 10px; font-weight: 700; }
+.chart .dotl.on { fill: var(--accent-ink); }
+.chart .hfill { fill: var(--level); fill-opacity: 0.16; }
+.chart .hout { fill: none; stroke: var(--level); stroke-width: 1.5; stroke-opacity: 0.95; }
+.chart .hin { fill: none; stroke: var(--text-muted); stroke-width: 1; stroke-opacity: 0.7; }
+.chart .bfill { fill-opacity: 0.18; stroke: none; }
+.chart .bfill.sel { fill-opacity: 0.32; }
+.chart .bfill.muted { fill-opacity: 0.04; }
+.chart .bline { fill: none; stroke-width: 1.2; }
+.chart .bline.sel { stroke-width: 2; }
+.chart .bline.muted { stroke-opacity: 0.3; }
+.chart .band0 { fill: #e3a443; stroke: #e3a443; }
+.chart .band1 { fill: #b07c30; stroke: #b07c30; }
+.chart .band2 { fill: #7d5a26; stroke: #7d5a26; }
+.chart .bname { fill: var(--text-secondary); font-size: 10px; font-weight: 700; }
+.chart .split { stroke: var(--text-secondary); stroke-dasharray: 3 3; }
+.chart .split.on { stroke-width: 2; }
+.chart .grip { fill: var(--surface-3); stroke: var(--text-secondary); }
+.fxed.byp .chart svg { opacity: 0.45; }
+.bandrow { display: grid; grid-template-columns: 74px repeat(5, 64px); align-items: center; gap: 2px; padding: 3px 6px; border-radius: 6px; border: 1px solid transparent; }
+.bandrow.sel { border-color: var(--accent-dim); background: var(--surface-2); }
+.bandrow .bname { display: grid; gap: 4px; justify-items: start; font-size: 11px; }
+/* the effects to choose from */
+.fxchoose { flex: 1 1 auto; min-width: 0; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.fxpicks { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.fxpick { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 3px 10px; align-items: center; text-align: left; padding: 9px 12px; min-height: 58px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); cursor: pointer; }
+.fxpick svg { grid-row: span 2; fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.fxpick b { font-size: 12px; font-weight: 600; }
+.fxpick span { font-size: 11px; color: var(--text-muted); line-height: 1.3; }
+.fxpick:hover:enabled { border-color: var(--text-muted); background: var(--surface-2); }
+.fxpick.cur { border-color: var(--accent-dim); }
+.fxpick.cur:disabled { opacity: 0.6; }
+.fxpicks.busy { opacity: 0.6; cursor: progress; }
+/* the learn bar and the toasts sit above the editor */
+body.fxed-open:not(.view-arrange) #learnBar { bottom: calc(var(--fx-px) + 28px); }
+body.fxed-open:not(.view-arrange) #toasts { bottom: calc(var(--fx-px) + 24px); }
+body.fxed-open:not(.view-arrange):has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) + 76px); }
+/* a narrow editor: the graphs above the controls, and it scrolls */
+.fxed.narrow .fxhead { flex-wrap: wrap; padding-left: 8px; }
+.fxed.narrow .dhint { display: none; }
+.fxed.narrow .dpath { max-width: none; flex: 1 1 auto; }
+.fxed.narrow .dbody { flex-direction: column; overflow: hidden auto; padding: 8px; gap: 8px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.fxed.narrow .dbody > *, .fxed.narrow .dcol > * { flex: 0 0 auto !important; }
+.fxed.narrow .dcol.fixed { max-width: none; overflow: visible; }
+.fxed.narrow .chart.grow { height: 150px; }
+.fxed.narrow .chart.sq { height: 190px; }
+.fxed.narrow .chart.env { height: 64px; }
+.fxed.narrow .bandrow { display: flex; flex-wrap: wrap; }
+.fxed.narrow .kn { width: 58px; }
+.fxed.narrow .klabel { max-width: 58px; }
+.fxed.narrow .fxpicks { grid-template-columns: minmax(0, 1fr); }
 
 /* ---- MIDI: mapping tags, learn */
 [data-tag][data-maps]::after { content: attr(data-maps); margin-left: 3px; font-size: 8px; font-weight: 700; letter-spacing: 0; vertical-align: 1px; color: var(--accent-ink); background: var(--accent); border-radius: 3px; padding: 0 3px; }
@@ -469,6 +617,14 @@ dialog::backdrop { background: #0009; }
 @media (max-width: 860px) { #toStart { display: none; } #recTag { font-size: 0; padding: 0; } #take { flex-basis: 96px; width: 96px; } }
 @media (max-width: 560px) { #takeBarHint { visibility: hidden; } #take, #mockTag { display: none; } }
 @media (max-height: 640px) { .strip { min-height: 300px; } #mixer { overflow-y: auto; } }
+/* a phone, a short window: the insert editor covers the mixer under the bar, with a way back */
+@media (max-width: 760px), (max-height: 560px) {
+  #fxEditor { position: absolute; left: 0; right: 0; top: var(--bar-h); bottom: 0; height: auto; margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; z-index: 11; }
+  .dback { display: inline-flex; width: 34px; padding: 0; }
+  .fxclose, .fxgrip { display: none; }
+  body.fxed-open:not(.view-arrange) #learnBar { bottom: 18px; }
+  body.fxed-open:not(.view-arrange) #toasts, body.fxed-open:not(.view-arrange):has(#learnBar:not([hidden])) #toasts { bottom: 14px; }
+}
 
 /* ---- fingers */
 @media (pointer: coarse) {
@@ -482,6 +638,13 @@ dialog::backdrop { background: #0009; }
   .mini { height: 28px; padding: 0 9px; }
   .seg button { height: 28px; }
   .mb { height: 32px; }
+  body.fx-open .fxslot { height: 30px; }
+  body:not(.fx-open) .fxslot { height: 18px; }
+  .pwr { width: 18px; height: 18px; }
+  .kn svg.knob { width: 44px; height: 44px; flex-basis: 44px; }
+  .kvalue, .kinput { height: 24px; }
+  .fxnav button { min-width: 32px; }
+  .fxpick { min-height: 64px; }
   .mitem { padding: 11px 10px; }
   .btn { height: 38px; }
   body { -webkit-touch-callout: none; }

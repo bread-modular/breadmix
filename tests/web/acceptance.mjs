@@ -275,7 +275,7 @@ try {
     await f.until(`breadmix.store.state.tracks[3].input.device === "dummy:1"`, "the input of track 4");
     const l = await w.levels();
     near(l.tracks[3].in, -6.02, 0.3, "input level of track 4, from the second card");
-    ok((await S(`breadmix.store.status.devices.length`)) === 2, "two devices in the status");
+    await f.until(`breadmix.store.status.devices.length === 2`, "two devices in the status: the daemon sends its status once a second");
     await tab("session");
   });
 

@@ -3,7 +3,7 @@
 //
 // `connect()` returns something that behaves like a WebSocket (the real one, or the mock's).
 
-import { CHOICES, PROTO, decode, decodeMeters, encode, errorText, keyTarget } from "./protocol.js";
+import { CHOICES, PROTO, decode, decodeMeters, encode, errorText, fxCommand, fxTarget, keyTarget } from "./protocol.js";
 
 const PARAM_INTERVAL = 30;                       // ms between two values of one control (5.1)
 const RETRY_MIN = 400, RETRY_MAX = 5000;
@@ -211,10 +211,18 @@ export class Client {
   #flush(key, q) {
     q.dirty = false;
     q.last = performance.now();
-    const seq = ++this.seq, take = key[0] === "@";
-    const data = { ...keyTarget(take ? key.slice(1) : key), v: q.v };
-    if (!take && q.gesture) data.gesture = q.gesture;
-    if (!this.#raw(encode(take ? "take.param" : "param", data, seq))) return;
+    const seq = ++this.seq, take = key[0] === "@", fx = take ? null : fxCommand(key, q.v);
+    let op = take ? "take.param" : "param", data;
+    if (fx) {
+      // an insert's parameter: only while the slot still holds the effect it was meant for
+      const t = fxTarget(key);
+      if (this.store.insert(t.strip, t.id, t.slot)?.type !== t.type) { this.#settle(key); return; }
+      [op, data] = fx;
+    } else {
+      data = { ...keyTarget(take ? key.slice(1) : key), v: q.v };
+      if (!take && q.gesture) data.gesture = q.gesture;
+    }
+    if (!this.#raw(encode(op, data, seq))) return;
     q.inflight++;
     const done = () => { q.inflight--; if (this.out.get(key) === q) this.#settle(key); };
     this.waiting.set(seq, {

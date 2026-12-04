@@ -56,9 +56,31 @@ export function paramKey(m) {
   return m.p === "send" || m.p === "send_pre" ? `${strip}:${m.p}:${m.bus}` : `${strip}:${m.p}`;
 }
 
+// ---- insert slots: "track:3:fx:0:glue:2" is parameter 2 of the glue in slot 0 (slots and
+// parameters count from 0), "track:3:fx:0:glue:on" whether it works (1) or is bypassed (0).
+// The type is part of the key: a value never goes to an effect that replaced the one it was for.
+
+export const fxKey = (t, id, slot, type, param) => `${t === "master" ? "master:0" : `${t}:${id}`}:fx:${slot}:${type}:${param}`;
+const FX_KEY = /^(track|bus|master):(\d+):fx:(\d+):([^:]+):(on|\d+)$/;
+export const isFxKey = (key) => FX_KEY.test(key);
+
+// key -> { strip, id, slot, type, param ("on" or an index) }, or null
+export function fxTarget(key) {
+  const m = FX_KEY.exec(key);
+  return m && { strip: m[1], id: Number(m[2]), slot: Number(m[3]), type: m[4], param: m[5] === "on" ? "on" : Number(m[5]) };
+}
+
+// The command that sets a key of an insert slot: [op, members].
+export function fxCommand(key, v) {
+  const x = fxTarget(key);
+  if (!x) return null;
+  const at = { strip: x.strip, id: x.id, slot: x.slot };
+  return x.param === "on" ? ["insert_bypass", { ...at, bypass: !v }] : ["insert_param", { ...at, param: x.param, value: Number(v) }];
+}
+
 // What a take has a value of its own for; everything else is the live mixer's alone.
 const TAKE_KEY = /:(gain|pan|mute|solo|send)(:|$)/;
-export const isTakeKey = (key) => TAKE_KEY.test(key);
+export const isTakeKey = (key) => TAKE_KEY.test(key) && !isFxKey(key);
 
 export function keyTarget(key) {
   const [t, id, p, bus] = key.split(":");
@@ -84,7 +106,23 @@ export function stateValues(state) {
   }
   for (const s of state.buses) for (const p of PARAMS.bus) put("bus", s, p, s[p]);
   for (const p of PARAMS.master) put("master", state.master, p, state.master[p]);
+  for (const s of state.tracks) insertValues(v, "track", s);
+  for (const s of state.buses) insertValues(v, "bus", s);
+  insertValues(v, "master", state.master);
   return v;
+}
+
+// The slots of a strip in `state`: [null or { type, bypass, params }], missing ones empty.
+export const slotsOf = (s) => (Array.isArray(s?.inserts) ? s.inserts : []);
+export const slotType = (x) => (x && typeof x === "object" && typeof x.type === "string" && x.type && !x.type.includes(":") ? x.type : "");
+
+function insertValues(v, t, s) {
+  slotsOf(s).forEach((x, slot) => {
+    const type = slotType(x);
+    if (!type) return;
+    v.set(fxKey(t, s.id, slot, type, "on"), x.bypass ? 0 : 1);
+    (Array.isArray(x.params) ? x.params : []).forEach((p, i) => v.set(fxKey(t, s.id, slot, type, i), Number(p)));
+  });
 }
 
 // ---- JSON messages ---------------------------------------------------------------------

@@ -3,6 +3,7 @@
 import { Arrange, Views } from "./arrange.js";
 import { Client } from "./client.js";
 import { Controls } from "./controls.js";
+import { Inserts } from "./inserts.js";
 import { Mixer } from "./strips.js";
 import { Modes } from "./modes.js";
 import { Panel } from "./panel.js";
@@ -135,11 +136,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
     else if (document.body.classList.contains("drawer") && app.panel.isOpen) app.panel.open(false);
+    else if (app.fx.isOpen && app.views.current === "mixer") app.fx.close();
   }
   // T: LIVE / TAKE.  Tab (or V) switches between the mixer and the arrangement in a take and while recording;
   // in LIVE, which is the mixer only, Tab does nothing.  In a field, a dialog or a menu Tab stays the way from
-  // control to control, and Shift + Tab is that everywhere.  The arrangement's own keys work where no control
-  // wants them.
+  // control to control, and Shift + Tab is that everywhere; so is Tab in the insert editor (inserts.js).  The
+  // arrangement's own keys work where no control wants them.
   if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")
       && !e.target.closest?.("input, select, textarea, dialog, .popover")) {
     e.preventDefault();
@@ -189,7 +191,7 @@ function showLink(link) {
   $("menu").classList.toggle("linkwarn", cls === "warn");
   document.body.classList.toggle("offline", link !== "synced" && link !== "quiet");
   const usable = link === "synced" || link === "quiet";
-  for (const id of ["mixer", "arrange", "controlsBox", "tabs"]) $(id).inert = !usable;
+  for (const id of ["mixer", "arrange", "controlsBox", "tabs", "fxEditor"]) $(id).inert = !usable;
   $("banner").hidden = usable || (link === "connecting" && !app.store.state);
   setText($("banner"), link === "incompatible"
     ? `The daemon speaks protocol ${app.store.hello?.proto}, this page another one. Reload the page.`
@@ -200,7 +202,7 @@ function showLink(link) {
   app.panel?.log(text, usable ? "info" : "warning");
 }
 
-let limitsSeen = "", diskWarned = false;
+let limitsSeen = "", shapeSeen = "", insertsSeen = "", diskWarned = false;
 function onMessage(r, m) {
   const { store, controls, mixer, transport, panel, learn, arrange, modes } = app;
   controls.changed(r.keys);
@@ -210,11 +212,22 @@ function onMessage(r, m) {
       if (limitsSeen && limitsSeen !== l) mixer.clear();               // tapers and ranges are built into the controls
       limitsSeen = l;
       setText($("version"), m.version);
+      shapeSeen = "";                                                  // a new connection: everything is drawn again
+      app.fx.hello();
       panel.log(`breadmixd ${m.version}, connection ${m.client}`);
       break;
     }
-    case "state":
+    case "state": {
+      // The daemon answers every change of an insert with a whole state, up to 30 a second while a knob of
+      // the insert editor turns: a state that differs from the last one in its inserts alone updates them only.
+      const shape = JSON.stringify(m, (k, v) => (k === "inserts" || k === "rev" ? undefined : v));
+      const inserts = JSON.stringify([m.master?.inserts, ...m.tracks.map((x) => x.inserts), ...m.buses.map((x) => x.inserts)]);
+      const only = shape === shapeSeen && inserts !== insertsSeen && mixer.strips.size > 0;
+      shapeSeen = shape;
+      insertsSeen = inserts;
+      if (only) { mixer.inserts(); app.fx.update(); break; }
       mixer.update(m);
+      app.fx.update();
       arrange.update(m);
       panel.session();
       panel.audio();
@@ -223,6 +236,7 @@ function onMessage(r, m) {
       transport.title = "";
       transport.text = "";
       break;
+    }
     case "session_history": if (store.state) panel.session(); break;
     case "param":
       if (m.p === "mute" || m.p === "solo") { mixer.solo(); arrange.dirty = true; }
@@ -267,11 +281,12 @@ async function boot() {
     connect, store: app.store,
     on: {
       message: onMessage, link: showLink,
-      meters: (f) => { app.mixer.frame(f); app.arrange.frame(f); app.transport.position(f); },
+      meters: (f) => { app.mixer.frame(f); app.fx.frame(f); app.arrange.frame(f); app.transport.position(f); },
       error: (e, op) => { toast(`${op === "param" ? "A control could not be set" : "The daemon reports"}: ${e.message}`, "error"); },
     },
   });
   app.controls = new Controls(app.client, app.store);
+  app.fx = new Inserts(app);
   app.mixer = new Mixer(app);
   app.panel = new Panel(app);
   app.transport = new Transport(app);
@@ -290,6 +305,7 @@ async function boot() {
     last = now;
     app.controls.tick(dt);
     app.mixer.tick(now, dt);
+    app.fx.tick(now);
     app.arrange.tick(now, dt);
     app.transport.draw();
     requestAnimationFrame(loop);

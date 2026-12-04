@@ -12,14 +12,16 @@
 // With AUTOMATION off, and for an automation lane that is muted, the take's mix is not heard:
 // the control is the live one there, in the mode "take" too (fromTake()).
 
-import { CHOICES, isTakeKey, paramKey, stateValues } from "./protocol.js";
+import { CHOICES, isFxKey, isTakeKey, paramKey, slotType, slotsOf, stateValues } from "./protocol.js";
 import { DEFAULT_LIMITS, Taper } from "./levels.js";
+import { parseFx } from "./fx.js";
 
 export class Store {
   constructor() {
     this.limits = DEFAULT_LIMITS;
     this.taper = new Taper(this.limits);
     this.hello = null;
+    this.fx = new Map();               // type -> the effect's descriptor (fx.js), from hello.fx
     this.state = null;
     this.values = new Map();
     this.mode = "live";                // or "take", whose values the controls show: set by modes.js
@@ -44,8 +46,9 @@ export class Store {
   get automation() { return !this.transport.automation ? "off" : this.muted.size ? "some" : "on"; }
   value(key) { return (this.fromTake(key) ? this.takeValues.get(key) : undefined) ?? this.values.get(key); }
   isEdited(key) { return this.fromTake(key) && this.edited.has(key); }
-  // In the mode "take" only what a take has can be changed.
-  canSet(key) { return this.mode === "live" || isTakeKey(key); }
+  // In the mode "take" only what a take has can be changed, and the inserts: they are the
+  // mixer's own, heard live and in every take alike.
+  canSet(key) { return this.mode === "live" || isTakeKey(key) || isFxKey(key); }
   wire(key) { return this.fromTake(key) ? `@${key}` : key; }
 
   // A change made on this page (a key of wire()).
@@ -74,6 +77,7 @@ export class Store {
         this.hello = m;
         this.limits = { ...DEFAULT_LIMITS, ...m.limits };
         this.taper = new Taper(this.limits);
+        this.fx = parseFx(m.fx);
         break;
       case "state": {
         const next = stateValues(m);
@@ -149,6 +153,9 @@ export class Store {
 
   track(id) { return this.state?.tracks.find((t) => t.id === id); }
   bus(id) { return this.state?.buses.find((b) => b.id === id); }
+  strip(t, id) { return t === "master" ? this.state?.master : t === "track" ? this.track(id) : this.bus(id); }
+  // An insert slot: { type, bypass, params } or null for an empty one (or no such strip).
+  insert(t, id, slot) { const x = slotsOf(this.strip(t, id))[slot]; return slotType(x) ? x : null; }
 
   stripName(m) {
     if (m.t === "master") return "Master";
