@@ -220,6 +220,9 @@ route_path() {
         ui_for "$p" arrange.mjs ;;
     src/server/export_routes.c|src/export/*|include/breadmix/bm_export.h)
         module "$p" export bm_export.h export_private.h -- 'test_export*' ;;
+    src/fx/*|include/breadmix/bm_fx.h)
+        # the built-in effects (insert processors)
+        module "$p" fx bm_fx.h fx_private.h -- 'test_fx*' ;;
     src/render/*|include/breadmix/bm_render.h)
         # the offline renderer, and the export that renders through it
         module "$p" render bm_render.h -- 'test_render*' 'test_export*' ;;
