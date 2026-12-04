@@ -656,6 +656,7 @@ server accepts any parameter of section 4.3 except `source` and `arm`.
 | `session.open` | `dir` | `bm_app_session_open` | `state`, `midi`, `transport`, `takes`; a `notice` if takes were repaired |
 | `session.save` (legacy explicit flush) | — | `bm_app_session_save` | — |
 | `session.undo`, `session.redo` | — | `bm_app_session_step` | changed mixer/state, `session_history` when availability changes |
+| `session.clone` | `name`, `include_takes`? (boolean, default `false`) | `bm_app_session_clone` | with takes, a completion `notice` |
 | `session.close` | — | `bm_app_session_close` | `state`, `midi`, `takes` |
 | `session.root` | `dir` (absolute path of an existing folder) | `bm_app_set_sessions_root` | `state` (to everyone) |
 | `dir.list` | `path`? (absolute; default the sessions folder, or home while that does not exist) | — (the server reads the folder) | `dirs` (to the asking client) |
@@ -667,7 +668,7 @@ Errors: `state` (transport not stopped; `save` with no session open),
 `not_found` (no such folder), `invalid` (not a folder, a relative path),
 `access` (`dir.list`: the daemon may not read it). `session.root` is
 allowed at any time, also while recording: it only changes where `new` by
-`name` and `session.list` look. The daemon remembers it across restarts
+`name`, `session.clone` and `session.list` look. The daemon remembers it across restarts
 (`~/.config/breadmix/sessions-root`) unless started with `--sessions`.
 
 The daemon autosaves pending session model changes after a brief debounce or
@@ -683,6 +684,17 @@ New edits after an undo discard the redo branch. `state.session` includes
 `{"op":"session_history","undo":true,"redo":false}` as they change.
 Consecutive continuous `param` moves can share a nonzero `gesture` integer
 (1–4294967295) scoped to the sending client and target, so one drag is one edit.
+
+`session.clone` requires an open session and stopped transport. It writes a
+snapshot of the current mixer and settings (including pending autosave changes)
+to a new directory under the sessions root. It leaves the open session and its
+undo history unchanged. Any existing destination
+returns `exists`. With `include_takes: true`, the `ack` means the copy started;
+a `notice` reports success or failure. Take files, including automation and
+edits, are independent copies. A take file or directory that is a symbolic
+link makes the copy fail. A session switch, a take write, and another
+clone return `busy` until the copy finishes. A new `session.list` request after
+completion sees the clone. Without takes, the clone is ready at `ack`.
 
 `session.close` saves the session, then leaves the default mixer: no tracks,
 the default buses, the master at 0 dB and no MIDI bindings. The audio settings

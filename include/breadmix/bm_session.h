@@ -28,6 +28,14 @@ extern "C" {
  */
 int bm_session_create(const char *session_dir, const bm_model *model);
 
+/* GLUE. Creates a clone named by the snapshot under `root` (which must
+ * already exist). `name` is a single validated path component. The snapshot
+ * supplies the clone's model and display name; `source_dir` is the open
+ * session. The caller keeps its take files stable if including takes. No
+ * existing destination is replaced; session.json is published last. */
+int bm_session_clone(const char *root, const char *name, const char *source_dir,
+                     const bm_model *snapshot, bool include_takes);
+
 /*
  * GLUE.  Writes <session_dir>/session.json from `model`, atomically
  * (bm_fs_write_atomic); the previous file is kept as session.json.bak.

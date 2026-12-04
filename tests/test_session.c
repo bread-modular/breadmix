@@ -533,8 +533,88 @@ BM_TEST(listing_takes)
     teardown(&f);
 }
 
+static int fail_clone_audio(void *arg, bm_fs_fault *fault)
+{
+    (void)arg;
+    return fault->op == BM_FS_OP_WRITE && strstr(fault->path, "/failed/takes/0002/track-")
+         ? BM_ERR_NO_SPACE : BM_OK;
+}
+
+BM_TEST(clone_sessions)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    fill_model(f.a);
+    BM_REQUIRE(bm_session_create(f.dir, f.a) == BM_OK);
+    char dir[BM_PATH_LEN], path[BM_PATH_LEN], source[BM_PATH_LEN];
+    snprintf(dir, sizeof dir, "%s/takes/0002", f.dir);
+    BM_REQUIRE(bm_fs_mkdir_p(dir) == BM_OK);
+    static const char *const files[] = { "take.json", "mix.json", "edits.json", "automation.bmal",
+                                        "automation.mid", "RECOVERED", "track-0003.wav" };
+    for (size_t i = 0; i < BM_ARRAY_LEN(files); i++) {
+        BM_REQUIRE(bm_path_join(path, sizeof path, dir, files[i]));
+        put_file(path, files[i], strlen(files[i]));
+    }
+    BM_REQUIRE(bm_path_join(source, sizeof source, dir, "track-0003.wav"));
+    BM_REQUIRE(bm_path_join(path, sizeof path, dir, "automation.mid.tmp"));
+    put_file(path, "not copied", 10);
+    snprintf(path, sizeof path, "%s/takes/.deleted-0001", f.dir);
+    BM_REQUIRE(bm_fs_mkdir_p(path) == BM_OK);
+    snprintf(path, sizeof path, "%s/takes", f.dir);
+    BM_CHECK_EQ_I(bm_session_clone(path, "0003", f.dir, f.a, true), BM_ERR_INVALID);
+    snprintf(path, sizeof path, "%s/existing", f.root);
+    BM_REQUIRE(bm_fs_mkdir_p(path) == BM_OK);
+    BM_CHECK_EQ_I(bm_session_clone(f.root, "existing", f.dir, f.a, false), BM_ERR_EXISTS);
+    BM_CHECK_EQ_I(bm_fs_stat(path, NULL), BM_OK);
+
+    bm_strlcpy(f.a->session_name, "Mixer only", sizeof f.a->session_name);
+    BM_REQUIRE(bm_session_clone(f.root, "Mixer only", f.dir, f.a, false) == BM_OK);
+    snprintf(dir, sizeof dir, "%s/Mixer only", f.root);
+    BM_REQUIRE(bm_session_load(dir, f.b) == BM_OK);
+    check_same(f.a, f.b);
+    BM_CHECK_EQ_I(bm_session_list_takes(dir, NULL, 0), 0);
+
+    bm_strlcpy(f.a->session_name, "With takes", sizeof f.a->session_name);
+    BM_REQUIRE(bm_session_clone(f.root, "With takes", f.dir, f.a, true) == BM_OK);
+    snprintf(dir, sizeof dir, "%s/With takes", f.root);
+    BM_REQUIRE(bm_session_load(dir, f.b) == BM_OK);
+    check_same(f.a, f.b);
+    bm_take_entry take;
+    BM_CHECK_EQ_I(bm_session_list_takes(dir, &take, 1), 1);
+    BM_CHECK_EQ_U(take.number, 2);
+    for (size_t i = 0; i < BM_ARRAY_LEN(files); i++) {
+        BM_REQUIRE(bm_path_join(path, sizeof path, take.dir, files[i]));
+        char *text = NULL;
+        size_t size = 0;
+        BM_REQUIRE(bm_fs_read_all(path, &text, &size, 64) == BM_OK);
+        BM_CHECK_STR(text, files[i]);
+        free(text);
+    }
+    put_file(path, "edited", 6);   /* changing the cloned WAV cannot change the source */
+    char *text = NULL;
+    size_t size = 0;
+    BM_REQUIRE(bm_fs_read_all(source, &text, &size, 64) == BM_OK);
+    BM_CHECK_STR(text, "track-0003.wav");
+    free(text);
+    BM_REQUIRE(bm_path_join(path, sizeof path, take.dir, "automation.mid.tmp"));
+    BM_CHECK_EQ_I(bm_fs_stat(path, NULL), BM_ERR_NOT_FOUND);
+    BM_REQUIRE(bm_path_join(path, sizeof path, dir, "takes/.deleted-0001"));
+    BM_CHECK_EQ_I(bm_fs_stat(path, NULL), BM_ERR_NOT_FOUND);
+
+    bm_fs_set_fault_hook(fail_clone_audio, NULL);
+    const int rc = bm_session_clone(f.root, "failed", f.dir, f.a, true);
+    bm_fs_set_fault_hook(NULL, NULL);
+    BM_CHECK_EQ_I(rc, BM_ERR_NO_SPACE);
+    snprintf(path, sizeof path, "%s/failed", f.root);
+    BM_CHECK_EQ_I(bm_fs_stat(path, NULL), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_session_load(f.dir, f.b), BM_OK);
+    BM_CHECK_STR(f.b->session_name, "Friday \"rehearsal\"");
+    teardown(&f);
+}
+
 BM_TEST_MAIN("session", BM_CASE(save_and_load), BM_CASE(full_and_empty_models),
              BM_CASE(create_refuses_used_directories), BM_CASE(missing_members_take_defaults),
              BM_CASE(levels_are_clamped_and_dangling_references_dropped), BM_CASE(damaged_files),
              BM_CASE(truncated_and_garbled_files), BM_CASE(failed_save_keeps_the_old_file),
-             BM_CASE(leftover_temporary_file), BM_CASE(listing_sessions), BM_CASE(listing_takes))
+             BM_CASE(leftover_temporary_file), BM_CASE(listing_sessions), BM_CASE(listing_takes),
+             BM_CASE(clone_sessions))

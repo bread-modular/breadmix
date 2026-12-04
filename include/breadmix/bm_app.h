@@ -408,6 +408,12 @@ int bm_app_session_save(bm_app *app);
 void bm_app_session_history(bm_app *app, bool *undo, bool *redo);
 int bm_app_session_step(bm_app *app, bool redo);
 
+/* Saves a snapshot of the open, stopped session by name under the sessions
+ * root without switching sessions. With takes, BM_OK means the copy started;
+ * a notice reports how it ended, and take writes/session switches are busy
+ * until it finishes. Without takes, BM_OK means the clone is already saved. */
+int bm_app_session_clone(bm_app *app, const char *name, bool include_takes);
+
 /* Saves and forgets the open session.  Its tracks, buses, master and MIDI
  * bindings are replaced by the default model (bm_model_init: no tracks, the
  * default buses); the audio settings stay, and a running engine is

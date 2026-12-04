@@ -122,20 +122,25 @@ static bool has_file(const char *dir, const char *name)
     return bm_path_join(path, sizeof path, dir, name) && bm_fs_stat(path, NULL) == BM_OK;
 }
 
-static bool add_take(void *user, const char *name, bool is_dir)
+uint32_t bm_session_take_number(const char *name)
 {
-    list *l = user;
     uint32_t number = 0;
     for (const char *p = name; *p; p++) {
-        if (*p < '0' || *p > '9' || number > 100000000u) return true;
+        if (*p < '0' || *p > '9' || number > 100000000u) return 0;
         number = number * 10 + (uint32_t)(*p - '0');
     }
     /* Only the spelling bm_app uses ("0004", not "4"). */
-    char canonical[16], dir[BM_PATH_LEN];
+    char canonical[16];
     snprintf(canonical, sizeof canonical, "%04u", (unsigned)number);
-    if (!is_dir || number == 0 || strcmp(name, canonical) != 0 ||
-        !bm_path_join(dir, sizeof dir, l->dir, name))
-        return true;
+    return strcmp(name, canonical) == 0 ? number : 0;
+}
+
+static bool add_take(void *user, const char *name, bool is_dir)
+{
+    list *l = user;
+    const uint32_t number = is_dir ? bm_session_take_number(name) : 0;
+    char dir[BM_PATH_LEN];
+    if (number == 0 || !bm_path_join(dir, sizeof dir, l->dir, name)) return true;
 
     bm_take_entry *e = list_add(l);
     if (!e) return false;

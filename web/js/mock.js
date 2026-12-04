@@ -593,7 +593,7 @@ export class MockServer {
       this.#broadcast(this.#midi());
     },
 
-    "session.list": (m, c) => { this.#send(c, { op: "sessions", root: this.root, sessions: this.sessions.filter((s) => parentOf(s.dir) === this.root) }); },
+    "session.list": (m, c) => { this.#send(c, { op: "sessions", root: this.root, sessions: this.sessions.filter((s) => parentOf(s.dir) === this.root).map(({ name, dir, mtime_ms }) => ({ name, dir, mtime_ms })) }); },
     "session.root": (m) => {
       if (typeof m.dir !== "string") throw new Fail("bad_request", "\"dir\" is missing");
       if (!m.dir.startsWith("/")) throw new Fail("invalid", "\"dir\" must be an absolute path");
@@ -640,7 +640,14 @@ export class MockServer {
       if (!s) throw new Fail("not_found", `${m.dir} is not a session`);
       this.#clearSessionHistory();
       this.state.session = { open: true, name: s.name, dir: s.dir, root: this.root };
-      this.takes = [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
+      if (s.snapshot) {
+        Object.assign(this.state, copy(s.snapshot.mixer));
+        this.nextId = s.snapshot.nextId;
+        this.mappings = copy(s.snapshot.mappings);
+        Object.assign(this.state.engine, s.snapshot.settings);
+      }
+      this.takes = s.snapshot ? copy(s.snapshot.takes)
+        : [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });
       this.edits.clear();
       this.muted.clear();
@@ -649,11 +656,28 @@ export class MockServer {
       this.#broadcast(this.#transport());
       this.#broadcast(this.#takeMix());
       this.#broadcast({ op: "takes", takes: this.takes });
-      this.#notice("warning", "Take 1 was cut short by a crash and has been repaired");
+      if (!s.snapshot) this.#notice("warning", "Take 1 was cut short by a crash and has been repaired");
     },
     "session.save": () => { if (!this.state.session.open) throw new Fail("state", "no session is open"); },
     "session.undo": () => this.#sessionStep(false),
     "session.redo": () => this.#sessionStep(true),
+    "session.clone": (m) => {
+      this.#stopped();
+      if (!this.state.session.open) throw new Fail("state", "no session is open");
+      if (typeof m.name !== "string" || ("include_takes" in m && typeof m.include_takes !== "boolean"))
+        throw new Fail("bad_request", "a name and an optional true/false include_takes are needed");
+      const name = m.name;
+      if (!name.trim() || name === "." || name === ".." || name.includes("/") ||
+          new TextEncoder().encode(name).length > 200 || [...name].some((c) => c.charCodeAt(0) < 32))
+        throw new Fail("invalid", "this cannot be the name of a session");
+      const dir = normalise(`${this.root}/${name}`);
+      if (this.sessions.some((s) => s.dir === dir)) throw new Fail("exists", "there is something at that place already");
+      const { settings, mappings, ...mixer } = this.#sessionSnapshot();
+      const snapshot = { mixer, settings, mappings, nextId: this.nextId,
+        takes: m.include_takes ? copy(this.takes) : [] };
+      this.sessions.unshift({ name, dir, mtime_ms: Date.now(), snapshot });
+      if (m.include_takes) setTimeout(() => this.#notice("info", `Session cloned: ${name}`), 0);
+    },
     "session.close": () => {
       this.#stopped();
       this.#clearSessionHistory();

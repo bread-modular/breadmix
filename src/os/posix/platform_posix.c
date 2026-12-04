@@ -14,6 +14,7 @@
 #define _FILE_OFFSET_BITS 64
 
 #include "breadmix/bm_platform.h"
+#include "breadmix/bm_util.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -491,6 +492,7 @@ int bm_file_open(bm_file **out, const char *path, unsigned flags)
     if (flags & BM_FILE_TRUNC) oflags |= O_TRUNC;
     if (flags & BM_FILE_EXCL) oflags |= O_EXCL;
     if (flags & BM_FILE_APPEND) oflags |= O_APPEND;
+    if (flags & BM_FILE_REGULAR) oflags |= O_NOFOLLOW | O_NONBLOCK;
 
     if (flags & (BM_FILE_WRITE | BM_FILE_CREATE)) {
         int frc = fault_check(BM_FS_OP_OPEN, path, 0, NULL);
@@ -502,6 +504,12 @@ int bm_file_open(bm_file **out, const char *path, unsigned flags)
         fd = open(path, oflags, 0644);
     } while (fd < 0 && errno == EINTR);
     if (fd < 0) return map_errno(errno);
+    if (flags & BM_FILE_REGULAR) {
+        struct stat st;
+        int rc = fstat(fd, &st) != 0 ? map_errno(errno)
+                 : S_ISREG(st.st_mode) ? BM_OK : BM_ERR_INVALID;
+        if (rc != BM_OK) { close(fd); return rc; }
+    }
 
     const size_t plen = strlen(path) + 1;
     bm_file *f = malloc(sizeof *f + plen);
@@ -638,10 +646,10 @@ int bm_file_sync(bm_file *f)
     return rc == 0 ? BM_OK : map_errno(errno);
 }
 
-int bm_fs_stat(const char *path, bm_fs_info *out)
+static int fs_stat(const char *path, bm_fs_info *out, bool follow)
 {
     struct stat st;
-    if (stat(path, &st) != 0) return map_errno(errno);
+    if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) return map_errno(errno);
     if (out) {
         out->is_dir = S_ISDIR(st.st_mode);
         out->is_file = S_ISREG(st.st_mode);
@@ -649,6 +657,25 @@ int bm_fs_stat(const char *path, bm_fs_info *out)
         out->mtime_ms = (int64_t)st.st_mtime * 1000;
     }
     return BM_OK;
+}
+
+int bm_fs_stat(const char *path, bm_fs_info *out) { return fs_stat(path, out, true); }
+int bm_fs_lstat(const char *path, bm_fs_info *out) { return fs_stat(path, out, false); }
+
+int bm_fs_realpath(const char *path, char *out, size_t len)
+{
+    char *resolved = realpath(path, NULL);
+    if (!resolved) return map_errno(errno);
+    int rc = bm_strlcpy(out, resolved, len) ? BM_OK : BM_ERR_INVALID;
+    free(resolved);
+    return rc;
+}
+
+int bm_fs_mkdir(const char *path)
+{
+    const int rc = fault_check(BM_FS_OP_MKDIR, path, 0, NULL);
+    if (rc != BM_OK) return rc;
+    return mkdir(path, 0755) == 0 ? BM_OK : map_errno(errno);
 }
 
 int bm_fs_mkdir_p(const char *path)
@@ -717,7 +744,11 @@ int bm_fs_list(const char *dir, bm_fs_list_fn fn, void *user)
     if (!d) return map_errno(errno);
 
     struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
+    int rc = BM_OK;
+    for (;;) {
+        errno = 0;
+        de = readdir(d);
+        if (!de) { if (errno) rc = map_errno(errno); break; }
         const char *name = de->d_name;
         if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
         struct stat st;
@@ -725,7 +756,7 @@ int bm_fs_list(const char *dir, bm_fs_list_fn fn, void *user)
         if (!fn(user, name, is_dir)) break;
     }
     closedir(d);
-    return BM_OK;
+    return rc;
 }
 
 int bm_fs_home(char *buf, size_t buflen)

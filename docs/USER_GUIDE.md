@@ -308,6 +308,9 @@ choice of sound cards, and the takes.
   and the engine restarts with the session's sound cards. The list shows the
   sessions in the sessions folder; **Another folder…** finds one elsewhere (a
   click on a marked folder opens it).
+- **Clone…** makes a named copy in the sessions folder and leaves the current
+  session open. Check **Include recorded takes** to copy the takes, or leave it
+  off to copy only the mixer and settings.
 - **Close** saves and closes. The session's tracks go from the page and the mixer is
   as on a fresh start: no tracks, two buses, the master at 0 dB, no MIDI bindings.
   The sound cards and the sample rate stay as they are.

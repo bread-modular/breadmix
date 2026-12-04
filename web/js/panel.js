@@ -22,6 +22,7 @@ export class Panel {
     $("sOpen").onclick = () => this.#openSession();
     $("sUndo").onclick = () => this.stepSession(false);
     $("sRedo").onclick = () => this.stepSession(true);
+    $("sClone").onclick = () => this.#cloneSession();
     $("sClose").onclick = () => app.run("session.close", {}, "Close session");
     $("sRoot").onclick = () => this.#chooseRoot();
     $("engToggle").onclick = () => {
@@ -82,6 +83,7 @@ export class Panel {
     $("sRedo").disabled = !s.open || busy || transport.pending || !s.redo;
     $("sAutosave").hidden = !s.open;
     $("sClose").disabled = !s.open || busy;
+    $("sClone").disabled = !s.open || busy || transport.pending;
     $("sNew").classList.toggle("primary", !s.open);
     $("sHint").hidden = s.open;
   }
@@ -189,6 +191,38 @@ export class Panel {
       ok.type = "submit";
       form.append(el("div", "dbtns", btn("btn", "Cancel", () => close()), ok));
       setTimeout(() => name.select(), 0);
+    });
+  }
+
+  #cloneSession() {
+    const { app } = this, source = app.store.state.session;
+    dialog("Clone session", (body, close, form) => {
+      const name = el("input"), takes = el("input"), err = el("div", "derr");
+      name.autofocus = true;
+      name.required = true;
+      name.maxLength = 47;
+      name.value = `${source.name.slice(0, 42)} copy`;
+      takes.type = "checkbox";
+      err.setAttribute("role", "alert");
+      body.append(el("label", "fld wide", "Name", name), el("label", "dcheck", takes, "Include recorded takes"),
+        el("p", "dtext", "Copies the current mixer and settings into the sessions folder. The original stays open."), err);
+      const ok = btn("btn primary", "Clone");
+      ok.type = "submit";
+      form.append(el("div", "dbtns", btn("btn", "Cancel", () => close()), ok));
+      form.addEventListener("submit", async () => {
+        if (ok.disabled) return;
+        const n = name.value.trim(), withTakes = takes.checked;
+        if (!n) { setText(err, "A name is needed."); return; }
+        if (app.store.state.session.dir !== source.dir) { setText(err, "The open session changed. Reopen this dialog to clone it."); return; }
+        setText(err, "");
+        ok.disabled = true;
+        try {
+          await app.client.call("session.clone", { name: n, include_takes: withTakes });
+          close();
+          toast(withTakes ? `Cloning session: ${n}…` : `Session cloned: ${n}`);
+        } catch (x) { setText(err, x.message); ok.disabled = false; }
+      });
+      name.select();
     });
   }
 
