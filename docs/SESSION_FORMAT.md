@@ -120,14 +120,22 @@ the server's code for them is shared.
      "gain": -3.5, "pan": 0, "mute": false, "solo": false,
      "arm": true, "to_master": true, "source": "live", "group_id": 9,
      "sends": [{"bus": 1, "level": -60, "pre": false},
-               {"bus": 2, "level": -12, "pre": false}]}
+               {"bus": 2, "level": -12, "pre": false}],
+     "inserts": [{"type": "filter", "bypass": false,
+                  "params": [1, 60, 0.7071, 1, 0, 16000, 0.7071, 0]},
+                 null, null, null]}
   ],
   "buses": [
-    {"id": 1, "name": "Bus 1", "role": "return", "gain": 0, "pan": 0, "mute": false, "solo": false},
-    {"id": 2, "name": "Bus 2", "role": "return", "gain": 0, "pan": 0, "mute": false, "solo": false},
-    {"id": 9, "name": "Drums", "role": "group", "gain": -2, "pan": 0, "mute": false, "solo": false}
+    {"id": 1, "name": "Bus 1", "role": "return", "gain": 0, "pan": 0, "mute": false, "solo": false,
+     "inserts": [null, null, null, null]},
+    {"id": 2, "name": "Bus 2", "role": "return", "gain": 0, "pan": 0, "mute": false, "solo": false,
+     "inserts": [null, null, null, null]},
+    {"id": 9, "name": "Drums", "role": "group", "gain": -2, "pan": 0, "mute": false, "solo": false,
+     "inserts": [null, null, null, null]}
   ],
-  "master": {"gain": 0, "mute": false},
+  "master": {"gain": 0, "mute": false,
+             "inserts": [null, null, null,
+                         {"type": "limiter", "bypass": false, "params": [0, -1, 100, 1, 1.5]}]},
   "midi": {
     "mappings": [
       {"port": "alsa:nanoKONTROL2:0", "channel": 0, "cc": 0, "t": "track", "id": 3, "p": "gain"},
@@ -154,6 +162,7 @@ Member by member (`bm_model.h` holds the same data):
 | `tracks[]`, `buses[]` | in display order; members as in PROTOCOL.md 4.2. Sends and mappings name a bus by its **id**. |
 | `buses[].role` | `"return"` (an ordinary bus, fed by sends) or `"group"` (ARCHITECTURE.md 5.3); absent = `"return"`, as in files written before groups. Anything else: the file is damaged. |
 | `tracks[].group_id` | id of the group the track's main output feeds; `0` or absent = the master. A track names its group, so membership does not depend on the order of `tracks`. |
+| `inserts` | of every track, bus (a group too) and the master: the effects in its insert slots, slot 0 first; `null` = empty. `type` names the effect (`bm_fx.h`, PROTOCOL.md 4.1 `fx`), `bypass` whether it is switched out, `params` its parameter values in the effect's order. Written with all 4 slots. |
 | `midi.mappings[]` | as in PROTOCOL.md 4.5 |
 
 Rules:
@@ -175,6 +184,24 @@ Rules:
 - Groups did not change `format`: a reader from before groups loads such a
   session with every group as an ordinary bus that nothing feeds and every
   member on the master, and does not keep `role` and `group_id` when it saves.
+- **Inserts.** A strip without `inserts` (every session written before
+  there were effects) has all its slots empty; so has a slot that is `null`
+  or whose `type` is `""`, and the slots after a shorter array. An effect
+  this BreadMix does not have leaves its slot empty, with a warning in the
+  log; the rest of the session opens. A missing `bypass` is `false`.
+  Missing `params` (at the end, or all) take the effect's defaults
+  (`{"type": "compressor"}` alone is the Compressor as it is put in a
+  slot: switched in, fully wet, every setting at its default); extra
+  ones are left out, with a warning; values beyond a parameter's range are
+  clamped, and those of kind `bool` and `enum` are rounded to a whole
+  number. The session is not opened (`BM_ERR_FORMAT`, like any malformed
+  `session.json`) when `inserts` is not an array or has more than 4
+  entries, an entry is neither `null` nor an object, `type` is missing or
+  not a string, `bypass` is not a boolean, or `params` is not an array, has
+  more than 32 entries (`BM_FX_MAX_PARAMS`) or holds something other than
+  numbers, whether the effect is known or not. Adding `inserts` did not
+  change `format` (section 10): an older BreadMix opens a newer session
+  without its effects.
 - On save, the existing `session.json` is first copied to
   `session.json.bak`, then the new one replaces it atomically.
 

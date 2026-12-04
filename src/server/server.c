@@ -187,6 +187,17 @@ static void on_state(bm_server *s)
     s->transport_due = false;
 }
 
+void bm_server_broadcast_state(bm_server *s)
+{
+    /* The meters that wait were taken with this layout if it stays: an
+     * insert dragged 30 times a second must not cost the meters. */
+    const bm_meter_layout before = s->layout;
+    const bool waiting = s->meters_waiting;
+    forget_state(s);
+    on_state(s);
+    if (memcmp(&before, &s->layout, sizeof before) == 0) s->meters_waiting = waiting;
+}
+
 /* The connection a change came from, which does not hear of it again,
  * unless its value was clamped. */
 static bm_conn *sender_of(bm_server *s, const bm_app_event *ev)

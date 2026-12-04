@@ -20,7 +20,8 @@
 enum {
     THEN_STATE = 1u << 0, THEN_TRANSPORT = 1u << 1, THEN_MIDI = 1u << 2, THEN_STATUS = 1u << 3,
     THEN_DEVICES = 1u << 4, THEN_TAKES = 1u << 5, THEN_SESSIONS = 1u << 6, THEN_PONG = 1u << 7,
-    THEN_TAKE_MIX = 1u << 8, THEN_DIRS = 1u << 9
+    THEN_TAKE_MIX = 1u << 8, THEN_DIRS = 1u << 9,
+    THEN_STATE_ALL = 1u << 10   /* `state` to every client (bm_server_broadcast_state) */
 };
 
 typedef struct cmd {
@@ -1056,6 +1057,117 @@ static int cmd_session_close(cmd *k)
 }
 
 /* ------------------------------------------------------------------------
+ * 5.9 Inserts
+ * --------------------------------------------------------------------- */
+
+/* strip, id, slot: which insert slot of which strip.  The master's id is 0
+ * and may be left out. */
+static int get_insert_slot(cmd *k, uint32_t *slot)
+{
+    const char *strip;
+    int64_t v;
+    int rc = get_str(k, k->msg, "strip", &strip);
+    if (rc != BM_OK) return rc;
+    if (!bm_strip_kind_parse(strip, &k->kind))
+        return explain(k, BM_ERR_INVALID, "\"strip\" is not track, bus or master");
+    k->strip_id = 0;
+    if ((k->kind != BM_STRIP_MASTER || bm_json_get(k->msg, "id")) &&
+        (rc = get_id(k, "id", &k->strip_id)) != BM_OK)
+        return rc;
+    if (k->kind == BM_STRIP_MASTER && k->strip_id != 0)
+        return explain(k, BM_ERR_NOT_FOUND, "the master's id is 0");
+    rc = get_int(k, k->msg, "slot", 0, BM_MAX_INSERTS - 1, &v);
+    if (rc == BM_ERR_INVALID)
+        return explain(k, rc, "\"slot\" is from 0 to %d", BM_MAX_INSERTS - 1);
+    *slot = (uint32_t)v;
+    return rc;
+}
+
+/* "track 3", "bus 1", "the master". */
+static const char *strip_words(const cmd *k, char *buf, size_t len)
+{
+    if (k->kind == BM_STRIP_MASTER) return "the master";
+    snprintf(buf, len, "%s %u", bm_strip_kind_name((uint8_t)k->kind), (unsigned)k->strip_id);
+    return buf;
+}
+
+/* What bm_app_insert_* refused, in words.  `param` < 0: not about one. */
+static int explain_insert(cmd *k, int rc, uint32_t slot, int64_t param)
+{
+    char buf[48];
+    const char *strip = strip_words(k, buf, sizeof buf);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no %s", strip);
+    if (rc == BM_ERR_STATE)
+        return explain(k, rc, "a session is being opened or closed; try again in a moment");
+    if (rc != BM_ERR_INVALID || slot >= BM_MAX_INSERTS) return rc;
+
+    bm_app_get_model(k->s->app, k->s->model);
+    const bm_model *m = k->s->model;
+    int i = k->kind == BM_STRIP_TRACK ? bm_model_find_track(m, k->strip_id)
+          : k->kind == BM_STRIP_BUS   ? bm_model_find_bus(m, k->strip_id) : 0;
+    if (i < 0) return explain(k, BM_ERR_NOT_FOUND, "there is no %s", strip);
+    const bm_fx_slot_model *in = k->kind == BM_STRIP_TRACK ? &m->tracks[i].inserts[slot]
+                               : k->kind == BM_STRIP_BUS   ? &m->buses[i].inserts[slot]
+                                                           : &m->master.inserts[slot];
+    if (!in->type[0])
+        return explain(k, rc, "insert slot %u of %s is empty", (unsigned)slot, strip);
+    const bm_fx_desc *d = bm_fx_find(in->type);
+    if (d && param >= (int64_t)d->n_params)
+        return explain(k, rc, "\"%s\" has %u parameters, from 0", d->type, d->n_params);
+    return rc;
+}
+
+static int cmd_insert_set(cmd *k)
+{
+    uint32_t slot;
+    const char *type;
+    int rc = get_insert_slot(k, &slot);
+    if (rc == BM_OK) rc = get_str(k, k->msg, "type", &type);
+    if (rc != BM_OK) return rc;
+    if (*type && (strlen(type) >= BM_ID_LEN || !bm_fx_find(type)))
+        return explain(k, BM_ERR_INVALID, "there is no effect \"%.40s\"", type);
+    rc = explain_insert(k, bm_app_insert_set(k->s->app, k->kind, k->strip_id, slot, type), slot,
+                        -1);
+    if (rc == BM_OK) k->then = THEN_STATE_ALL;
+    return rc;
+}
+
+static int cmd_insert_bypass(cmd *k)
+{
+    uint32_t slot;
+    int rc = get_insert_slot(k, &slot);
+    if (rc != BM_OK) return rc;
+    const bm_json *v = bm_json_get(k->msg, "bypass");
+    if (bm_json_typeof(v) != BM_JSON_BOOL)
+        return explain(k, CMD_BAD_REQUEST,
+                       v ? "\"bypass\" must be true or false" : "\"bypass\" is missing");
+    rc = explain_insert(k, bm_app_insert_bypass(k->s->app, k->kind, k->strip_id, slot,
+                                                bm_json_bool(v, false)), slot, -1);
+    if (rc == BM_OK) k->then = THEN_STATE_ALL;
+    return rc;
+}
+
+static int cmd_insert_param(cmd *k)
+{
+    uint32_t slot;
+    int64_t param;
+    int rc = get_insert_slot(k, &slot);
+    if (rc == BM_OK) rc = get_int(k, k->msg, "param", 0, UINT32_MAX, &param);
+    if (rc == BM_ERR_INVALID) rc = explain(k, rc, "\"param\" is the number of a parameter, from 0");
+    if (rc != BM_OK) return rc;
+    const bm_json *v = bm_json_get(k->msg, "value");
+    if (bm_json_typeof(v) != BM_JSON_NUMBER)
+        return explain(k, CMD_BAD_REQUEST, v ? "\"value\" must be a number" : "\"value\" is missing");
+    /* Into what a float can hold; bm_app limits it to the parameter's range. */
+    const double want = bm_json_num(v, 0.0);
+    const float value = (float)(want < -1e30 ? -1e30 : want > 1e30 ? 1e30 : want);
+    rc = explain_insert(k, bm_app_insert_param(k->s->app, k->kind, k->strip_id, slot,
+                                               (uint32_t)param, value), slot, param);
+    if (rc == BM_OK) k->then = THEN_STATE_ALL;
+    return rc;
+}
+
+/* ------------------------------------------------------------------------
  * 5.7, 5.8
  * --------------------------------------------------------------------- */
 
@@ -1132,6 +1244,9 @@ static const struct {
     { "session.redo", cmd_session_redo },
     { "session.clone", cmd_session_clone },
     { "session.close", cmd_session_close },
+    { "insert_set", cmd_insert_set },
+    { "insert_bypass", cmd_insert_bypass },
+    { "insert_param", cmd_insert_param },
     { "state.get", cmd_state_get },
     { "ping", cmd_ping },
 };
@@ -1176,6 +1291,7 @@ static void send_ack(cmd *k, const bm_json *seq)
 /* The whole-picture messages to one client, in the order of section 3. */
 static void send_then(bm_server *s, bm_conn *c, unsigned then)
 {
+    if (then & THEN_STATE_ALL) bm_server_broadcast_state(s);
     if (then & THEN_STATE) {
         bm_msg_state(s);
         bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_STATE, 0, 0, 0, 0 });

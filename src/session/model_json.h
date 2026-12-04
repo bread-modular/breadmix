@@ -7,6 +7,7 @@
 #ifndef BM_SESSION_MODEL_JSON_H
 #define BM_SESSION_MODEL_JSON_H
 
+#include "breadmix/bm_fx.h"
 #include "breadmix/bm_json.h"
 #include "breadmix/bm_model.h"
 
@@ -36,6 +37,13 @@ void bm_json_put_device(bm_json_out *o, const bm_device_model *d);
 void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *t);
 void bm_json_put_bus(bm_json_out *o, const bm_bus_model *b);
 void bm_json_put_master(bm_json_out *o, const bm_master_model *master);
+/* A strip's insert slots: BM_MAX_INSERTS entries, null for an empty one
+ * (and for an effect this build does not have), else
+ * {"type","bypass","params":[one number per parameter of the effect]}.
+ * Part of the three above. */
+void bm_json_put_inserts(bm_json_out *o, const bm_fx_slot_model *inserts);
+/* hello.fx: every effect of the registry and its parameters. */
+void bm_json_put_fx_registry(bm_json_out *o);
 void bm_json_put_mapping(bm_json_out *o, const bm_model *m, const bm_midi_mapping *mp);
 
 /* Writes the members "t", "id" (not for the master), "p" and, for a send,

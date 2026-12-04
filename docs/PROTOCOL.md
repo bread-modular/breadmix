@@ -19,6 +19,7 @@ Conventions used throughout:
   for seconds).
 - Strips are addressed by `t` (`"track"`, `"bus"`, `"master"`) and `id` (an
   integer that is never reused within a session; the master needs no `id`).
+  The insert commands (5.9) name the kind `strip` instead of `t`.
 - Unknown members of a message are ignored by both sides (room to grow).
   A change that old clients cannot ignore raises the protocol number.
 
@@ -117,6 +118,15 @@ clients stay in step because each receives every change made by the others.
  "limits":{"tracks":64,"buses":8,"inserts":4,
            "gain_min_db":-60,"gain_max_db":12,"fader_taper":2,
            "meter_hz":30,"meter_floor_db":-120},
+ "fx":[{"type":"filter","label":"Filter","params":[
+          {"id":"lc_on","label":"Low cut","unit":"","kind":"bool","options":"",
+           "min":0,"max":1,"def":1,"step":1},
+          {"id":"lc_freq","label":"Low cut frequency","unit":"Hz","kind":"log","options":"",
+           "min":10,"max":20000,"def":30,"step":0},
+          {"id":"lc_q","label":"Low cut resonance","unit":"Q","kind":"log","options":"",
+           "min":0.5,"max":6,"def":0.7071,"step":0},
+          {"id":"lc_slope","label":"Low cut slope","unit":"","kind":"enum",
+           "options":"12 dB/oct,24 dB/oct,48 dB/oct","min":0,"max":2,"def":0,"step":1}]}],
  "sessions_root":"/home/user/BreadMix"}
 ```
 
@@ -124,6 +134,25 @@ clients stay in step because each receives every change made by the others.
 (0 bottom .. 1 top) stands for
 `dB = gain_min_db + (gain_max_db − gain_min_db) · x^(1/fader_taper)`; MIDI
 controllers go through the same curve (`bm_fader_pos_to_db`).
+
+`fx` lists the effects an insert slot can hold (`bm_fx_count`, `bm_fx_at`;
+the example is cut short: there are more effects, such as `compressor`
+(label Compressor, fully wet by default; not the Glue compressor), and the
+filter has four more parameters for its high cut), in the daemon's order. `type` is the name that
+`state`, the insert commands (5.9) and `session.json` use; `label` is for
+people. `params` are the effect's parameters **in their order**: a parameter
+is named by its index in this array. For each:
+
+| Member | Meaning |
+|---|---|
+| `id` | stable short name |
+| `label`, `unit` | for people; `unit` may be `""` |
+| `kind` | `"lin"` continuous; `"log"` continuous, drawn and moved on a logarithmic scale (`min` > 0); `"bool"` 0 or 1; `"enum"` 0 .. `max`, one of `options`. A page treats a kind it does not know like `"lin"`. |
+| `options` | for `"enum"`: the names of the values, comma-separated, in order; `""` otherwise |
+| `min`, `max`, `def` | range and default |
+| `step` | a useful increment for a control; 0 = continuous |
+
+The list is the same for the whole life of the daemon.
 
 ### 4.2 `state`
 
@@ -150,12 +179,18 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
     "input":{"device":"alsa:Scarlett18i20:0","channel":0},
     "gain":-3.5,"pan":0,"mute":false,"solo":false,
     "arm":true,"to_master":true,"source":"live","group_id":9,
-    "sends":[{"bus":1,"level":-60,"pre":false},{"bus":2,"level":-12,"pre":false}]}
+    "sends":[{"bus":1,"level":-60,"pre":false},{"bus":2,"level":-12,"pre":false}],
+    "inserts":[{"type":"filter","bypass":false,"params":[1,60,0.7071,1,0,16000,0.7071,0]},
+               null,null,null]}
  ],
- "buses":[{"id":1,"name":"Bus 1","role":"return","gain":0,"pan":0,"mute":false,"solo":false},
-          {"id":2,"name":"Bus 2","role":"return","gain":0,"pan":0,"mute":false,"solo":false},
-          {"id":9,"name":"Drums","role":"group","gain":-2,"pan":0,"mute":false,"solo":false}],
- "master":{"gain":0,"mute":false}}
+ "buses":[{"id":1,"name":"Bus 1","role":"return","gain":0,"pan":0,"mute":false,"solo":false,
+           "inserts":[null,null,null,null]},
+          {"id":2,"name":"Bus 2","role":"return","gain":0,"pan":0,"mute":false,"solo":false,
+           "inserts":[null,null,null,null]},
+          {"id":9,"name":"Drums","role":"group","gain":-2,"pan":0,"mute":false,"solo":false,
+           "inserts":[null,null,null,null]}],
+ "master":{"gain":0,"mute":false,
+           "inserts":[null,null,null,{"type":"limiter","bypass":true,"params":[0,-1,100,1,1.5]}]}}
 ```
 
 - `rev`: the model's revision. It changes with every `state`; meter frames
@@ -179,6 +214,12 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
   at 1, so `0` is never a strip.
 - Every track has one `sends` entry per bus whose `role` is `"return"`, in
   bus order; none for a group.
+- Every track, bus (a group too) and the master has `inserts`: always
+  `limits.inserts` entries, slot 0 first (the order the audio goes through
+  them). `null` is an empty slot. Otherwise `type` is one of `hello.fx`,
+  `bypass` says whether it is switched out (the audio passes it unchanged),
+  and `params` holds one number per parameter of that effect, in the order
+  of its `params` in `hello.fx`. The insert commands (5.9) change them.
 
 ### 4.3 `param`
 
@@ -775,6 +816,59 @@ client (a page that suspects it missed something).
 measuring round-trip time; the WebSocket's own ping keeps the connection
 alive.
 
+### 5.9 Inserts
+
+Every strip has `limits.inserts` slots for effects (4.1, 4.2). On a track
+they come after the input and before mute, fader and pan; the recorder
+takes the input before them, so takes are dry
+(`bm_insert.h`, ARCHITECTURE.md section 5).
+
+```json
+{"op":"insert_set","strip":"track","id":3,"slot":0,"type":"filter","seq":7}
+{"op":"insert_param","strip":"track","id":3,"slot":0,"param":1,"value":120}
+{"op":"insert_set","strip":"bus","id":2,"slot":0,"type":"compressor"}
+{"op":"insert_bypass","strip":"master","id":0,"slot":3,"bypass":true}
+{"op":"insert_set","strip":"bus","id":2,"slot":0,"type":""}
+```
+
+| Message | Members | Calls |
+|---|---|---|
+| `insert_set` | `strip`, `id`, `slot`, `type` (string: a `type` of `hello.fx`, or `""` to empty the slot) | `bm_app_insert_set` |
+| `insert_bypass` | `strip`, `id`, `slot`, `bypass` (boolean) | `bm_app_insert_bypass` |
+| `insert_param` | `strip`, `id`, `slot`, `param` (index into the effect's `params` in `hello.fx`, from 0), `value` (number) | `bm_app_insert_param` |
+
+- `strip` is `"track"`, `"bus"` or `"master"`; `id` the track's or bus's
+  id. A group is a bus (5.2.1): `"strip":"bus"` with the group's id. The
+  master's `id` is `0` and may be left out. `slot` is
+  0 .. `limits.inserts` − 1.
+- `insert_set` with another effect replaces what was in the slot by the new
+  one at its defaults (`def`), not bypassed. The effect that is there
+  already changes nothing. `""` empties the slot, also an empty one.
+- `insert_param` limits `value` to the parameter's `min` .. `max`.
+- **Follows:** after the `ack`, a `state` to every client, the sender too,
+  also when nothing changed (a value already at its limit): it is how the
+  sender learns the value that was stored. A command that fails changes
+  nothing and sends no `state`. The `rev` stays the same: the layout of the
+  meter frames does not change. A page should send at most one
+  `insert_param` per control every 30 ms while it is dragged, and always
+  the final value, and keep showing the dragged value until the control is
+  let go.
+- Allowed at any time, also while recording and playing, and heard at once;
+  a new parameter value is approached smoothly (no clicks). Inserts are not
+  automated: a take records none of these changes.
+- They are saved with the session (`session.json`, SESSION_FORMAT.md
+  section 3), and session undo / redo (5.6) brings them back with the rest
+  of the mixer.
+
+Errors: `bad_request` (a member missing or of the wrong type: `bypass` not
+a boolean, `value` not a number), `invalid` (`strip` not one of the three,
+`slot` out of range, an unknown `type`, `param` beyond the effect's, a
+`bypass` or `param` for an empty slot), `not_found` (no track or bus with
+that `id`, an `id` other than 0 for the master), `state` (a session is
+being opened or closed at that moment; try again). `insert_set` can also
+fail when the effect cannot be started for the running engine (`internal`
+for want of memory); the slot is then as it was.
+
 ## 6. Meter frames (binary)
 
 One binary WebSocket frame per snapshot, about 30 a second
@@ -844,10 +938,9 @@ a6 fd 00 80  4c fb 4c fb                               track: in -602, (mono) -3
 
 ## 7. What v1 leaves out
 
-Renaming takes, insert (effect)
-control, MIDI output and controller feedback, more than one master output
-pair, authentication (also with `--bind`). The message names `insert.*` and
-`midi.out.*` are reserved for them.
+Renaming takes, MIDI output and controller feedback, more than one master
+output pair, automation of inserts, authentication (also with `--bind`). The
+message names `midi.out.*` are reserved for them.
 
 ## 8. Additions by the server (phase d)
 
