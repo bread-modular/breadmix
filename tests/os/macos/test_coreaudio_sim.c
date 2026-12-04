@@ -252,14 +252,20 @@ BM_TEST(identities_formats_and_config)
     f.card[MIC].nominal_rate = 44100;
     BM_CHECK_EQ_I(b->vt->enumerate(b, d, 2), 5);
     BM_CHECK_EQ_U(d[0].n_rates, 0);
-    f.card[MIC].nominal_rate = 48000;
-
     observed o = {.ni = 4, .no = 1};
     bm_audio_config c = config(&f, &o);
-    c.sample_rate = 44100;
     bm_audio_stream_info s;
     BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_ERR_UNSUPPORTED);
+    c.sample_rate = 44100;
+    BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_ERR_UNSUPPORTED);
+    f.card[MIC].nominal_rate = 48000;
+    BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_ERR_UNSUPPORTED);
     c.sample_rate = 0;
+    f.card[B].nominal_rate = 44100;
+    BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_ERR_UNSUPPORTED);
+    BM_CHECK_EQ_U(f.opens, 0);
+    BM_CHECK_EQ_U(f.auth_calls, 0);
+    f.card[B].nominal_rate = 48000;
     c.out_channels = 3;
     BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_ERR_UNSUPPORTED);
     c.out_channels = 1;
