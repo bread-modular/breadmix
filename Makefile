@@ -1,5 +1,5 @@
 # BreadMix build.  No configure step, no third-party dependencies:
-# C11, libc, libm, pthreads and OS headers only.
+# C11, libc, libm, pthreads and system libraries; a Darwin-only Objective-C adapter.
 #
 #   make            build build/libbreadmix.a, build/breadmixd and the tests
 #   make check      after a fix: lint, the smoke suite (seconds) and the tests
@@ -41,10 +41,13 @@ SAN     ?=
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Linux)
   OS_DIRS := posix linux
+  NATIVE_RUN_BACKEND := alsa
 else ifeq ($(UNAME_S),Darwin)
   OS_DIRS := posix macos
+  NATIVE_RUN_BACKEND := coreaudio
 else
   OS_DIRS :=
+  NATIVE_RUN_BACKEND := dummy
 endif
 
 WARN := -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes \
@@ -60,11 +63,25 @@ ALL_CFLAGS  := -std=c11 $(OPT) -g $(WARN) -ffp-contract=off -pthread \
 ALL_LDFLAGS := -pthread $(SAN) $(LDFLAGS)
 # Every function is bound when the program starts, not at its first call:
 # the first call of sin() or powf() would otherwise be resolved on the
-# audio thread.  (ELF linkers; Apple's binds eagerly when asked otherwise.)
+# audio thread. Modern Darwin toolchains use chained fixups (eager binding);
+# their linker deprecates -bind_at_load.
 ifeq ($(UNAME_S),Linux)
   ALL_LDFLAGS += -Wl,-z,now
 endif
 ALL_LDLIBS  := -lm $(LDLIBS)
+ifeq ($(UNAME_S),Darwin)
+  ALL_LDLIBS += -framework CoreAudio -framework CoreMIDI -framework CoreFoundation \
+                -framework AudioUnit -framework AudioToolbox \
+                -framework AVFoundation -framework Foundation -framework Security
+  ALL_OBJCFLAGS := $(ALL_CFLAGS) -fobjc-arc -fblocks $(OBJCFLAGS)
+  DARWIN_OBJC_SRCS := $(wildcard src/os/macos/privacy/*.m)
+  DARWIN_OBJC_TEST_SRCS := $(sort $(wildcard tests/os/macos/test_*.m))
+  # TCC reads the microphone usage description from the bare executable.
+  DAEMON_INFO_PLIST := $(wildcard src/os/macos/privacy/Info.plist)
+  ifneq ($(DAEMON_INFO_PLIST),)
+    DAEMON_LDFLAGS := -Wl,-sectcreate,__TEXT,__info_plist,$(DAEMON_INFO_PLIST)
+  endif
+endif
 
 # Everything under src/ goes into the library, except OS directories that do
 # not belong to this OS and the daemon's main().
@@ -75,9 +92,9 @@ DAEMON_SRCS   := $(shell find src/daemon -name '*.c' | sort)
 TEST_SRCS     := $(sort $(wildcard tests/test_*.c)) \
                  $(foreach d,$(OS_DIRS),$(sort $(wildcard tests/os/$(d)/test_*.c)))
 
-LIB_OBJS    := $(LIB_SRCS:%.c=$(BUILD)/obj/%.o)
+LIB_OBJS    := $(LIB_SRCS:%.c=$(BUILD)/obj/%.o) $(DARWIN_OBJC_SRCS:%.m=$(BUILD)/obj/%.o)
 DAEMON_OBJS := $(DAEMON_SRCS:%.c=$(BUILD)/obj/%.o)
-TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%)
+TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%) $(DARWIN_OBJC_TEST_SRCS:%.m=$(BUILD)/%)
 LIB         := $(BUILD)/libbreadmix.a
 DAEMON      := $(BUILD)/breadmixd
 
@@ -85,6 +102,21 @@ DAEMON      := $(BUILD)/breadmixd
 .DEFAULT_GOAL := all
 
 all: $(LIB) $(DAEMON) tests
+
+ifeq ($(UNAME_S),Darwin)
+# The two providers can land independently; missing factories must not stop
+# a dummy-only build. Track presence changes so a reused build is relinked.
+  DARWIN_BACKENDS := $(if $(filter src/os/macos/audio/coreaudio.c,$(OS_SRCS)),-DBM_HAVE_COREAUDIO) \
+                     $(if $(filter src/os/macos/midi/coremidi.c,$(OS_SRCS)),-DBM_HAVE_COREMIDI)
+  BACKENDS_CONFIG := $(BUILD)/obj/src/backend/.darwin-backends
+  $(BUILD)/obj/src/backend/backends.o: BACKEND_FLAGS := $(DARWIN_BACKENDS)
+  $(BUILD)/obj/src/backend/backends.o: $(BACKENDS_CONFIG)
+.PHONY: darwin-backends-force
+$(BACKENDS_CONFIG): darwin-backends-force
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(strip $(DARWIN_BACKENDS))' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+endif
 
 # `make run`: the daemon on this machine's sound card, and its page in the
 # browser.  The page comes up also when the card cannot be opened (another
@@ -95,7 +127,7 @@ all: $(LIB) $(DAEMON) tests
 #   make run OPEN=                  do not start a browser
 # Other machines on the network can open the page too (BIND=0.0.0.0); there
 # is no password.  breadmixd by itself listens on 127.0.0.1 only.
-RUN_BACKEND ?= $(if $(filter Linux,$(UNAME_S)),alsa,dummy)
+RUN_BACKEND ?= $(NATIVE_RUN_BACKEND)
 PORT        ?= 8686
 BIND        ?= 0.0.0.0
 RUN_HOST    := $(if $(filter 0.0.0.0 127.0.0.1,$(BIND)),localhost,$(BIND))
@@ -110,15 +142,25 @@ tests: $(TEST_BINS)
 
 $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(ALL_CFLAGS) -c $< -o $@
+	$(CC) $(ALL_CFLAGS) $(BACKEND_FLAGS) -c $< -o $@
+
+ifeq ($(UNAME_S),Darwin)
+$(BUILD)/obj/src/os/macos/privacy/%.o: src/os/macos/privacy/%.m
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_OBJCFLAGS) -c $< -o $@
+
+$(BUILD)/tests/os/macos/%: tests/os/macos/%.m tests/bm_test.h $(LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_OBJCFLAGS) -MF $@.d -Itests $< $(ALL_LDFLAGS) $(LIB) $(ALL_LDLIBS) -o $@
+endif
 
 $(LIB): $(LIB_OBJS)
 	@mkdir -p $(dir $@)
 	@rm -f $@
 	$(AR) rcs $@ $^
 
-$(DAEMON): $(DAEMON_OBJS) $(LIB)
-	$(CC) $(ALL_LDFLAGS) $(DAEMON_OBJS) $(LIB) $(ALL_LDLIBS) -o $@
+$(DAEMON): $(DAEMON_OBJS) $(LIB) $(DAEMON_INFO_PLIST)
+	$(CC) $(ALL_LDFLAGS) $(DAEMON_LDFLAGS) $(DAEMON_OBJS) $(LIB) $(ALL_LDLIBS) -o $@
 
 $(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB)
 	@mkdir -p $(dir $@)
@@ -126,9 +168,9 @@ $(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB)
 
 # The portable code must not reach the OS except through bm_platform.h and
 # the backend interfaces.  This catches the usual ways of doing so.
-LINT_RE := ^[[:space:]]*\#[[:space:]]*include[[:space:]]*<((unistd|pthread|fcntl|dirent|poll|signal|sched|time|termios|semaphore)\.h|(sys|linux|sound|arpa|netinet|net|mach|CoreAudio|CoreMIDI|CoreFoundation|AudioToolbox|alsa|windows)[/.])
+LINT_RE := ^[[:space:]]*\#[[:space:]]*include[[:space:]]*<((unistd|pthread|fcntl|dirent|poll|signal|sched|time|termios|semaphore)\.h|(sys|linux|sound|arpa|netinet|net|mach|CoreAudio|CoreMIDI|CoreFoundation|AudioUnit|AudioToolbox|AVFoundation|Foundation|Security|alsa|windows)[/.])
 lint:
-	@bad=$$(grep -rnE '$(LINT_RE)' include src tests --include='*.c' --include='*.h' \
+	@bad=$$(grep -rnE --include='*.c' --include='*.h' '$(LINT_RE)' include src tests \
 	        | grep -v -e '^src/os/' -e '^tests/os/'); \
 	if [ -n "$$bad" ]; then \
 	  echo "lint: OS headers outside src/os/ and tests/os/:"; echo "$$bad"; exit 1; \

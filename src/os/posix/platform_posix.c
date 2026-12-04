@@ -148,7 +148,10 @@ int bm_mem_lock_all(void)
         munmap(probe, n);
         if (!over_the_limit) return BM_ERR_UNSUPPORTED;
     }
-    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) return map_errno(errno);
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+        int e = errno;
+        return e == ENOSYS || e == ENOTSUP ? BM_ERR_UNSUPPORTED : map_errno(e);
+    }
     return BM_OK;
 }
 

@@ -51,8 +51,6 @@ expect src/transport/source_fade.c "test_source_fade"
 expect src/playback/replay_log.c  "test_playback_log"
 expect src/automation/capture.c   "os/posix/test_automation_kill"
 expect src/midi/parser.c          "test_midi_parser"
-expect src/os/linux/audio/pcm_convert.c "os/linux/test_alsa_convert"
-expect src/resample/drift.c       "os/linux/test_alsa_sim"
 expect src/daemon/main.c          "os/posix/test_breadmixd"
 expect src/engine/app.c           "ALL TESTS"
 expect src/core/ring.c            "ALL TESTS"
@@ -64,7 +62,7 @@ expect some/unknown/file          "ALL TESTS"
 expect tests/test_ring.c          "test program: test_ring"
 expect tests/test_gone_away.c     "deleted test program"
 expect tests/test_playback_util.h "test_playback_app"
-expect tests/test_recorder_util.h "os/linux/test_alsa_kernel"
+expect tests/test_recorder_util.h "test_recorder"
 expect tests/web/logic.test.js    "page unit test (node): logic.test.js"
 expect tests/web/transport.mjs    "browser test: transport.mjs"
 expect tests/web/bidi.mjs         "acceptance.mjs"
@@ -78,9 +76,27 @@ expect web/index.html             "browser.mjs transport.mjs arrange.mjs accepta
 expect web/style.css              "browser.mjs transport.mjs arrange.mjs acceptance.mjs"
 expect web/js/protocol.js         "browser.mjs transport.mjs arrange.mjs acceptance.mjs"
 expect tests/web/drag.test.js     "page unit test (node): drag.test.js"
-expect src/os/linux/newthing.c    "ALL TESTS"
 expect src/os/posix/platform_posix.c "ALL TESTS"
-expect src/os/macos/audio.c       "another OS: not built here"
+case $(uname -s) in
+Linux)
+    expect src/os/linux/audio/pcm_convert.c "os/linux/test_alsa_convert"
+    expect src/os/linux/newthing.c    "ALL TESTS"
+    expect src/resample/drift.c       "os/linux/test_alsa_sim"
+    expect tests/test_recorder_util.h "os/linux/test_alsa_kernel"
+    expect src/os/macos/audio/coreaudio.c "another OS: not built here"
+    expect src/os/macos/midi/coremidi.c "another OS: not built here"
+    expect src/os/macos/privacy/capture_auth.m "another OS: not built here"
+    ;;
+Darwin)
+    expect src/os/linux/audio/pcm_convert.c "another OS: not built here"
+    expect src/os/linux/newthing.c    "another OS: not built here"
+    expect src/os/macos/unknown.c     "ALL TESTS"
+    expect src/os/macos/audio/coreaudio.c "module macOS audio"
+    expect src/os/macos/midi/coremidi.c "module macOS MIDI"
+    expect src/os/macos/privacy/capture_auth.m "module macOS capture authorization"
+    expect src/os/macos/privacy/Info.plist "module macOS capture authorization"
+    ;;
+esac
 expect docs/USER_GUIDE.md         "document: smoke only"
 expect README.md                  "document: smoke only"
 expect tools/hw/run.sh            "smoke only"
@@ -93,7 +109,11 @@ out=$(plan "src/core/ring.c")
 case $out in *"fallback: every test program"*) ok ;; *) bad "shared code falls back to every test" ;; esac
 case $out in *"run: change os/posix/test_integration_kill"*) ok ;; *) bad "the fallback runs os/ tests too" ;; esac
 out=$(plan "README.md")
-case $out in *"run: node   drag.test.js logic.test.js timeline.test.js"*) ok ;; *) bad "the smoke suite runs the Node tests with drag.test.js" ;; esac
+if command -v node >/dev/null 2>&1; then
+    case $out in *"run: node   drag.test.js logic.test.js timeline.test.js"*) ok ;; *) bad "the smoke suite runs the Node tests with drag.test.js" ;; esac
+else
+    case $out in *"page unit tests SKIPPED: no node"*"drag.test.js"*) ok ;; *) bad "the smoke suite reports the missing Node tests" ;; esac
+fi
 # several browser tests: each one's own build, arrange.mjs's rig among them
 out=$(UI=1 FILES="web/js/drag.js" tools/test/check.sh plan 2>&1)
 case $out in *"run: ui     arrange.mjs"*"run: ui     browser.mjs"*"run: ui     transport.mjs"*) ok ;; *) bad "drag.js: three browser tests: $out" ;; esac
@@ -269,9 +289,10 @@ SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" JOBS=2 tools/t
 SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=1 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
 [ $rc -eq 1 ] && grep -q "CHECK FAILED: the browser tests could not run" "$T/out" && ok \
     || bad "UI=1 without a browser: exit $rc, $(tail -3 "$T/out")"
-SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=0 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+# A browser-only path isolates UI=0 from the separate Node requirement.
+SMOKE_LIST="$T/list" FILES=tests/web/browser.mjs FIREFOX="$T/no-firefox" UI=0 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
 [ $rc -eq 0 ] && grep -q "CHECK PARTIAL.*left out on purpose (UI=0): the browser tests this change needs: browser.mjs" "$T/out" \
-    && grep -q "not ready to merge or push: run make check FILES=web/js/mock.js SMOKE_LIST=$T/list UI=1" "$T/out" \
+    && grep -q "not ready to merge or push: run make check FILES=tests/web/browser.mjs SMOKE_LIST=$T/list UI=1" "$T/out" \
     && ! grep -q "CHECK PASSED" "$T/out" && ! grep -q "for merging and pushing too" "$T/out" && ok \
     || bad "UI=0 reads as a pass: exit $rc, $(tail -3 "$T/out")"
 # a native change that passes: told to stop, not to run make test

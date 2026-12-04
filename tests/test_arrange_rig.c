@@ -25,16 +25,16 @@
  * The daemon
  * --------------------------------------------------------------------- */
 
-typedef struct daemon {
+typedef struct arrange_daemon {
     bm_audio_backend *audio;
     bm_app           *app;
     bm_server        *server;
     uint32_t          track[BM_MAX_TRACKS];
     uint32_t          bus;
     unsigned          n_tracks;
-} daemon;
+} arrange_daemon;
 
-static bool daemon_open(daemon *d, const char *sessions, const char *web, unsigned n_tracks, uint16_t port)
+static bool daemon_open(arrange_daemon *d, const char *sessions, const char *web, unsigned n_tracks, uint16_t port)
 {
     memset(d, 0, sizeof *d);
     bm_platform_init();
@@ -65,7 +65,7 @@ static bool daemon_open(daemon *d, const char *sessions, const char *web, unsign
     return d->server && bm_app_engine_start(d->app) == BM_OK && bm_server_start(d->server) == BM_OK;
 }
 
-static void daemon_close(daemon *d)
+static void daemon_close(arrange_daemon *d)
 {
     bm_server_destroy(d->server);
     bm_app_destroy(d->app);
@@ -75,7 +75,7 @@ static void daemon_close(daemon *d)
 BM_TEST(records_with_automation)
 {
     char dir[BM_PATH_LEN];
-    daemon d;
+    arrange_daemon d;
     bm_log_set_level(BM_LOG_ERROR);
     BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "arrrig"));
     BM_REQUIRE(daemon_open(&d, dir, dir, 4, 0));
@@ -128,7 +128,7 @@ BM_TEST(records_with_automation)
 /* --serve <port> <sessions dir> <web dir> <tracks> [session to open] */
 static int serve(int argc, char **argv)
 {
-    daemon d;
+    arrange_daemon d;
     if (argc < 6) return 2;
     bm_platform_install_stop_handler();
     if (!daemon_open(&d, argv[3], argv[4], (unsigned)atoi(argv[5]), (uint16_t)atoi(argv[2]))) {

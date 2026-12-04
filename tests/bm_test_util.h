@@ -40,10 +40,11 @@ static inline bool bm_test_tmpdir(char *buf, size_t buflen, const char *tag)
     const char *base = getenv("BM_TEST_TMPDIR");
     if (!base || !*base) base = getenv("TMPDIR");
     if (!base || !*base) base = "/tmp";
+    const char *sep = base[strlen(base) - 1] == '/' ? "" : "/";
 
     for (int attempt = 0; attempt < 100; attempt++) {
         unsigned long long unique = (unsigned long long)bm_time_ns() + (unsigned)attempt;
-        int n = snprintf(buf, buflen, "%s/breadmix-test-%s-%llx", base, tag, unique);
+        int n = snprintf(buf, buflen, "%s%sbreadmix-test-%s-%llx", base, sep, tag, unique);
         if (n < 0 || (size_t)n >= buflen) return false;
         if (bm_fs_stat(buf, NULL) == BM_ERR_NOT_FOUND) return bm_fs_mkdir_p(buf) == BM_OK;
     }

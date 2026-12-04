@@ -27,6 +27,8 @@ bm_audio_backend *bm_audio_backend_create(const char *name)
     if (strcmp(name, "dummy") == 0) return bm_audio_dummy_create(NULL);
 #if defined(__linux__)
     if (strcmp(name, "alsa") == 0) return bm_audio_alsa_create();
+#elif defined(__APPLE__) && defined(BM_HAVE_COREAUDIO)
+    if (strcmp(name, "coreaudio") == 0) return bm_audio_coreaudio_create();
 #endif
     return NULL;
 }
@@ -38,6 +40,9 @@ bm_midi_backend *bm_midi_backend_create(const char *name)
 #if defined(__linux__)
     if (strcmp(name, "alsa-rawmidi") == 0 || strcmp(name, "alsa") == 0)
         return bm_midi_rawmidi_create();
+#elif defined(__APPLE__) && defined(BM_HAVE_COREMIDI)
+    if (strcmp(name, "coremidi") == 0 || strcmp(name, "coreaudio") == 0)
+        return bm_midi_coremidi_create();
 #endif
     return NULL;
 }

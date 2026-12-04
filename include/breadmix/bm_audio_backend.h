@@ -185,9 +185,9 @@ struct bm_audio_backend {
 
 /*
  * Creates a backend by name: "dummy", or the native one of this OS ("alsa"
- * on Linux).  NULL when the name is unknown here or the backend is not
- * built yet.  The dummy backend is created with default options; use
- * bm_audio_dummy_create (bm_audio_dummy.h) to choose them.
+ * on Linux, "coreaudio" on macOS). NULL when the name is unknown here or
+ * the backend is not built yet. The dummy backend is created with default
+ * options; use bm_audio_dummy_create (bm_audio_dummy.h) to choose them.
  */
 bm_audio_backend *bm_audio_backend_create(const char *name);
 
@@ -196,6 +196,9 @@ const char *bm_audio_backend_native_name(void);
 
 /* Linux, phase a (src/os/linux/audio/).  NULL until it is implemented. */
 bm_audio_backend *bm_audio_alsa_create(void);
+
+/* macOS (src/os/macos/audio/), when built. */
+bm_audio_backend *bm_audio_coreaudio_create(void);
 
 #ifdef __cplusplus
 }

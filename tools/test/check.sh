@@ -72,7 +72,8 @@ safe_path "$BUILD" || die "BUILD=$(shown "$BUILD"): use a path of [A-Za-z0-9._/@
 case $JOBS in ""|*[!0-9]*|0) die "JOBS must be a number above 0" ;; esac
 case $KEEP in ""|*[!0-9]*|0) die "CHECK_KEEP must be a number above 0" ;; esac
 case $UI in auto|0|1) ;; *) die "UI must be auto, 0 or 1" ;; esac
-case $(uname -s) in Linux) OS_DIRS="posix linux" ;; Darwin) OS_DIRS="posix macos" ;; *) OS_DIRS="" ;; esac
+HOST_OS=$(uname -s)
+case $HOST_OS in Linux) OS_DIRS="posix linux" ;; Darwin) OS_DIRS="posix macos" ;; *) OS_DIRS="" ;; esac
 abs() { case $1 in /*) echo "$1" ;; *) echo "$TOP/$1" ;; esac; }
 
 # ---- the directory of this run ------------------------------------------------
@@ -109,8 +110,9 @@ have_firefox() { command -v "${FIREFOX:-firefox}" >/dev/null 2>&1; }
 # ---- the test programs, as the Makefile finds them --------------------------
 
 ALL_BINS=$( { ls tests/test_*.c 2>/dev/null
-              for d in $OS_DIRS; do ls tests/os/$d/test_*.c 2>/dev/null; done; } \
-            | sed -e 's|^tests/||' -e 's|\.c$||' | sort )
+              for d in $OS_DIRS; do ls tests/os/$d/test_*.c 2>/dev/null; done
+              if [ "$HOST_OS" = Darwin ]; then ls tests/os/macos/test_*.m 2>/dev/null; fi; } \
+            | sed -e 's|^tests/||' -e 's|\.[cm]$||' | sort )
 is_bin() { printf '%s\n' "$ALL_BINS" | grep -Fqx -- "$1"; }
 
 # The #include "..." names of a test source, of the test headers it
@@ -138,9 +140,11 @@ includes_of() {
     done
 }
 scan_includes() {
-    local b inc
+    local b inc src
     for b in $ALL_BINS; do
-        for inc in $(includes_of "tests/$b.c" | sort -u); do echo "$b $inc"; done
+        src="tests/$b.c"
+        [ -f "$src" ] || src="tests/$b.m"
+        for inc in $(includes_of "$src" | sort -u); do echo "$b $inc"; done
     done > "$W/includes"
 }
 
@@ -218,17 +222,27 @@ route_path() {
         module "$p" server bm_server.h http.h ws.h sha1.h base64.h meter_frame.h server_private.h -- \
             'test_server*' 'test_http*' 'test_ws*' 'test_sha1*' 'test_base64*' os/posix/test_breadmixd ;;
     src/midi/*|include/breadmix/bm_midi.h)
-        module "$p" midi bm_midi.h -- 'test_midi*' 'os/*/test_rawmidi*' ;;
+        module "$p" midi bm_midi.h -- 'test_midi*' 'os/linux/test_rawmidi*' 'os/macos/test_coremidi*' ;;
     src/automation/*|include/breadmix/bm_automation.h)
         module "$p" automation bm_automation.h autolog_format.h -- 'test_automation*' 'os/posix/test_automation*' ;;
     src/playback/*|include/breadmix/bm_playback.h)
         module "$p" playback bm_playback.h -- 'test_playback*' ;;
     src/transport/*|include/breadmix/bm_transport.h|include/breadmix/bm_source_fade.h)
         module "$p" transport bm_transport.h bm_source_fade.h -- 'test_transport*' 'test_source_fade*' ;;
-    src/os/linux/audio/*)
-        module "$p" "Linux audio" alsa_io.h pcm_convert.h -- 'os/linux/test_alsa*' ;;
-    src/os/linux/midi/*)
-        module "$p" "Linux MIDI" rawmidi.h -- 'os/linux/test_rawmidi*' ;;
+    src/os/linux/audio/*|src/os/linux/midi/*|src/os/macos/audio/*|src/os/macos/midi/*|src/os/macos/privacy/*)
+        case "$HOST_OS:$p" in
+        Linux:src/os/linux/audio/*)
+            module "$p" "Linux audio" alsa_io.h pcm_convert.h -- 'os/linux/test_alsa*' ;;
+        Linux:src/os/linux/midi/*)
+            module "$p" "Linux MIDI" rawmidi.h -- 'os/linux/test_rawmidi*' ;;
+        Darwin:src/os/macos/audio/*)
+            module "$p" "macOS audio" -- 'os/macos/test_coreaudio*' ;;
+        Darwin:src/os/macos/midi/*)
+            module "$p" "macOS MIDI" -- 'os/macos/test_coremidi*' ;;
+        Darwin:src/os/macos/privacy/*)
+            module "$p" "macOS capture authorization" -- 'os/macos/test_capture_auth*' 'os/macos/test_coreaudio*' ;;
+        *)  route "$p" "code of another OS: not built here" ;;
+        esac ;;
     src/os/*/*)
         d=${p#src/os/}; d=${d%%/*}
         case " $OS_DIRS " in
@@ -239,8 +253,8 @@ route_path() {
         module "$p" daemon -- os/posix/test_breadmixd os/posix/test_integration_kill ;;
 
     # the tests themselves
-    tests/test_*.c|tests/os/*/test_*.c)
-        local b=${p#tests/}; b=${b%.c}
+    tests/test_*.c|tests/os/*/test_*.c|tests/os/macos/test_*.m)
+        local b=${p#tests/}; b=${b%.*}
         if is_bin "$b"; then bins "$p" "test program" "$b"
         elif [ -f "$p" ]; then route "$p" "test program of another OS: not built here"
         else route "$p" "deleted test program: nothing to run"; fi ;;
