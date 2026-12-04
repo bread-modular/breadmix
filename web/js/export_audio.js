@@ -26,6 +26,7 @@ export class AudioExport {
     this.button.onclick = () => this.open();
     const dialog = this.dialog = el("dialog", "audio-export"), title = el("h2", "dtitle", "Export Audio");
     dialog.id = "exportAudio";
+    dialog.tabIndex = -1;   // Firefox otherwise makes the modal itself a Tab stop after each field
     title.id = "exportTitle";
     this.button.setAttribute("aria-controls", dialog.id);
     dialog.setAttribute("aria-labelledby", title.id);
