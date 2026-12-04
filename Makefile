@@ -76,9 +76,10 @@ ifeq ($(UNAME_S),Darwin)
   ALL_OBJCFLAGS := $(ALL_CFLAGS) -fobjc-arc -fblocks $(OBJCFLAGS)
   DARWIN_OBJC_SRCS := $(wildcard src/os/macos/privacy/*.m)
   DARWIN_OBJC_TEST_SRCS := $(sort $(wildcard tests/os/macos/test_*.m))
-  # TCC reads the microphone usage description from the bare executable.
-  DAEMON_INFO_PLIST := $(wildcard src/os/macos/privacy/Info.plist)
-  ifneq ($(DAEMON_INFO_PLIST),)
+  # When the privacy adapter is built, require its usage description rather
+  # than silently linking a bare executable that cannot request consent.
+  ifneq ($(DARWIN_OBJC_SRCS),)
+    DAEMON_INFO_PLIST := src/os/macos/privacy/Info.plist
     DAEMON_LDFLAGS := -Wl,-sectcreate,__TEXT,__info_plist,$(DAEMON_INFO_PLIST)
   endif
 endif
@@ -160,6 +161,9 @@ $(LIB): $(LIB_OBJS)
 	$(AR) rcs $@ $^
 
 $(DAEMON): $(DAEMON_OBJS) $(LIB) $(DAEMON_INFO_PLIST)
+ifneq ($(DAEMON_INFO_PLIST),)
+	@plutil -lint "$(DAEMON_INFO_PLIST)"
+endif
 	$(CC) $(ALL_LDFLAGS) $(DAEMON_LDFLAGS) $(DAEMON_OBJS) $(LIB) $(ALL_LDLIBS) -o $@
 
 $(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB)

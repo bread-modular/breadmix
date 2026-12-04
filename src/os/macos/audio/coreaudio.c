@@ -495,6 +495,16 @@ static void monitor_loop(void *arg)
     detach(b);
 }
 
+static bool rate_matches(const ca_device *d, uint32_t rate)
+{
+    if (d->nominal_rate == rate) return d->info.n_rates != 0;
+    if (d->nominal_rate)
+        bm_log(BM_LOG_ERROR, "Core Audio device '%s' is at %u Hz, but BreadMix requested %u Hz. "
+               "Use --rate to match all selected devices, or choose another route from --list-devices.",
+               d->info.name, d->nominal_rate, rate);
+    return false;
+}
+
 static int open_stream(bm_audio_backend *base, const bm_audio_config *cfg,
                        bm_audio_stream_info *info)
 {
@@ -518,8 +528,15 @@ static int open_stream(bm_audio_backend *base, const bm_audio_config *cfg,
     rc = BM_ERR_BUSY;
     if ((master->info.flags | (mic ? mic->info.flags : 0u)) & BM_AUDIO_DEV_BUSY) goto done;
     rc = BM_ERR_UNSUPPORTED;
-    if (master->nominal_rate != i.sample_rate || !master->info.n_rates ||
-        (mic && (mic->nominal_rate != i.sample_rate || !mic->info.n_rates)) ||
+    if (mic && master->nominal_rate && mic->nominal_rate &&
+        master->nominal_rate != mic->nominal_rate) {
+        bm_log(BM_LOG_ERROR, "Core Audio cannot pair output '%s' (%u Hz) with input '%s' (%u Hz). "
+               "No --rate matches both. Use --list-devices to choose a different route "
+               "with --device ID, or match the rates in Audio MIDI Setup before retrying.",
+               master->info.name, master->nominal_rate, mic->info.name, mic->nominal_rate);
+        goto done;
+    }
+    if (!rate_matches(master, i.sample_rate) || (mic && !rate_matches(mic, i.sample_rate)) ||
         (master->aggregate && cfg->n_extra)) goto done;
     const ca_device *capture = mic ? mic : master;
     int nin = channels(cfg->master.in_channels, capture->info.in_channels, BM_MAX_INPUTS);
@@ -543,7 +560,7 @@ static int open_stream(bm_audio_backend *base, const bm_audio_config *cfg,
         } else d = find_id(&s, cfg->extra[e].id);
         if (!d) { rc = BM_ERR_NOT_FOUND; goto done; }
         if (d->info.flags & BM_AUDIO_DEV_BUSY) { rc = BM_ERR_BUSY; goto done; }
-        if (d->aggregate || d->nominal_rate != i.sample_rate || !d->info.n_rates) goto done;
+        if (d->aggregate || !rate_matches(d, i.sample_rate)) goto done;
         for (unsigned j = 0; j < b->n_routes; ++j)
             if (!strcmp(d->info.id, b->route[j].id)) { rc = BM_ERR_INVALID; goto done; }
         int n = channels(cfg->extra[e].in_channels, d->info.in_channels, BM_MAX_INPUTS - i.n_in);
