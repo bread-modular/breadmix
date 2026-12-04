@@ -60,7 +60,13 @@ typedef enum bm_ctl_type {
      */
     BM_CTL_TRACK_CONFIG = 2,
 
-    /* Configure a bus slot.  strip = bus slot, value.u = 0 unused / 1 used. */
+    /*
+     * Configure a bus slot.  strip = bus slot, value.u = 0 unused, 1 used
+     * as a bus (BM_BUS_CONFIG_BUS: send k of every track feeds it), 2 used
+     * as a group (BM_BUS_CONFIG_GROUP: the main outputs of the tracks routed
+     * to it by BM_CTL_TRACK_OUTPUT feed it; no track sends to it).  A slot
+     * that is used already changes its role in place.
+     */
     BM_CTL_BUS_CONFIG = 3,
 
     /*
@@ -85,6 +91,19 @@ typedef enum bm_ctl_type {
     /* Set one parameter of an inserted processor.
      * index = slot, aux = the processor's parameter number, value.f. */
     BM_CTL_INSERT_PARAM = 7,
+
+    /*
+     * Where a track's main output (post-fader, post-pan, switched by
+     * BM_PARAM_TO_MASTER) goes: the master, or one group.
+     *   strip      track slot
+     *   value.u    bus slot of a group (BM_BUS_CONFIG_GROUP), or
+     *              BM_NO_GROUP = the master
+     * Exclusive: the output goes to one place only, and crosses over from
+     * the old place to the new one in BM_MIX_RAMP_MS.  Its sends are not
+     * affected.  A slot that is not a group in use means the master.  A
+     * track switched on by BM_CTL_TRACK_CONFIG starts on the master.
+     */
+    BM_CTL_TRACK_OUTPUT = 8,
 
     /*
      * Start recording at the next block (take frame 0 = its first frame).
@@ -200,6 +219,13 @@ typedef struct bm_ctl_msg {
         uint64_t u64;
     } data;
 } bm_ctl_msg;
+
+/* BM_CTL_BUS_CONFIG: what a used slot is (value.u). */
+#define BM_BUS_CONFIG_BUS   1u
+#define BM_BUS_CONFIG_GROUP 2u
+
+/* BM_CTL_TRACK_OUTPUT: the track's main output goes to the master. */
+#define BM_NO_GROUP 0xFFFFu
 
 /* Builds a BM_CTL_PARAM message that applies at the next block. */
 static inline bm_ctl_msg bm_ctl_param(bm_strip_kind kind, uint16_t slot,

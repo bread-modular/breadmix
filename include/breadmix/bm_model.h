@@ -16,6 +16,15 @@
  *   slot  its place in the realtime tables (0..BM_MAX_TRACKS-1 or
  *         0..BM_MAX_BUSES-1); a run-time detail that a removed strip frees.
  * The arrays below are in display order (left to right in the UI).
+ *
+ * Groups.  A group is a bus with the role BM_BUS_ROLE_GROUP: it has a
+ * fader, balance, mute, solo and inserts like any bus and feeds the
+ * master, but nothing sends to it.  Instead every track whose `group_id`
+ * names it sends its main output (post-fader, post-pan, switched by
+ * to_master) there in place of the master; its sends to the buses stay as
+ * they are.  Membership is by id, so it does not depend on the display
+ * order, and flat: a group is never in a group.  Groups and buses share
+ * the BM_MAX_BUSES slots and the id space of the strips.
  */
 #ifndef BREADMIX_BM_MODEL_H
 #define BREADMIX_BM_MODEL_H
@@ -45,6 +54,8 @@ typedef struct bm_track_model {
     uint8_t       source;         /* bm_source */
     char          name[BM_NAME_LEN];
     bm_input_ref  input;
+    uint32_t      group_id;       /* the group its main output feeds; */
+                                  /* 0 = the master (bm_model_set_group) */
     float         gain_db;
     float         pan;            /* -1 .. +1 */
     bool          mute;
@@ -54,9 +65,16 @@ typedef struct bm_track_model {
     bm_send_model sends[BM_MAX_BUSES];   /* indexed by bus slot */
 } bm_track_model;
 
+/* What a bus is (bm_bus_model.role); the numbers are not stored anywhere. */
+typedef enum bm_bus_role {
+    BM_BUS_ROLE_BUS   = 0,        /* send k of every track feeds bus k */
+    BM_BUS_ROLE_GROUP = 1         /* its members' main outputs feed it */
+} bm_bus_role;
+
 typedef struct bm_bus_model {
     uint32_t id;
     uint16_t slot;
+    uint8_t  role;                /* bm_bus_role; fixed when it is added */
     char     name[BM_NAME_LEN];
     float    gain_db;
     float    pan;                 /* balance */
@@ -140,7 +158,9 @@ int bm_model_add_track(bm_model *m, const char *name, uint8_t channels,
 int bm_model_add_bus(bm_model *m, const char *name);
 
 /* Removes a strip, keeping the order of the others, and drops the MIDI
- * mappings that pointed at it.  BM_ERR_NOT_FOUND for an unknown id. */
+ * mappings that pointed at it.  BM_ERR_NOT_FOUND for an unknown id.  A
+ * group that is removed sends its members to the master (group_id 0); a
+ * track that is removed leaves its group. */
 int bm_model_remove_track(bm_model *m, uint32_t id);
 int bm_model_remove_bus(bm_model *m, uint32_t id);
 
@@ -151,10 +171,39 @@ int bm_model_find_bus(const bm_model *m, uint32_t id);
 int bm_model_find_track_slot(const bm_model *m, uint16_t slot);
 int bm_model_find_bus_slot(const bm_model *m, uint16_t slot);
 
+/* ---- groups (see the head of this file) ---------------------------------- */
+
+/*
+ * Appends a group: a bus with BM_BUS_ROLE_GROUP, default values and no
+ * members.  `name` NULL = "Group <n>".  Returns its index in m->buses or
+ * BM_ERR_FULL (groups and buses share BM_MAX_BUSES).  The tracks' sends to
+ * its slot are reset to "off, post-fader" and stay so.
+ */
+int bm_model_add_group(bm_model *m, const char *name);
+
+/* Whether the bus in this slot exists and is a group. */
+bool bm_model_slot_is_group(const bm_model *m, uint16_t bus_slot);
+
+/*
+ * Routes the main output of track `track_id` to group `group_id`, or to
+ * the master with group_id 0, leaving it any group it was in.
+ * BM_ERR_NOT_FOUND for an unknown track or group, BM_ERR_INVALID when
+ * group_id names a bus that is not a group.  Does not change the revision.
+ */
+int bm_model_set_group(bm_model *m, uint32_t track_id, uint32_t group_id);
+
+/* The index in m->buses of the group the track's main output feeds, or -1
+ * when it feeds the master (also for a group_id that names no group). */
+int bm_model_track_group(const bm_model *m, const bm_track_model *t);
+
+/* How many tracks the group in m->buses[index] has. */
+uint32_t bm_model_group_size(const bm_model *m, uint32_t bus_index);
+
 /*
  * Whether a strip of this kind has this parameter, and the value limited to
  * its range (dB to BM_GAIN_MIN_DB..BM_GAIN_MAX_DB, pan to -1..1, switches
- * to 0 / 1).  `index` is the bus slot for the send parameters.
+ * to 0 / 1).  `index` is the bus slot for the send parameters.  A group
+ * has the parameters of a bus.
  */
 bool bm_param_applies(bm_strip_kind kind, bm_param param);
 float bm_param_clamp(bm_param param, float value);
@@ -163,7 +212,8 @@ float bm_param_clamp(bm_param param, float value);
  * Reads / writes one parameter of a strip in the model.  The strip is given
  * by its index in the model's array (ignored for the master).  Returns
  * BM_ERR_INVALID when the parameter does not apply or an index is out of
- * range.  The setter clamps.
+ * range; also for a send to a group (no track sends to a group).  The
+ * setter clamps.
  */
 int bm_model_get_param(const bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
                        bm_param param, uint32_t send_slot, float *value);

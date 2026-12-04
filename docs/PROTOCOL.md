@@ -129,9 +129,9 @@ controllers go through the same curve (`bm_fader_pos_to_db`).
 
 The whole mixer. Sent on connect and after every change of structure or of
 many values at once: strip added, removed, renamed, moved or re-routed, bus
-added or removed, session opened or closed, engine started, stopped or
-reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
-`BM_APP_EVT_STATE`.)
+or group added or removed, a track moved into or out of a group, session
+opened or closed, engine started, stopped or reconfigured. The UI rebuilds
+from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
 
 ```json
 {"op":"state","rev":17,
@@ -149,11 +149,12 @@ reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
    {"id":3,"name":"Kick","channels":1,
     "input":{"device":"alsa:Scarlett18i20:0","channel":0},
     "gain":-3.5,"pan":0,"mute":false,"solo":false,
-    "arm":true,"to_master":true,"source":"live",
+    "arm":true,"to_master":true,"source":"live","group_id":9,
     "sends":[{"bus":1,"level":-60,"pre":false},{"bus":2,"level":-12,"pre":false}]}
  ],
- "buses":[{"id":1,"name":"Bus 1","gain":0,"pan":0,"mute":false,"solo":false},
-          {"id":2,"name":"Bus 2","gain":0,"pan":0,"mute":false,"solo":false}],
+ "buses":[{"id":1,"name":"Bus 1","role":"return","gain":0,"pan":0,"mute":false,"solo":false},
+          {"id":2,"name":"Bus 2","role":"return","gain":0,"pan":0,"mute":false,"solo":false},
+          {"id":9,"name":"Drums","role":"group","gain":-2,"pan":0,"mute":false,"solo":false}],
  "master":{"gain":0,"mute":false}}
 ```
 
@@ -172,7 +173,12 @@ reconfigured. The UI rebuilds from it. (`bm_app_get_model`, on
 - `input.device` `""` = the track has no input. A stereo track takes
   `channel` and `channel + 1`.
 - `source`: `"live"` or `"take"`; it follows the selected take (5.4).
-- Every track has one `sends` entry per bus, in bus order.
+- `role` of a bus: `"return"` (an ordinary bus: sends feed it) or `"group"`
+  (its members' main outputs feed it; 5.2.1). `group_id` of a track: the id
+  of the group its main output goes to, `0` for none (the master). Ids start
+  at 1, so `0` is never a strip.
+- Every track has one `sends` entry per bus whose `role` is `"return"`, in
+  bus order; none for a group.
 
 ### 4.3 `param`
 
@@ -185,15 +191,17 @@ One parameter changed (`BM_APP_EVT_PARAM`).
 {"op":"param","t":"master","p":"gain","v":-1,"src":"ui"}
 ```
 
+A group is addressed as a bus (`"t":"bus"` with the group's id).
+
 | `p` | Strips | `v` |
 |---|---|---|
 | `gain` | track, bus, master | dB |
 | `pan` | track, bus | −1..1 |
 | `mute` | track, bus, master | 0 / 1 |
 | `solo` | track, bus | 0 / 1 |
-| `send` | track, with `bus` | dB |
-| `send_pre` | track, with `bus` | 0 post-fader / 1 pre-fader |
-| `to_master` | track | 0 / 1 |
+| `send` | track, with `bus` (not a group) | dB |
+| `send_pre` | track, with `bus` (not a group) | 0 post-fader / 1 pre-fader |
+| `to_master` | track | 0 / 1: its main output on, to the master or its group |
 | `source` | track | 0 live / 1 take; only from the daemon, a client's is `invalid` |
 | `arm` | track | 0 / 1 |
 
@@ -467,7 +475,7 @@ other clients. A page should send at most one `param` per control every
 30 ms while it is dragged, and always the final value.
 
 Errors: `not_found` (strip or bus), `invalid` (the strip has no such
-parameter).
+parameter; a send to a group).
 
 ### 5.2 Strips
 
@@ -480,9 +488,63 @@ parameter).
 | `bus.add` | `name`? | `bm_app_bus_add` | `ack` with `id`; `state` |
 | `bus.remove` | `id` | `bm_app_bus_remove` | `state`, `midi` if mappings went |
 | `bus.set` | `id`, `name` | `bm_app_bus_rename` | `state` |
+| `group_create` | `name`?, `tracks`? (array of track ids) | `bm_app_group_create` | `ack` with `id`; `state` |
+| `group_assign` | `group_id` (a group's id, or `0` / `null` = none: the master), `tracks` (array of track ids) | `bm_app_group_assign` | `state` if a track moved |
+| `group_set` | `id`, `name` | `bm_app_bus_rename` | `state` |
+| `group_remove` | `id` | `bm_app_group_remove` | `state`, `midi` if mappings went |
 
 All fail with `state` while recording, `full` at the limits, `not_found` for
-an unknown id. Names are cut to 47 bytes of UTF-8.
+an unknown id. Names are cut to 47 bytes of UTF-8. `bus.remove` and `bus.set`
+work on a group as well. The group ops are also accepted spelt with a dot
+like the others (`group.create`, `group.assign`, `group.set`,
+`group.remove`), with the same members.
+
+#### 5.2.1 Groups
+
+What a page needs to know to show and edit groups; the page decides how
+they look (ARCHITECTURE.md 5.3 has the mixer's side).
+
+- **What a group is.** An entry of `state.buses` with `"role":"group"`: id,
+  name, `gain`, `pan` (balance), `mute`, `solo`, like any bus, moved with
+  `param` and `"t":"bus"`, learned with `midi.learn`, recorded and shown in
+  the take's mix and the arrangement's lanes as a bus. It takes no sends:
+  tracks have no `sends` entry for it, and a `param` `send` or `send_pre`
+  to it is `invalid`. Its meter is a bus record of the meter frame, in the
+  order of `state.buses` (section 6). Groups and buses together are at most
+  `hello.limits.buses` (8); `group_create` and `bus.add` answer `full`
+  beyond that.
+- **Members.** `state.tracks[].group_id` is the id of the track's group, or
+  `0` when it is in none (ids start at 1; `0` is never a bus).
+  A track is in one group at most; its main output (after its fader and
+  pan, switched by `to_master`) goes to that group *instead of* the master.
+  Its sends stay as they are. Membership does not depend on the order of
+  `state.tracks`: members may be anywhere, and `track.move` changes no
+  membership. Groups are flat: a group is never a member.
+- **Create.** `{"op":"group_create","name":"Drums","tracks":[3,4],"seq":7}`
+  → `{"op":"ack","seq":7,"id":9}` and a `state`. `name` absent or empty:
+  "Group *n*". `tracks` absent or `[]`: an empty group. Tracks that were in
+  another group leave it.
+- **Change membership.** `{"op":"group_assign","group_id":9,"tracks":[5]}`
+  moves track 5 into group 9 (out of any other); `"group_id":0` (or `null`)
+  takes the tracks out of their groups, to the master. Tracks that are already there
+  are left alone; when none moved there is no `state`.
+- **Ungroup.** `{"op":"group_remove","id":9}` (or `bus.remove`): the group
+  strip goes with its values, inserts and MIDI mappings; its members go to
+  the master. No track, take or recording is touched. Its id is never used
+  again.
+- **Rename.** `{"op":"group_set","id":9,"name":"Kit"}` (or `bus.set`).
+- **What is heard.** A move into, out of or between groups crosses the
+  track's output over in 20 ms, without a gap and without hearing it twice.
+  Muting a group mutes its output only (its members' sends to buses go
+  on). Soloing a group solos its members, each with the buses it sends to;
+  a muted member stays muted. Soloing a member is heard through its group.
+- **Errors.** `bad_request`: `tracks` not an array of whole numbers, or
+  missing in `group_assign`, or `group_id` missing there. `not_found`: a group or track that is not
+  there (then nothing changes). `invalid`: `group_assign`, `group_set` or
+  `group_remove` with the id of a bus that is no group, an empty name,
+  more than 64 entries in `tracks`. `state`: while recording. `full`.
+- **Undo.** `session.undo` and `session.redo` take group changes back like
+  any change of structure.
 
 ### 5.3 Engine and devices
 
@@ -734,7 +796,7 @@ All integers are **little-endian**. Offsets in bytes.
 | 16 | 8 | u64 | `engine_frame`: sample clock when the snapshot was taken |
 | 24 | 8 | u64 | `transport_frame`: take frame (position); 0 while stopped |
 | 32 | 8 × `n_tracks` | | track records, in the order of `state.tracks` |
-| … | 4 × `n_buses` | | bus records, in the order of `state.buses` |
+| … | 4 × `n_buses` | | bus records, in the order of `state.buses` (groups included) |
 | … | 4 | | master record |
 
 Total length: `36 + 8·n_tracks + 4·n_buses` bytes.

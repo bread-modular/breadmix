@@ -19,7 +19,15 @@
  *                                                         v   v
  *   bus k:    sum of sends k -> inserts -> mute/solo -> fader -> balance
  *                                                         --> master sum
+ *   group g:  sum of its members' outputs -> (the same as a bus)
  *   master:   sum -> inserts -> mute -> fader --> out_left, out_right
+ *
+ * - Groups: a bus slot switched on as a group (BM_BUS_CONFIG_GROUP) takes
+ *   no sends; the tracks routed to it (BM_CTL_TRACK_OUTPUT) feed it their
+ *   post-fader output (switched by to_master) instead of the master.  A
+ *   group is processed like a bus.  Soloing a group solos its members for
+ *   the rules below (their sends too), without unmuting a muted member;
+ *   muting it closes its own output only.
  *
  * - The source buffers are never written: the mixer copies each one before
  *   the inserts, so what the engine gives the recorder (the same buffers)
@@ -106,8 +114,9 @@ void bm_mixer_destroy(bm_mixer *m);
 
 /*
  * GLUE, RT.  Applies one control message: BM_CTL_PARAM,
- * BM_CTL_TRACK_CONFIG, BM_CTL_BUS_CONFIG, BM_CTL_INSERT_SET,
- * BM_CTL_INSERT_BYPASS, BM_CTL_INSERT_PARAM.  Other types, parameters the
+ * BM_CTL_TRACK_CONFIG, BM_CTL_BUS_CONFIG, BM_CTL_TRACK_OUTPUT,
+ * BM_CTL_INSERT_SET, BM_CTL_INSERT_BYPASS, BM_CTL_INSERT_PARAM.  Other
+ * types, parameters the
  * mixer does not use (BM_PARAM_SOURCE, BM_PARAM_REC_ARM), parameters of a
  * strip that is switched off and out-of-range slots are ignored.
  *
@@ -134,11 +143,15 @@ void bm_mixer_destroy(bm_mixer *m);
  * and opens in BM_MIX_RAMP_MS, and a track's to_master switch is thrown
  * without a ramp while nothing comes out of the track).  A CONFIG that
  * repeats what the slot already is (the controller re-sends it when only
- * the input routing changes) changes nothing.  Switching a strip off fades
+ * the input routing changes) changes nothing; one that gives a bus slot in
+ * use another role (bus / group) changes it in place.  Switching a strip off fades
  * it out as long as its source keeps coming (the engine withdraws a
  * removed track's source in the same block, so in the daemon a removed
  * track ends at the block boundary; a removed bus does fade).  A bus that
- * has gone takes every track's send to its slot with it.  A track changed
+ * has gone takes every track's send to its slot with it; the members of a
+ * group that has gone, or is no group any more, cross over to the master
+ * (BM_MIX_RAMP_FAST_MS) while it fades.  A track's output moved to another
+ * place (BM_CTL_TRACK_OUTPUT) crosses over in BM_MIX_RAMP_MS.  A track changed
  * between mono and stereo keeps its values; its gains move to the other
  * pan law on a ramp, but the signal itself changes with the block.
  *

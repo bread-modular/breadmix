@@ -335,7 +335,7 @@ static void each_param(bm_automation *a, const bm_model *m, param_fn fn)
             fn(a, &(model_param){ BM_STRIP_TRACK, k->id, k->slot, (bm_param)p, 0, 0, v[p] });
         for (uint32_t b = 0; b < m->n_buses; b++) {
             const bm_bus_model *bus = &m->buses[b];
-            if (bus->slot < BM_MAX_BUSES)
+            if (bus->slot < BM_MAX_BUSES && bus->role != BM_BUS_ROLE_GROUP)   /* no sends to a group */
                 fn(a, &(model_param){ BM_STRIP_TRACK, k->id, k->slot, BM_PARAM_SEND, bus->slot,
                                       bus->id, k->sends[bus->slot].level_db });
         }

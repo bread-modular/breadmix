@@ -200,6 +200,7 @@ The workflows it checks, as `make smoke` prints them:
 | 15 | The page's own logic: levels and fader taper, meter frames, messages, the client, the timeline, dragging | `node --test tests/web/logic.test.js timeline.test.js drag.test.js` |
 | 16 | Export a take: the master, its stems or one track, a range, WAV or MP3; download it | `test_export_server` (over the WebSocket and HTTP; compared with the renderer when the build has it), `test_export` (WAV to the sample, MP3 frames and the bundled encoder's LAME tag) |
 | 17 | The package of `make dist`, moved anywhere: its own encoder, its page, an MP3 export | `tools/test/dist_check.sh`: the tarball extracted outside the repository and started from another folder with no library path variables; the running daemon must have loaded `lib/`'s encoder and no other LAME; with Node a take is exported as MP3 and its LAME tag (and ffmpeg, when present) must give the take's exact length |
+| 18 | Group tracks: make a group of the selected tracks, move tracks, ungroup; heard once, through the group, live, in a take and in an export | `test_mixer_groups` (exact values, every mute and solo combination against a reference, crossovers), `test_app_groups` (the operations, undo, refused while recording, the live and the take's audio through the engine), `test_server_groups` (the messages), `test_session_groups`, `test_render_groups` |
 
 ### How much of what users do
 

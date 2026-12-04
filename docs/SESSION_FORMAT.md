@@ -118,13 +118,14 @@ the server's code for them is shared.
     {"id": 3, "name": "Kick", "channels": 1,
      "input": {"device": "alsa:Scarlett18i20:0", "channel": 0},
      "gain": -3.5, "pan": 0, "mute": false, "solo": false,
-     "arm": true, "to_master": true, "source": "live",
+     "arm": true, "to_master": true, "source": "live", "group_id": 9,
      "sends": [{"bus": 1, "level": -60, "pre": false},
                {"bus": 2, "level": -12, "pre": false}]}
   ],
   "buses": [
-    {"id": 1, "name": "Bus 1", "gain": 0, "pan": 0, "mute": false, "solo": false},
-    {"id": 2, "name": "Bus 2", "gain": 0, "pan": 0, "mute": false, "solo": false}
+    {"id": 1, "name": "Bus 1", "role": "return", "gain": 0, "pan": 0, "mute": false, "solo": false},
+    {"id": 2, "name": "Bus 2", "role": "return", "gain": 0, "pan": 0, "mute": false, "solo": false},
+    {"id": 9, "name": "Drums", "role": "group", "gain": -2, "pan": 0, "mute": false, "solo": false}
   ],
   "master": {"gain": 0, "mute": false},
   "midi": {
@@ -151,6 +152,8 @@ Member by member (`bm_model.h` holds the same data):
 | `settings.master`, `extra` | clock-master device and further input devices; `device` `""` = backend default, `in_channels` 0 = all |
 | `settings.out` | output channels of the master device for master left, right |
 | `tracks[]`, `buses[]` | in display order; members as in PROTOCOL.md 4.2. Sends and mappings name a bus by its **id**. |
+| `buses[].role` | `"return"` (an ordinary bus, fed by sends) or `"group"` (ARCHITECTURE.md 5.3); absent = `"return"`, as in files written before groups. Anything else: the file is damaged. |
+| `tracks[].group_id` | id of the group the track's main output feeds; `0` or absent = the master. A track names its group, so membership does not depend on the order of `tracks`. |
 | `midi.mappings[]` | as in PROTOCOL.md 4.5 |
 
 Rules:
@@ -164,6 +167,14 @@ Rules:
   bus's slot (`bm_send_model` and `bm_midi_mapping.index` are indexed by
   slot in memory).
 - A track whose `input.device` is not open keeps its setting and is silent.
+- Groups are buses: they take a slot of `buses` and an id like any strip.
+  No `sends` entry names a group; one that does (an edited file) is left out
+  with a warning, and so is a MIDI mapping of a send to a group. A `group_id`
+  that names no group (gone, or an ordinary bus) is left out with a
+  warning: the track feeds the master.
+- Groups did not change `format`: a reader from before groups loads such a
+  session with every group as an ordinary bus that nothing feeds and every
+  member on the master, and does not keep `role` and `group_id` when it saves.
 - On save, the existing `session.json` is first copied to
   `session.json.bak`, then the new one replaces it atomically.
 

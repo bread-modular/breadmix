@@ -337,6 +337,14 @@ static bool read_buses(reader *r, const bm_json *v)
         if (at < 0) return damaged(r, "bus not added");
         bm_bus_model *b = &m->buses[at];
         b->id = id;
+        const bm_json *role = bm_json_get(bv, "role");   /* absent: a bus (format 1 before groups) */
+        if (role) {
+            bm_bus_role br;
+            if (!bm_bus_role_parse(bm_json_str(role, ""), &br))
+                return damaged(r, "the \"role\" of bus %u is neither \"return\" nor \"group\"",
+                               (unsigned)id);
+            b->role = (uint8_t)br;
+        }
         if (!read_name(r, bv, b->name) || !read_level(r, bv, "gain", BM_PARAM_GAIN, &b->gain_db) ||
             !read_level(r, bv, "pan", BM_PARAM_PAN, &b->pan) ||
             !read_bool(r, bv, "mute", &b->mute) || !read_bool(r, bv, "solo", &b->solo))
@@ -356,7 +364,7 @@ static bool read_sends(reader *r, const bm_json *v, bm_track_model *t)
         if (!bm_json_int(bm_json_get(sv, "bus"), 0, UINT32_MAX, &bus))
             return damaged(r, "a send has no valid \"bus\"");
         int b = bm_model_find_bus(r->m, (uint32_t)bus);
-        if (b < 0) {
+        if (b < 0 || r->m->buses[b].role == BM_BUS_ROLE_GROUP) {
             bm_log(BM_LOG_WARN, "%s: \"%s\" sends to bus %u, which is not there: left out",
                    r->path, t->name, (unsigned)bus);
             continue;
@@ -409,6 +417,12 @@ static bool read_tracks(reader *r, const bm_json *v)
             !read_bool(r, tv, "to_master", &t->to_master) ||
             !read_sends(r, bm_json_get(tv, "sends"), t))
             return false;
+        /* Its group (absent or 0: the master).  The buses are read. */
+        uint32_t group = 0;
+        if (!read_uint(r, tv, "group_id", 0, BM_SESSION_MAX_ID, &group)) return false;
+        if (group && bm_model_set_group(m, t->id, group) != BM_OK)
+            bm_log(BM_LOG_WARN, "%s: \"%s\" is in group %u, which is not there: to the master",
+                   r->path, t->name, (unsigned)group);
     }
     return true;
 }
@@ -441,7 +455,8 @@ static bool read_mappings(reader *r, const bm_json *v)
             return damaged(r, "MIDI mapping %u is incomplete", (unsigned)i + 1);
 
         int b = bm_param_is_send(param) ? bm_model_find_bus(m, (uint32_t)bus) : -1;
-        if (!bm_param_applies(kind, param) || (bm_param_is_send(param) && b < 0) ||
+        if (!bm_param_applies(kind, param) ||
+            (bm_param_is_send(param) && (b < 0 || m->buses[b].role == BM_BUS_ROLE_GROUP)) ||
             (kind == BM_STRIP_TRACK && bm_model_find_track(m, (uint32_t)id) < 0) ||
             (kind == BM_STRIP_BUS && bm_model_find_bus(m, (uint32_t)id) < 0)) {
             bm_log(BM_LOG_WARN, "%s: MIDI mapping %u points at nothing: left out", r->path,

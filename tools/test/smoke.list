@@ -80,3 +80,10 @@ test_export master_wav_24_is_the_source_to_the_sample mp3_through_bundled_lame
 
 ## The package of make dist, moved anywhere: its own encoder, its page, an MP3 export
 @run tools/test/dist_check.sh $BUILD
+
+## Group tracks: make a group of the selected tracks, move tracks, ungroup; heard once, through the group, live, in a take and in an export
+test_mixer_groups
+test_app_groups
+test_server_groups
+test_session_groups
+test_render_groups

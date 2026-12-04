@@ -74,6 +74,8 @@ struct bm_render {
     uint32_t    track_id[BM_MAX_TRACKS];         /* 0 = no track in the slot */
     uint8_t     track_ch[BM_MAX_TRACKS];
     uint32_t    bus_id[BM_MAX_BUSES];
+    bool        bus_group[BM_MAX_BUSES];         /* the slot is a group */
+    int         track_group[BM_MAX_TRACKS];      /* the bus slot of its group, or -1 */
     /* parameters the log does not reach: muted lanes, edits, a stem's */
     uint16_t    fixed_track[BM_MAX_TRACKS], fixed_bus[BM_MAX_BUSES], fixed_master;
 
@@ -410,7 +412,8 @@ static void put_strip(bm_render *r, bm_strip_kind kind, uint16_t slot, const str
     put(r, kind, slot, BM_PARAM_SOLO, 0, s->v[BM_PARAM_SOLO]);
     if (kind != BM_STRIP_TRACK) return;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
-        if (r->bus_id[k]) put(r, kind, slot, BM_PARAM_SEND, (uint8_t)k, s->v[AUTO_SEND + k]);
+        if (r->bus_id[k] && !r->bus_group[k])
+            put(r, kind, slot, BM_PARAM_SEND, (uint8_t)k, s->v[AUTO_SEND + k]);
 }
 
 static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
@@ -464,11 +467,19 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
         if ((v->edited_master & ~v->muted_master) & (1u << i)) v->master.v[i] = v->edit_master.v[i];
 
     /* A stem: the track's own output, not through the buses nor the master
-     * (their solos still count). */
+     * (their solos still count).  A track in a group reaches the master
+     * through it: its group passes it untouched (unity, centre, not muted;
+     * a soloed group still solos it). */
     if (spec->target == BM_RENDER_TRACK) {
+        const int own = r->target_slot >= 0 ? r->track_group[r->target_slot] : -1;
         for (int k = 0; k < BM_MAX_BUSES; k++) {
             r->fixed_bus[k] |= 1u << BM_PARAM_GAIN;
-            v->bus[k].v[BM_PARAM_GAIN] = BM_GAIN_MIN_DB;
+            v->bus[k].v[BM_PARAM_GAIN] = k == own ? 0.0f : BM_GAIN_MIN_DB;
+        }
+        if (own >= 0) {
+            r->fixed_bus[own] |= (1u << BM_PARAM_PAN) | (1u << BM_PARAM_MUTE);
+            v->bus[own].v[BM_PARAM_PAN] = 0.0f;
+            v->bus[own].v[BM_PARAM_MUTE] = 0.0f;
         }
         r->fixed_master |= (1u << BM_PARAM_GAIN) | (1u << BM_PARAM_MUTE);
         v->master.v[BM_PARAM_GAIN] = 0.0f;
@@ -511,7 +522,7 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
         m.type = BM_CTL_BUS_CONFIG;
         m.strip_kind = BM_STRIP_BUS;
         m.strip = (uint16_t)k;
-        m.value.u = 1;
+        m.value.u = r->bus_group[k] ? BM_BUS_CONFIG_GROUP : BM_BUS_CONFIG_BUS;
         bm_mixer_rt_apply(r->mx, &m);
     }
     for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
@@ -531,9 +542,16 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
                                                                : t->to_master;
         put(r, BM_STRIP_TRACK, t->slot, BM_PARAM_TO_MASTER, 0, to_master ? 1.0f : 0.0f);
         for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
-            if (r->bus_id[k])
+            if (r->bus_id[k] && !r->bus_group[k])
                 put(r, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND_PRE, (uint8_t)k,
                     t->sends[k].pre_fader ? 1.0f : 0.0f);
+        bm_ctl_msg out = { 0 };
+        out.frame = BM_FRAME_NOW;
+        out.type = BM_CTL_TRACK_OUTPUT;
+        out.strip_kind = BM_STRIP_TRACK;
+        out.strip = t->slot;
+        out.value.u = r->track_group[t->slot] >= 0 ? (uint32_t)r->track_group[t->slot] : BM_NO_GROUP;
+        bm_mixer_rt_apply(r->mx, &out);
         put_strip(r, BM_STRIP_TRACK, t->slot, &v->track[t->slot]);
     }
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
@@ -628,6 +646,12 @@ int bm_render_open(bm_render **out, const bm_render_spec *spec, bm_render_info *
             break;
         }
         r->bus_id[b->slot] = b->id;
+        r->bus_group[b->slot] = b->role == BM_BUS_ROLE_GROUP;
+    }
+    for (int s = 0; s < BM_MAX_TRACKS; s++) r->track_group[s] = -1;
+    for (uint32_t i = 0; rc == BM_OK && i < model->n_tracks; i++) {
+        const int g = bm_model_track_group(model, &model->tracks[i]);
+        if (g >= 0) r->track_group[model->tracks[i].slot] = model->buses[g].slot;
     }
     bool target_heard = false;
     for (uint32_t f = 0; f < BM_MAX_TRACKS; f++) {

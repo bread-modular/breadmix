@@ -125,8 +125,47 @@ int bm_app_track_configure(bm_app *app, uint32_t id, const char *name,
 int bm_app_track_move(bm_app *app, uint32_t id, uint32_t new_index);
 
 int bm_app_bus_add(bm_app *app, const char *name, uint32_t *id_out);
+/* Also removes a group (as bm_app_group_remove). */
 int bm_app_bus_remove(bm_app *app, uint32_t id);
+/* Also renames a group. */
 int bm_app_bus_rename(bm_app *app, uint32_t id, const char *name);
+
+/* ---- groups ---------------------------------------------------------------
+ *
+ * A group is a bus with the role BM_BUS_ROLE_GROUP (bm_model.h): fader,
+ * balance, mute, solo and inserts as a bus, set with bm_app_set_param and
+ * the bus id, renamed with bm_app_bus_rename.  Nothing sends to it; the
+ * main output of each member track (post-fader, post-pan, switched by
+ * to_master) feeds it in place of the master, and the member's sends to
+ * the buses stay as they are.  A track is in one group at most; groups are
+ * not in groups.  Membership is by id and does not depend on the display
+ * order.  Moving a track in or out of a group crosses its output over
+ * (docs/ARCHITECTURE.md, section 5.3); nothing of its audio, its takes or
+ * its values changes.
+ *
+ * Changes of structure like the strips': not while recording
+ * (BM_ERR_STATE); each success queues a BM_APP_EVT_STATE, and undo and
+ * redo (bm_app_session_step) cover them.  A list of track ids may name a
+ * track more than once; BM_ERR_NOT_FOUND when one of them is not a track,
+ * and then nothing changes.
+ */
+
+/* Creates a group with the next free id and slot ("Group <n>" for a NULL
+ * or empty name) and routes the `n` tracks to it, out of any group they
+ * were in.  n may be 0.  BM_ERR_FULL when every bus slot is taken (groups
+ * and buses share BM_MAX_BUSES). */
+int bm_app_group_create(bm_app *app, const char *name, const uint32_t *track_ids, uint32_t n,
+                        uint32_t *id_out);
+/* Routes the `n` tracks to group `group_id`, out of any group they were
+ * in, or with group_id 0 out of their groups to the master.  Tracks that
+ * are there already are left alone.  BM_ERR_NOT_FOUND for an unknown
+ * group, BM_ERR_INVALID for a bus that is not a group. */
+int bm_app_group_assign(bm_app *app, uint32_t group_id, const uint32_t *track_ids, uint32_t n);
+/* Ungroups: removes the group strip (its values, inserts and MIDI
+ * mappings); its members go to the master, everything else of them stays.
+ * The id is not used again.  BM_ERR_NOT_FOUND for an unknown id,
+ * BM_ERR_INVALID for a bus that is not a group. */
+int bm_app_group_remove(bm_app *app, uint32_t group_id);
 
 /* ---- parameters ----------------------------------------------------------- */
 

@@ -646,6 +646,7 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
 
     case BM_CTL_INSERT_BYPASS:
     case BM_CTL_INSERT_PARAM:
+    case BM_CTL_TRACK_OUTPUT:          /* the mixer's alone */
         if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
         break;
 
