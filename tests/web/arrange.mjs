@@ -348,7 +348,9 @@ try {
         await f.eval("document.getElementById('take').focus()");
         await f.key("\uE004");
         is(await f.eval("document.activeElement.id"), "arrExport", "Tab from the take picker");
-        await f.key("\uE007");
+        // Headless Firefox under WebDriver BiDi fires keydown/keypress on a focused button but no
+        // click (no button on the page activates that way there), so the button is clicked.
+        await openExport();
         is(await f.eval(`(() => {
           const d = document.getElementById('exportAudio');
           return [d.open, document.getElementById(d.getAttribute('aria-labelledby')).textContent, document.activeElement.id];
