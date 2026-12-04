@@ -148,7 +148,8 @@ enum {
     BM_FILE_CREATE = 1u << 2,   /* create if missing */
     BM_FILE_TRUNC  = 1u << 3,   /* empty it if it exists */
     BM_FILE_EXCL   = 1u << 4,   /* with CREATE: fail (BM_ERR_EXISTS) if it exists */
-    BM_FILE_APPEND = 1u << 5    /* every write goes to the end */
+    BM_FILE_APPEND = 1u << 5,   /* every write goes to the end */
+    BM_FILE_REGULAR = 1u << 6   /* open only a regular file, without following the final symlink */
 };
 
 enum { BM_SEEK_SET = 0, BM_SEEK_CUR = 1, BM_SEEK_END = 2 };
@@ -188,6 +189,12 @@ typedef struct bm_fs_info {
 
 /* BM_ERR_NOT_FOUND when the path does not exist. */
 int bm_fs_stat(const char *path, bm_fs_info *out);
+/* Like stat, but a symlink itself is neither a regular file nor a directory. */
+int bm_fs_lstat(const char *path, bm_fs_info *out);
+/* Resolves an existing path to its canonical absolute path. */
+int bm_fs_realpath(const char *path, char *out, size_t len);
+/* Makes one new directory; fails if any entry already has this name. */
+int bm_fs_mkdir(const char *path);
 /* Creates the directory and its missing parents.  OK if it exists. */
 int bm_fs_mkdir_p(const char *path);
 /* Removes a file or an empty directory. */

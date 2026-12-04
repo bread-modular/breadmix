@@ -15,4 +15,7 @@
 /* The last part of a path, cut to a name. */
 void bm_session_base_name(const char *dir, char out[BM_NAME_LEN]);
 
+/* 0 unless name is a canonical numbered take directory. */
+uint32_t bm_session_take_number(const char *name);
+
 #endif /* BM_SESSION_PRIVATE_H */

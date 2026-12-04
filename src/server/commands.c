@@ -170,6 +170,11 @@ static int explain_strip(cmd *k, int rc, const char *what, uint32_t id)
     return rc;
 }
 
+static int explain_clone_busy(cmd *k, int rc)
+{
+    return rc == BM_ERR_BUSY ? explain(k, rc, "wait for the session clone to finish") : rc;
+}
+
 /* Why a transport, engine or session command was not allowed. */
 static int explain_state(cmd *k, int rc, bool needs_engine, bool needs_session)
 {
@@ -461,6 +466,7 @@ static int get_frame(cmd *k, const char *key, bm_frames_t *out)
 static int cmd_transport_record(cmd *k)
 {
     int rc = bm_app_record(k->s->app);
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
     if (rc == BM_ERR_INVALID) return explain(k, rc, "no track is armed");
     return explain_state(k, rc, true, true);
 }
@@ -565,6 +571,7 @@ static int cmd_take_select(cmd *k)
 /* Why the take's mix cannot be changed. */
 static int explain_take_edit(cmd *k, int rc)
 {
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
     if (rc == BM_ERR_STATE) return explain(k, rc, "not while recording");
     if (rc == BM_ERR_NOT_FOUND) {
         bm_app_get_take_mix(k->s->app, k->s->take);
@@ -607,6 +614,7 @@ static int cmd_take_export_midi(cmd *k)
     int rc = get_id(k, "take", &take);
     if (rc != BM_OK) return rc;
     rc = bm_app_take_export_mid(k->s->app, take);
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
     if (rc == BM_ERR_NOT_FOUND)
         return explain(k, rc, "take %u does not exist or has no automation", (unsigned)take);
     if (rc == BM_ERR_STATE)
@@ -620,6 +628,7 @@ static int cmd_take_delete(cmd *k)
     int rc = get_id(k, "take", &take);
     if (rc != BM_OK) return rc;
     rc = bm_app_take_delete(k->s->app, take);
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
     if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no take %u", (unsigned)take);
     if (rc == BM_ERR_STATE) {
         bm_transport_info t;
@@ -633,6 +642,7 @@ static int cmd_take_delete(cmd *k)
 /* What the three edits have in common when they fail. */
 static int explain_edit(cmd *k, int rc, uint32_t take)
 {
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
     if (rc == BM_ERR_FORMAT)
         return explain(k, rc, "take.json or edits.json of take %u is damaged or of a newer version",
                        (unsigned)take);
@@ -744,6 +754,18 @@ static int get_dir(cmd *k, const char **out)
     return rc;
 }
 
+static int check_session_name(cmd *k, const char *name)
+{
+    /* It becomes a directory under the sessions root, and nothing else. */
+    if (!*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..") ||
+        strlen(name) > 200 || strspn(name, " ") == strlen(name))
+        return explain(k, BM_ERR_INVALID, "this cannot be the name of a session");
+    for (const char *p = name; *p; p++)
+        if ((unsigned char)*p < 0x20)
+            return explain(k, BM_ERR_INVALID, "a name must not contain control characters");
+    return BM_OK;
+}
+
 static int cmd_session_new(cmd *k)
 {
     const bool has_name = bm_json_get(k->msg, "name") != NULL;
@@ -754,21 +776,14 @@ static int cmd_session_new(cmd *k)
         return explain(k, CMD_BAD_REQUEST, "either \"name\" or \"dir\" is needed");
 
     int rc = has_dir ? get_dir(k, &where) : get_str(k, k->msg, "name", &where);
-    if (rc == BM_OK && has_name) {
-        /* It becomes a directory under the sessions root, and nothing else. */
-        if (!*where || strchr(where, '/') || !strcmp(where, ".") || !strcmp(where, "..") ||
-            strlen(where) > 200)
-            rc = explain(k, BM_ERR_INVALID, "this cannot be the name of a session");
-        for (const char *p = where; rc == BM_OK && *p; p++)
-            if ((unsigned char)*p < 0x20)
-                rc = explain(k, BM_ERR_INVALID, "a name must not contain control characters");
-    }
+    if (rc == BM_OK && has_name) rc = check_session_name(k, where);
     if (rc == BM_OK && bm_json_get(k->msg, "sample_rate"))
         rc = get_int(k, k->msg, "sample_rate", 1, 768000, &rate);
     if (rc == BM_OK && bm_json_get(k->msg, "bit_depth"))
         rc = get_int(k, k->msg, "bit_depth", 16, 24, &depth);
     if (rc != BM_OK) return rc;
     rc = bm_app_session_new(k->s->app, where, (uint32_t)rate, (uint8_t)depth);
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
     if (rc == BM_ERR_EXISTS) return explain(k, rc, "there is something at that place already");
     return explain_state(k, rc, false, false);
 }
@@ -779,6 +794,7 @@ static int cmd_session_open(cmd *k)
     int rc = get_dir(k, &dir);
     if (rc != BM_OK) return rc;
     rc = bm_app_session_open(k->s->app, dir);
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
     if (rc == BM_OK) k->s->transport_due = true;   /* "state, midi, transport, takes" */
     if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no session in that directory");
     if (rc == BM_ERR_FORMAT)
@@ -802,6 +818,21 @@ static int cmd_session_step(cmd *k, bool redo)
 
 static int cmd_session_undo(cmd *k) { return cmd_session_step(k, false); }
 static int cmd_session_redo(cmd *k) { return cmd_session_step(k, true); }
+
+static int cmd_session_clone(cmd *k)
+{
+    const char *name;
+    int rc = get_str(k, k->msg, "name", &name);
+    if (rc == BM_OK) rc = check_session_name(k, name);
+    if (rc != BM_OK) return rc;
+    const bm_json *takes = bm_json_get(k->msg, "include_takes");
+    if (takes && bm_json_typeof(takes) != BM_JSON_BOOL)
+        return explain(k, CMD_BAD_REQUEST, "\"include_takes\" must be true or false");
+    rc = bm_app_session_clone(k->s->app, name, bm_json_bool(takes, false));
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
+    if (rc == BM_ERR_EXISTS) return explain(k, rc, "there is something at that place already");
+    return explain_state(k, rc, false, true);
+}
 
 /* The folders in "path" (default: the sessions root, or the home
  * directory while that is not there yet), for the page's folder picker. */
@@ -842,7 +873,8 @@ static int cmd_session_root(cmd *k)
 
 static int cmd_session_close(cmd *k)
 {
-    return explain_state(k, bm_app_session_close(k->s->app), false, false);
+    int rc = bm_app_session_close(k->s->app);
+    return rc == BM_ERR_BUSY ? explain_clone_busy(k, rc) : explain_state(k, rc, false, false);
 }
 
 /* ------------------------------------------------------------------------
@@ -909,6 +941,7 @@ static const struct {
     { "session.save", cmd_session_save },
     { "session.undo", cmd_session_undo },
     { "session.redo", cmd_session_redo },
+    { "session.clone", cmd_session_clone },
     { "session.close", cmd_session_close },
     { "state.get", cmd_state_get },
     { "ping", cmd_ping },

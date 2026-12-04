@@ -164,6 +164,10 @@ struct bm_app {
     bm_thread          *mid_thread;
     struct mid_job     *mid_job;
 
+    /* One background session clone. While it reads, keep the source takes still. */
+    bm_thread          *clone_thread;
+    struct clone_job   *clone_job;
+
     /* The session timeline: the takes and where each begins. */
     bm_take_entry *tl;
     bm_frames_t   *tl_start;
@@ -724,6 +728,44 @@ static void mid_job_run(void *arg)
     if (j->rc != BM_OK)
         notice_locked(j->app, BM_LOG_WARN, "Take %u: MIDI export failed: %s", (unsigned)j->take,
                       bm_strerror(j->rc));
+}
+
+typedef struct clone_job {
+    char root[BM_PATH_LEN], name[201];
+    bm_model snapshot;         /* session_dir is the source */
+    bm_thread *mid_thread;
+    mid_job *mid;
+    atomic_bool done;
+    int rc;
+} clone_job;
+
+static void clone_run(void *arg)
+{
+    clone_job *j = arg;
+    if (j->mid_thread) {       /* wait here, not on the server thread */
+        bm_thread_join(j->mid_thread);
+        free(j->mid);
+    }
+    j->rc = bm_session_clone(j->root, j->name, j->snapshot.session_dir, &j->snapshot, true);
+    atomic_store_explicit(&j->done, true, memory_order_release);
+}
+
+static bool clone_busy_locked(bm_app *a, bool wait)
+{
+    if (!a->clone_thread) return false;
+    clone_job *j = a->clone_job;
+    if (!wait && !atomic_load_explicit(&j->done, memory_order_acquire)) return true;
+    bm_thread_join(a->clone_thread);
+    a->clone_thread = NULL;
+    a->clone_job = NULL;
+    if (j->rc == BM_OK)
+        notice_locked(a, BM_LOG_INFO, "Session cloned: %s", j->name);
+    else
+        notice_locked(a, BM_LOG_ERROR, "Could not clone session %s: %s", j->name,
+                      j->rc == BM_ERR_FORMAT ? "a take contains a link or an unexpected file type"
+                                             : bm_strerror(j->rc));
+    free(j);
+    return false;
 }
 
 /* Waits for the export under way, if any.  Returns the take it was for (0 =
@@ -1796,6 +1838,7 @@ void bm_app_destroy(bm_app *a)
     engine_stop_locked(a);
     mix_save_locked(a);
     autosave_locked(a, "on exit");
+    clone_busy_locked(a, true);
     mid_join_locked(a, NULL);
     bm_mutex_unlock(a->lock);
     history_reset_v(a);  /* no other threads remain */
@@ -2290,7 +2333,9 @@ int bm_app_record(bm_app *a)
     drain_engine_events_locked(a);
     int rc;
     /* Only from a full stop: no overdubbing, and nothing half under way. */
-    if (!a->running || !bm_tp_idle(&a->tp) || a->model.session_dir[0] == '\0') {
+    if (clone_busy_locked(a, false)) {
+        rc = BM_ERR_BUSY;
+    } else if (!a->running || !bm_tp_idle(&a->tp) || a->model.session_dir[0] == '\0') {
         rc = BM_ERR_STATE;
     } else if ((rc = start_take_locked(a)) == BM_OK) {
         /* The files exist: now the mixer as it stands goes to the disk,
@@ -2468,7 +2513,8 @@ int bm_app_take_export_mid(bm_app *a, uint32_t number)
 
     bm_mutex_lock(a->lock);
     int rc = BM_OK;
-    if (a->model.session_dir[0] == '\0' || (number && number == a->rec_take)) rc = BM_ERR_STATE;
+    if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
+    else if (a->model.session_dir[0] == '\0' || (number && number == a->rec_take)) rc = BM_ERR_STATE;
     else if (number == 0) rc = BM_ERR_NOT_FOUND;
     else if (!take_dir_locked(a, number, dir, sizeof dir) ||
              !bm_path_join(marker, sizeof marker, dir, "RECORDING")) rc = BM_ERR_INVALID;
@@ -2477,10 +2523,9 @@ int bm_app_take_export_mid(bm_app *a, uint32_t number)
      * for it, and its file is the answer. */
     int made = BM_OK;
     const bool have = rc == BM_OK && mid_join_locked(a, &made) == number && made == BM_OK;
-    bm_mutex_unlock(a->lock);
-
     if (rc == BM_OK && bm_fs_stat(marker, NULL) == BM_OK) rc = BM_ERR_STATE;
     if (rc == BM_OK && !have) rc = bm_automation_export_mid(dir, 0, m, number);
+    bm_mutex_unlock(a->lock);
     free(m);
     return rc;
 }
@@ -2495,7 +2540,8 @@ int bm_app_take_delete(bm_app *a, uint32_t number)
     int rc = BM_OK;
     if (number && tl_find(a, number) < 0) timeline_rebuild_locked(a);    /* made by other means */
     const int at = number ? tl_find(a, number) : -1;
-    if (!bm_tp_idle(&a->tp)) rc = BM_ERR_STATE;
+    if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
+    else if (!bm_tp_idle(&a->tp)) rc = BM_ERR_STATE;
     else if (at < 0) rc = BM_ERR_NOT_FOUND;
     else if (a->tl[at].recording) rc = BM_ERR_STATE;
 
@@ -2563,7 +2609,8 @@ static int take_edit(bm_app *a, uint32_t number, edit_what what, bm_span span, c
     int rc = BM_OK;
     if (number && tl_find(a, number) < 0) timeline_rebuild_locked(a);
     const int at = number ? tl_find(a, number) : -1;
-    if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
+    if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
+    else if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
     else if (at < 0) rc = BM_ERR_NOT_FOUND;
     else if (a->tl[at].recording) rc = BM_ERR_STATE;
     else if (!take_dir_locked(a, number, dir, sizeof dir)) rc = BM_ERR_INVALID;
@@ -2805,6 +2852,7 @@ static int edit_target_locked(bm_app *a, bm_strip_kind kind, uint32_t strip_id, 
 {
     uint32_t index;
     drain_engine_events_locked(a);
+    if (clone_busy_locked(a, false)) return BM_ERR_BUSY;
     if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) return BM_ERR_STATE;
     mix_follow_locked(a);
     if (a->mix_dir[0] == '\0') return BM_ERR_NOT_FOUND;
@@ -2868,7 +2916,8 @@ int bm_app_take_reset(bm_app *a)
     drain_engine_events_locked(a);
     mix_follow_locked(a);
     int rc = BM_OK;
-    if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
+    if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
+    else if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
     else if (a->mix_dir[0] == '\0') rc = BM_ERR_NOT_FOUND;
     else if (a->mix.n) {
         for (uint32_t i = 0; i < a->mix.n; i++) edit_now_locked(a, &a->mix.edit[i], false);
@@ -3053,7 +3102,8 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
     drain_engine_events_locked(a);
     int rc = BM_OK;
     char full[BM_PATH_LEN];
-    if (!bm_tp_idle(&a->tp)) rc = BM_ERR_STATE;
+    if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
+    else if (!bm_tp_idle(&a->tp)) rc = BM_ERR_STATE;
     else if (dir[0] == '/') rc = bm_strlcpy(full, dir, sizeof full) ? BM_OK : BM_ERR_INVALID;
     else if (strchr(dir, '/')) rc = BM_ERR_INVALID;   /* a bare name or absolute */
     else rc = bm_path_join(full, sizeof full, a->sessions_root, dir) ? BM_OK : BM_ERR_INVALID;
@@ -3117,7 +3167,9 @@ int bm_app_session_open(bm_app *a, const char *dir)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc = BM_OK;
-    if (!bm_tp_idle(&a->tp)) {
+    if (clone_busy_locked(a, false)) {
+        rc = BM_ERR_BUSY;
+    } else if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else {
         pause_session_midi_locked(a, true);
@@ -3180,6 +3232,60 @@ int bm_app_session_save(bm_app *a)
     return rc;
 }
 
+int bm_app_session_clone(bm_app *a, const char *name, bool include_takes)
+{
+    if (!name || !*name || strlen(name) > 200 || strchr(name, '/') ||
+        !strcmp(name, ".") || !strcmp(name, "..")) return BM_ERR_INVALID;
+
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    int rc = BM_OK;
+    char dest[BM_PATH_LEN];
+    if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
+    else if (!a->model.session_dir[0] || !bm_tp_idle(&a->tp)) rc = BM_ERR_STATE;
+    else if (!bm_path_join(dest, sizeof dest, a->sessions_root, name)) rc = BM_ERR_INVALID;
+    else {
+        /* Return collisions to the dialog, without waiting for a worker. The
+         * worker itself still creates the directory exclusively. */
+        rc = bm_fs_lstat(dest, NULL);
+        if (rc == BM_OK) rc = BM_ERR_EXISTS;
+        else if (rc == BM_ERR_NOT_FOUND) rc = bm_fs_mkdir_p(a->sessions_root);
+    }
+    if (rc == BM_OK && include_takes && a->mix_unsaved) {
+        rc = bm_take_mix_save(a->mix_dir, &a->mix);
+        if (rc == BM_OK) a->mix_unsaved = false;
+    }
+    clone_job *j = rc == BM_OK ? malloc(sizeof *j) : NULL;
+    if (rc == BM_OK && !j) rc = BM_ERR_NOMEM;
+    if (j) {
+        take_learned_locked(a);
+        copy_model_locked(a, &j->snapshot);
+        model_disk_sources(&j->snapshot);
+        session_name_from_dir(dest, j->snapshot.session_name, sizeof j->snapshot.session_name);
+        if (!include_takes) {
+            rc = bm_session_clone(a->sessions_root, name, j->snapshot.session_dir, &j->snapshot,
+                                  false);
+        } else {
+            bm_strlcpy(j->root, a->sessions_root, sizeof j->root);
+            bm_strlcpy(j->name, name, sizeof j->name);
+            j->mid_thread = a->mid_thread;
+            j->mid = a->mid_job;
+            atomic_init(&j->done, false);
+            a->clone_thread = bm_thread_create("bm-clone", BM_PRIO_NORMAL, clone_run, j);
+            if (!a->clone_thread) rc = BM_ERR_NOMEM;
+            else {
+                a->mid_thread = NULL;
+                a->mid_job = NULL;
+                a->clone_job = j;
+                j = NULL;                 /* owned by clone_busy_locked now */
+            }
+        }
+        free(j);
+    }
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
 int bm_app_session_close(bm_app *a)
 {
     /* Too large for the stack of a server thread. */
@@ -3189,7 +3295,9 @@ int bm_app_session_close(bm_app *a)
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     int rc = BM_OK;
-    if (!bm_tp_idle(&a->tp)) {
+    if (clone_busy_locked(a, false)) {
+        rc = BM_ERR_BUSY;
+    } else if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else if (a->model.session_dir[0]) {
         pause_session_midi_locked(a, true);
@@ -3331,6 +3439,7 @@ int bm_app_midi_unmap(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
 int bm_app_poll(bm_app *a, bm_app_event *out, int max)
 {
     bm_mutex_lock(a->lock);
+    clone_busy_locked(a, false);
     drain_engine_events_locked(a);
     mix_follow_locked(a);
     midi_gate_locked(a);            /* also after a change that told nobody */
