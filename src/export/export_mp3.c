@@ -25,6 +25,7 @@
 typedef void *lame_t;
 typedef lame_t (*fn_init)(void);
 typedef int (*fn_set_int)(lame_t, int);
+typedef void (*fn_set_void)(lame_t, int);   /* lame_set_write_id3tag_automatic */
 typedef int (*fn_lame)(lame_t);
 typedef int (*fn_encode_float)(lame_t, const float *, int, unsigned char *, int);
 typedef int (*fn_flush)(lame_t, unsigned char *, int);
@@ -34,7 +35,8 @@ typedef const char *(*fn_version)(void);
 struct bm_lame {
     bm_dl          *dl;
     fn_init         init;
-    fn_set_int      in_rate, out_rate, channels, brate, mode, quality, vbr_tag, id3_auto;
+    fn_set_int      in_rate, out_rate, channels, brate, mode, quality, vbr_tag;
+    fn_set_void     id3_auto;
     fn_lame         init_params, close;
     fn_encode_float encode;
     fn_flush        flush;
@@ -182,7 +184,7 @@ int bm_export_mp3_open(bm_export_writer **out, bm_lame *l, const char *path,
         l->out_rate(w->gf, (int)bm_export_mp3_rate(sample_rate)) < 0 ||
         l->channels(w->gf, 2) < 0 || l->brate(w->gf, kbps) < 0 ||
         l->mode(w->gf, JOINT_STEREO) < 0 || l->quality(w->gf, 2) < 0 ||
-        l->vbr_tag(w->gf, 1) < 0 || l->id3_auto(w->gf, 0) < 0 || l->init_params(w->gf) < 0) {
+        l->vbr_tag(w->gf, 1) < 0 || (l->id3_auto(w->gf, 0), l->init_params(w->gf) < 0)) {
         l->close(w->gf);
         free(w);
         return BM_ERR_INVALID;
