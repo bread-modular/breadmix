@@ -63,12 +63,35 @@ typedef struct take_strip {
     float    value[MIX_PARAMS];
 } take_strip;
 
+#define SESSION_HISTORY 128u
+#define SESSION_SAVE_NS (500ull * 1000000u)
+#define SESSION_MAX_DELAY_NS (3000ull * 1000000u)
+#define SESSION_RETRY_NS (5000ull * 1000000u)
+
+typedef struct session_edit {
+    bm_model *mixer;                 /* structural edit or mapping change */
+    bm_settings *settings;          /* audio settings edit */
+    uint32_t strip, bus, client, gesture;
+    bm_strip_kind kind;
+    bm_param param;
+    bm_origin origin;
+    float before, after;
+    uint64_t moved_ns;
+} session_edit;
+
 struct bm_app {
     bm_app_config cfg;
     char          sessions_root[BM_PATH_LEN];   /* written under lock and vlock */
     char          root_file[BM_PATH_LEN];       /* "" = none */
     bm_mutex     *lock, *vlock, *evlock;
     bm_model      model;
+    /* Under vlock, including MIDI moves. Disk I/O only under lock. */
+    uint64_t save_generation, saved_generation, save_due, save_retry, save_deadline;
+    session_edit history[SESSION_HISTORY];
+    unsigned history_pos, history_len;
+    unsigned history_reported;      /* last availability sent by poll */
+    bm_model *structure_before;     /* structure_begin/end hold both locks */
+    bool session_changing;          /* ignore MIDI moves during a session swap */
 
     /* the engine and its modules: all NULL while stopped */
     bool                 running;
@@ -127,6 +150,7 @@ struct bm_app {
     /* The mix of the selected take ("The mix of the take" below). */
     char         mix_dir[BM_PATH_LEN];   /* the take it was read from; "" = none */
     bm_frames_t  mix_frame;              /* the place it was read for */
+    bool         mix_layout_dirty;       /* strip IDs/slots restored without a seek */
     bool         mix_moved;              /* the replay has changed it since */
     take_strip   mix_track[BM_MAX_TRACKS], mix_bus[BM_MAX_BUSES], mix_master;
     bm_take_mix  mix;                    /* the user's edits */
@@ -213,7 +237,8 @@ static void notice_locked(bm_app *a, bm_log_level level, const char *fmt, ...)
 
 /* Queues a command.  While the stream runs a full queue empties within a
  * block, so wait for it a little; before the stream starts nobody reads. */
-#define GROUP_MAX 512u      /* a bus with its sends on 64 tracks: 133 */
+/* A full mixer restore has room to enqueue as a single transaction. */
+#define GROUP_MAX (3u + BM_MAX_TRACKS * (10u + 2u * BM_MAX_BUSES) + BM_MAX_BUSES * 6u)
 
 static bool push_v(bm_app *a, const bm_ctl_msg *m)
 {
@@ -540,31 +565,137 @@ static const char *open_error_text(int rc)
 
 static void take_learned_locked(bm_app *a);
 
-/* The model as it is saved: which take is selected is not part of a
- * session, so the tracks are saved on their inputs (sources_follow_locked). */
-static void model_for_disk_locked(bm_app *a, bm_model *out)
+/* Only the real session model goes to disk; take selection/source is transient. */
+static void model_disk_sources(bm_model *m)
 {
-    copy_model_locked(a, out);
-    for (uint32_t i = 0; i < out->n_tracks; i++) out->tracks[i].source = BM_SOURCE_LIVE;
+    for (uint32_t i = 0; i < m->n_tracks; i++) m->tracks[i].source = BM_SOURCE_LIVE;
 }
 
-/* The session is saved without being asked when a take starts and stops,
- * when the session is closed and when the daemon exits (PROTOCOL.md 5.6):
- * what was mixed and mapped is on the disk before hours of recording
- * depend on it, and a crash during the take still has the mixer.  A save
- * that fails is said, and nothing else follows from it. */
-static void autosave_locked(bm_app *a, const char *when)
+static void session_dirty_v(bm_app *a)
 {
-    if (a->model.session_dir[0] == '\0') return;
+    if (!a->model.session_dir[0]) return;
+    const uint64_t now = bm_time_ns();
+    if (a->save_generation == a->saved_generation) a->save_deadline = now + SESSION_MAX_DELAY_NS;
+    a->save_generation++;
+    a->save_due = now + SESSION_SAVE_NS;
+}
+
+static void history_free(session_edit *e)
+{
+    free(e->mixer);
+    free(e->settings);
+}
+
+static void history_reset_v(bm_app *a)
+{
+    for (unsigned i = 0; i < a->history_len; i++) history_free(&a->history[i]);
+    a->history_pos = a->history_len = 0;
+    a->saved_generation = a->save_generation;
+    a->save_retry = 0;
+}
+
+static unsigned history_flags_v(const bm_app *a)
+{
+    return (a->history_pos ? 1u : 0u) | (a->history_pos < a->history_len ? 2u : 0u);
+}
+
+static void history_append_v(bm_app *a, session_edit e)
+{
+    while (a->history_len > a->history_pos) history_free(&a->history[--a->history_len]);
+    if (a->history_len == SESSION_HISTORY) {
+        history_free(&a->history[0]);
+        memmove(a->history, a->history + 1, (SESSION_HISTORY - 1) * sizeof e);
+        a->history_len--;
+    }
+    a->history[a->history_len++] = e;
+    a->history_pos = a->history_len;
+}
+
+static void history_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip, bm_param param,
+                            uint32_t bus, float old, float value, bm_origin origin,
+                            uint32_t client, uint32_t gesture)
+{
+    if (!a->model.session_dir[0] || (origin != BM_ORIGIN_UI && origin != BM_ORIGIN_MIDI)) return;
+    session_dirty_v(a);
+    const uint64_t now = bm_time_ns();
+    session_edit *last = a->history_pos ? &a->history[a->history_pos - 1] : NULL;
+    const bool continuous = param == BM_PARAM_GAIN || param == BM_PARAM_PAN || param == BM_PARAM_SEND;
+    if (last && a->history_pos == a->history_len && !last->mixer && !last->settings &&
+        continuous && last->kind == kind && last->strip == strip && last->bus == bus &&
+        last->param == param && last->origin == origin && last->client == client &&
+        last->gesture == gesture && last->moved_ns && (gesture ||
+        (origin == BM_ORIGIN_MIDI && now - last->moved_ns < SESSION_SAVE_NS))) {
+        last->after = value;
+        last->moved_ns = now;
+        if (last->before == value) a->history_len = --a->history_pos;
+    } else {
+        history_append_v(a, (session_edit){ .kind = kind, .strip = strip, .bus = bus,
+            .param = param, .before = old, .after = value, .origin = origin,
+            .client = client, .gesture = gesture, .moved_ns = now });
+    }
+}
+
+/* A caller making a structural edit may fail before changing anything. */
+static bm_model *history_copy_v(const bm_app *a)
+{
+    bm_model *before = a->model.session_dir[0] ? malloc(sizeof *before) : NULL;
+    if (before) *before = a->model;
+    return before;
+}
+
+static bool mixer_equal(const bm_model *a, const bm_model *b)
+{
+    return a->n_tracks == b->n_tracks && a->n_buses == b->n_buses && a->n_mappings == b->n_mappings &&
+           a->master.gain_db == b->master.gain_db && a->master.mute == b->master.mute &&
+           memcmp(a->tracks, b->tracks, a->n_tracks * sizeof a->tracks[0]) == 0 &&
+           memcmp(a->buses, b->buses, a->n_buses * sizeof a->buses[0]) == 0 &&
+           memcmp(a->mappings, b->mappings, a->n_mappings * sizeof a->mappings[0]) == 0;
+}
+
+static void history_mixer_v(bm_app *a, bm_model *before)
+{
+    if (!before) return;
+    if (mixer_equal(before, &a->model)) free(before);
+    else {
+        history_append_v(a, (session_edit){ .mixer = before });
+        session_dirty_v(a);
+    }
+}
+
+/* Snapshot under vlock, but a disk write must never hold back MIDI. */
+static int save_session_locked(bm_app *a, bool force, bool due)
+{
+    if (!a->model.session_dir[0]) return force ? BM_ERR_STATE : BM_OK;
     take_learned_locked(a);
-    bm_model *m = malloc(sizeof *m);
-    if (!m) return;
-    model_for_disk_locked(a, m);
-    const int rc = bm_session_save(m->session_dir, m);
+    bm_mutex_lock(a->vlock);
+    const uint64_t generation = a->save_generation, now = bm_time_ns();
+    if (!force && (generation == a->saved_generation ||
+                   (due && ((now < a->save_due && now < a->save_deadline) || now < a->save_retry)))) {
+        bm_mutex_unlock(a->vlock);
+        return BM_OK;
+    }
+    bm_model m = a->model;
+    bm_mutex_unlock(a->vlock);
+    model_disk_sources(&m);
+    const int rc = bm_session_save(m.session_dir, &m);
+    bm_mutex_lock(a->vlock);
+    if (rc == BM_OK) {
+        a->saved_generation = generation;
+        a->save_deadline = bm_time_ns() + SESSION_MAX_DELAY_NS;
+        a->save_retry = 0;
+    } else {
+        a->save_retry = bm_time_ns() + SESSION_RETRY_NS;
+    }
+    bm_mutex_unlock(a->vlock);
+    return rc;
+}
+
+static int autosave_locked(bm_app *a, const char *when)
+{
+    const int rc = save_session_locked(a, false, false);
     if (rc != BM_OK)
-        notice_locked(a, BM_LOG_WARN, "The session could not be saved %s: %s", when,
-                      bm_strerror(rc));
-    free(m);
+        notice_locked(a, BM_LOG_WARN, "The session could not be saved %s: %s", when, bm_strerror(rc));
+    return rc;
 }
 
 /* ---- automation.mid ------------------------------------------------------
@@ -868,7 +999,7 @@ static void mix_follow_locked(bm_app *a)
     /* A play that ended can have left the transport where it began (the end
      * of a take leads to its start), and the values where it ended. */
     const bool over = a->mix_moved && bm_tp_idle(&a->tp);
-    if (!other && !over && a->mix_frame == a->tp.frame) return;
+    if (!other && !over && !a->mix_layout_dirty && a->mix_frame == a->tp.frame) return;
     if (other) {
         mix_save_locked(a);
         bm_strlcpy(a->mix_dir, dir, sizeof a->mix_dir);
@@ -883,6 +1014,7 @@ static void mix_follow_locked(bm_app *a)
     }
     a->mix_frame = a->tp.frame;
     a->mix_moved = false;
+    a->mix_layout_dirty = false;
     mix_read_log_locked(a, dir, a->tp.frame);
     emit_type_locked(a, BM_APP_EVT_TAKE_MIX);
 }
@@ -1363,9 +1495,11 @@ static int engine_start_locked(bm_app *a)
     }
 
     /* The settings now say what is really running. */
+    bm_mutex_lock(a->vlock);
+    if (a->model.settings.sample_rate != a->info.sample_rate ||
+        a->model.settings.block_frames != a->info.block_frames) session_dirty_v(a);
     a->model.settings.sample_rate = a->info.sample_rate;
     a->model.settings.block_frames = a->info.block_frames;
-    bm_mutex_lock(a->vlock);
     a->running = true;
     bm_mutex_unlock(a->vlock);
     a->dev_gone = 0;
@@ -1438,7 +1572,7 @@ static void engine_stop_locked(bm_app *a)
  * --------------------------------------------------------------------- */
 
 static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
-                       uint32_t bus_id, float value, bm_origin origin, uint32_t client);
+                       uint32_t bus_id, float value, bm_origin origin, uint32_t client, uint32_t gesture);
 
 static uint32_t bus_id_of_slot_v(const bm_app *a, uint8_t slot)
 {
@@ -1460,8 +1594,9 @@ static void midi_set_param(void *user, const bm_midi_mapping *mp, float value)
     if (!midi_may_set((bm_param)mp->param)) return;
     if (atomic_load_explicit(&a->midi_off, memory_order_relaxed)) return;
     bm_mutex_lock(a->vlock);
-    (void)set_param_v(a, (bm_strip_kind)mp->strip_kind, mp->strip_id, (bm_param)mp->param,
-                      bus_id_of_slot_v(a, mp->index), value, BM_ORIGIN_MIDI, 0);
+    if (!a->session_changing)
+        (void)set_param_v(a, (bm_strip_kind)mp->strip_kind, mp->strip_id, (bm_param)mp->param,
+                          bus_id_of_slot_v(a, mp->index), value, BM_ORIGIN_MIDI, 0, 0);
     bm_mutex_unlock(a->vlock);
 }
 
@@ -1520,17 +1655,31 @@ static void midi_learned(void *user, const bm_midi_mapping *mp)
 }
 
 /* Makes the mapping of a controller that was caught since the last call. */
-static void take_learned_locked(bm_app *a)
+static void collect_learned_locked(bm_app *a, bool cutoff)
 {
     bm_midi_mapping mp;
     bm_mutex_lock(a->evlock);
     const bool caught = a->learn_caught;
+    const bool disarmed = cutoff && a->learn_armed;
+    if (cutoff) a->learn_armed = false;
     mp = a->learn_found;
     a->learn_caught = false;
     bm_mutex_unlock(a->evlock);
-    if (!caught) return;
+    if (cutoff && a->midi) bm_midi_control_learn(a->midi, NULL);
+    if (!caught) {
+        if (disarmed) emit_type_locked(a, BM_APP_EVT_MIDI);
+        return;
+    }
 
     if (target_exists(a, &mp)) {
+        bm_mutex_lock(a->vlock);
+        bm_model *before = history_copy_v(a);
+        if (a->model.session_dir[0] && !before) {
+            bm_mutex_unlock(a->vlock);
+            notice_locked(a, BM_LOG_WARN, "Could not save MIDI mapping history: out of memory");
+            emit_type_locked(a, BM_APP_EVT_MIDI);
+            return;
+        }
         /* One controller per parameter and one parameter per controller. */
         uint32_t w = 0;
         for (uint32_t r = 0; r < a->model.n_mappings; r++) {
@@ -1542,9 +1691,16 @@ static void take_learned_locked(bm_app *a)
             a->model.mappings[a->model.n_mappings++] = mp;
         else
             notice_locked(a, BM_LOG_WARN, "MIDI mapping table is full (%d)", BM_MAX_MIDI_MAPPINGS);
-        bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
+        history_mixer_v(a, before);
+        bm_mutex_unlock(a->vlock);
+        if (a->midi) bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
     }
     emit_type_locked(a, BM_APP_EVT_MIDI);
+}
+
+static void take_learned_locked(bm_app *a)
+{
+    if (!a->session_changing) collect_learned_locked(a, false);
 }
 
 /* bm_midi_sink.ports_changed: MIDI thread. */
@@ -1642,6 +1798,7 @@ void bm_app_destroy(bm_app *a)
     autosave_locked(a, "on exit");
     mid_join_locked(a, NULL);
     bm_mutex_unlock(a->lock);
+    history_reset_v(a);  /* no other threads remain */
     destroy_locks(a);
     free(a->tl);
     free(a->tl_start);
@@ -1706,6 +1863,29 @@ void bm_app_get_stream_info(bm_app *a, bm_audio_stream_info *out)
     bm_mutex_unlock(a->lock);
 }
 
+/* Shared by Apply and history. The caller holds lock, not vlock. */
+static int apply_settings_locked(bm_app *a, const bm_settings *settings)
+{
+    const bm_settings old = a->model.settings;
+    const bool was_running = a->running;
+    if (was_running) engine_stop_locked(a);
+    a->model.settings = *settings;
+    int rc = BM_OK;
+    if (was_running) {
+        rc = engine_start_locked(a);
+        if (rc != BM_OK) {
+            a->model.settings = old;
+            int back = engine_start_locked(a);
+            if (back != BM_OK)
+                notice_locked(a, BM_LOG_ERROR, "Audio engine stopped: %s", bm_strerror(back));
+        }
+    }
+    timeline_rebuild_locked(a);
+    a->model.revision++;
+    emit_type_locked(a, BM_APP_EVT_STATE);
+    return rc;
+}
+
 int bm_app_set_settings(bm_app *a, const bm_settings *settings)
 {
     if (!settings) return BM_ERR_INVALID;
@@ -1714,26 +1894,23 @@ int bm_app_set_settings(bm_app *a, const bm_settings *settings)
 
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
+    take_learned_locked(a);
     int rc = BM_OK;
     if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
-    } else {
-        const bm_settings old = a->model.settings;
-        const bool was_running = a->running;
-        if (was_running) engine_stop_locked(a);
-        a->model.settings = *settings;
-        if (was_running) {
-            rc = engine_start_locked(a);
-            if (rc != BM_OK) {
-                a->model.settings = old;
-                int back = engine_start_locked(a);
-                if (back != BM_OK)
-                    notice_locked(a, BM_LOG_ERROR, "Audio engine stopped: %s", bm_strerror(back));
-            }
+    } else if (memcmp(&a->model.settings, settings, sizeof *settings) != 0) {
+        bm_settings *old = a->model.session_dir[0] ? malloc(sizeof *old) : NULL;
+        if (a->model.session_dir[0] && !old) rc = BM_ERR_NOMEM;
+        else {
+            if (old) *old = a->model.settings;
+            rc = apply_settings_locked(a, settings);
+            if (old && rc == BM_OK && memcmp(old, &a->model.settings, sizeof *old) != 0) {
+                bm_mutex_lock(a->vlock);
+                history_append_v(a, (session_edit){ .settings = old });
+                session_dirty_v(a);
+                bm_mutex_unlock(a->vlock);
+            } else free(old);
         }
-        timeline_rebuild_locked(a);      /* its positions are in frames of the rate */
-        a->model.revision++;
-        emit_type_locked(a, BM_APP_EVT_STATE);
     }
     bm_mutex_unlock(a->lock);
     return rc;
@@ -1757,8 +1934,11 @@ static int structure_begin(bm_app *a)
 {
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
+    take_learned_locked(a);
     bm_mutex_lock(a->vlock);
-    return bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING ? BM_ERR_STATE : BM_OK;
+    if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) return BM_ERR_STATE;
+    a->structure_before = history_copy_v(a);
+    return a->model.session_dir[0] && !a->structure_before ? BM_ERR_NOMEM : BM_OK;
 }
 
 /* The strips changed: the take that is open is matched to them again.
@@ -1770,6 +1950,8 @@ static void strips_changed_locked(bm_app *a)
 
 static void structure_end(bm_app *a)
 {
+    history_mixer_v(a, a->structure_before);
+    a->structure_before = NULL;
     bm_mutex_unlock(a->vlock);
     sources_follow_locked(a);                /* a new track, too */
     bm_mutex_unlock(a->lock);
@@ -2000,7 +2182,7 @@ static int locate_send(const bm_app *a, bm_param param, uint32_t bus_id, uint8_t
 }
 
 static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
-                       uint32_t bus_id, float value, bm_origin origin, uint32_t client)
+                       uint32_t bus_id, float value, bm_origin origin, uint32_t client, uint32_t gesture)
 {
     uint32_t index;
     uint16_t slot;
@@ -2016,11 +2198,15 @@ static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_para
 
     const float v = bm_param_clamp(param, value);
     if (rc == BM_OK && v != old) {
-        bm_model_set_param(&a->model, kind, index, param, send_slot, v);
         if (a->rt_open) {
             bm_ctl_msg m = bm_ctl_param(kind, slot, param, send_slot, v, origin);
-            if (!push_v(a, &m)) rc = BM_ERR_FULL;
+            if (!push_v(a, &m)) {
+                if (origin == BM_ORIGIN_INTERNAL) return BM_ERR_FULL;
+                rc = BM_ERR_FULL;
+            }
         }
+        bm_model_set_param(&a->model, kind, index, param, send_slot, v);
+        history_param_v(a, kind, strip_id, param, bus_id, old, v, origin, client, gesture);
         bm_app_event ev;
         memset(&ev, 0, sizeof ev);
         ev.type = BM_APP_EVT_PARAM;
@@ -2036,16 +2222,23 @@ static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_para
     return rc;
 }
 
+int bm_app_set_param_gesture(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
+                             bm_param param, uint32_t bus_id, float value,
+                             bm_origin origin, uint32_t client, uint32_t gesture)
+{
+    bm_mutex_lock(a->lock);
+    bm_mutex_lock(a->vlock);
+    const int rc = set_param_v(a, kind, strip_id, param, bus_id, value, origin, client, gesture);
+    bm_mutex_unlock(a->vlock);
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
 int bm_app_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
                      bm_param param, uint32_t bus_id, float value,
                      bm_origin origin, uint32_t client)
 {
-    bm_mutex_lock(a->lock);
-    bm_mutex_lock(a->vlock);
-    const int rc = set_param_v(a, kind, strip_id, param, bus_id, value, origin, client);
-    bm_mutex_unlock(a->vlock);
-    bm_mutex_unlock(a->lock);
-    return rc;
+    return bm_app_set_param_gesture(a, kind, strip_id, param, bus_id, value, origin, client, 0);
 }
 
 /* ------------------------------------------------------------------------
@@ -2756,13 +2949,99 @@ static void session_name_from_dir(const char *dir, char *name, size_t namelen)
     }
 }
 
-/* The same path, however many slashes it ends with. */
-static bool same_dir(const char *x, const char *y)
+void bm_app_session_history(bm_app *a, bool *undo, bool *redo)
 {
-    size_t nx = strlen(x), ny = strlen(y);
-    while (nx > 1 && x[nx - 1] == '/') nx--;
-    while (ny > 1 && y[ny - 1] == '/') ny--;
-    return nx == ny && memcmp(x, y, nx) == 0;
+    bm_mutex_lock(a->vlock);
+    const unsigned flags = history_flags_v(a);
+    bm_mutex_unlock(a->vlock);
+    *undo = (flags & 1u) != 0;
+    *redo = (flags & 2u) != 0;
+}
+
+/* Apply a mixer snapshot without touching the selected take or rewinding IDs.
+ * Both locks are held, transport is idle. The audio queue must accept the
+ * entire restore or the model and history remain where they were. */
+static int restore_mixer_v(bm_app *a, bm_model *saved)
+{
+    bm_model current = a->model;
+    a->model = *saved;
+    a->model.settings = current.settings;
+    a->model.revision = current.revision + 1;
+    a->model.next_id = current.next_id;
+    /* The model's source follows NOW, not where the edit was first made. */
+    for (uint32_t i = 0; i < a->model.n_tracks; i++)
+        a->model.tracks[i].source = a->tp.take ? BM_SOURCE_TAKE : BM_SOURCE_LIVE;
+
+    if (a->rt_open) {
+        if (!a->group) { a->model = current; return BM_ERR_NOMEM; }
+        group_begin_v(a);
+        for (uint32_t i = 0; i < current.n_tracks; i++) {
+            const uint16_t slot = current.tracks[i].slot;
+            if (bm_model_find_track_slot(&a->model, slot) < 0) sync_track_gone_v(a, slot);
+        }
+        for (uint32_t i = 0; i < current.n_buses; i++) {
+            const uint16_t slot = current.buses[i].slot;
+            if (bm_model_find_bus_slot(&a->model, slot) < 0) sync_bus_v(a, slot, NULL);
+        }
+        sync_all_v(a);
+        a->grouping = false;
+        bm_ctlq *q = bm_engine_ctl_queue(a->engine);
+        for (int i = 0; i < 500 && bm_ctlq_capacity(q) - bm_ctlq_count(q) < a->group_n; i++)
+            bm_sleep_ns(1000 * 1000);
+        const bool ok = bm_ctlq_push_n(q, a->group, a->group_n);
+        a->group_n = 0;
+        if (!ok) { a->model = current; return BM_ERR_FULL; }
+    }
+    *saved = current;
+    strips_changed_locked(a);
+    a->mix_layout_dirty = a->tp.take != 0;
+    mappings_changed_locked(a, current.n_mappings);
+    if (current.n_mappings == a->model.n_mappings) emit_type_locked(a, BM_APP_EVT_MIDI);
+    emit_type_locked(a, BM_APP_EVT_STATE);
+    return BM_OK;
+}
+
+static void pause_session_midi_locked(bm_app *a, bool pause)
+{
+    bm_mutex_lock(a->vlock);
+    a->session_changing = pause;
+    bm_mutex_unlock(a->vlock);
+    /* Accept a catch already delivered by the MIDI thread, but none after
+     * this cutoff. The caught mapping belongs to the session being saved. */
+    if (pause) collect_learned_locked(a, true);
+}
+
+int bm_app_session_step(bm_app *a, bool redo)
+{
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    take_learned_locked(a);
+    bm_mutex_lock(a->vlock);
+    int rc = BM_ERR_STATE;
+    if (bm_tp_idle(&a->tp) && (redo ? a->history_pos < a->history_len : a->history_pos > 0)) {
+        session_edit *e = &a->history[redo ? a->history_pos : a->history_pos - 1];
+        if (e->mixer) rc = restore_mixer_v(a, e->mixer);
+        else if (e->settings) {
+            const bm_settings old = a->model.settings;
+            a->session_changing = true;
+            bm_mutex_unlock(a->vlock);
+            rc = apply_settings_locked(a, e->settings);
+            bm_mutex_lock(a->vlock);
+            a->session_changing = false;
+            if (rc == BM_OK) *e->settings = old;
+        } else {
+            rc = set_param_v(a, e->kind, e->strip, e->param, e->bus,
+                             redo ? e->after : e->before, BM_ORIGIN_INTERNAL, 0, 0);
+        }
+        if (rc == BM_OK) {
+            if (redo) a->history_pos++; else a->history_pos--;
+            e->moved_ns = 0;
+            session_dirty_v(a);
+        }
+    }
+    bm_mutex_unlock(a->vlock);
+    bm_mutex_unlock(a->lock);
+    return rc;
 }
 
 int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t bit_depth)
@@ -2780,16 +3059,20 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
     else rc = bm_path_join(full, sizeof full, a->sessions_root, dir) ? BM_OK : BM_ERR_INVALID;
 
     if (rc == BM_OK) {
+        pause_session_midi_locked(a, true);
+        rc = autosave_locked(a, "before creating a new session");
+    }
+    if (rc == BM_OK) {
         bm_model next;
         copy_model_locked(a, &next);
         if (sample_rate) next.settings.sample_rate = sample_rate;
         if (bit_depth) next.settings.bit_depth = bit_depth;
         bm_strlcpy(next.session_dir, full, sizeof next.session_dir);
         session_name_from_dir(full, next.session_name, sizeof next.session_name);
+        model_disk_sources(&next);
 
         rc = bm_session_create(full, &next);
         if (rc == BM_OK) {
-            autosave_locked(a, "before the new one was made");    /* the one that was open */
             const bool restart = a->running &&
                                  next.settings.sample_rate != a->model.settings.sample_rate;
             if (restart) engine_stop_locked(a);
@@ -2797,11 +3080,13 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
             lanes_unmute_locked(a);
             /* The previous session's take must not stay open for Play. */
             if (a->playback) bm_playback_close(a->playback);
-            /* Not the strips: a controller may have moved one meanwhile. */
+            bm_mutex_lock(a->vlock);
+            history_reset_v(a);
             a->model.settings = next.settings;
             bm_strlcpy(a->model.session_dir, next.session_dir, sizeof a->model.session_dir);
             bm_strlcpy(a->model.session_name, next.session_name, sizeof a->model.session_name);
             a->model.revision++;
+            bm_mutex_unlock(a->vlock);
             a->open_take = 0;
             tp_reset_locked(a);
             if (restart) {
@@ -2816,6 +3101,7 @@ int bm_app_session_new(bm_app *a, const char *dir, uint32_t sample_rate, uint8_t
             emit_type_locked(a, BM_APP_EVT_TAKES);
         }
     }
+    pause_session_midi_locked(a, false);
     bm_mutex_unlock(a->lock);
     return rc;
 }
@@ -2834,6 +3120,10 @@ int bm_app_session_open(bm_app *a, const char *dir)
     if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else {
+        pause_session_midi_locked(a, true);
+        rc = autosave_locked(a, "before opening a session");
+    }
+    if (rc == BM_OK) {
         /* Orchestration, "Open session": repair first, then read. */
         bm_recover_report rep;
         int rrc = bm_recover_session(dir, &rep);
@@ -2845,11 +3135,6 @@ int bm_app_session_open(bm_app *a, const char *dir)
 
         rc = bm_session_load(dir, loaded);
         if (rc == BM_OK) {
-            /* The session that was open is closed by this: saved, unless
-             * it is the same one, which is then read again as it was saved
-             * last. */
-            if (!same_dir(a->model.session_dir, dir))
-                autosave_locked(a, "before the other one was opened");
             const bool was_running = a->running;
             if (was_running) engine_stop_locked(a);
             mix_forget_locked(a);
@@ -2859,6 +3144,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
             a->open_take = 0;
             bm_mutex_lock(a->vlock);
             a->model = *loaded;
+            history_reset_v(a);
             bm_mutex_unlock(a->vlock);
             tp_reset_locked(a);
             if (a->midi) {
@@ -2880,6 +3166,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
             emit_type_locked(a, BM_APP_EVT_TAKES);
         }
     }
+    pause_session_midi_locked(a, false);
     bm_mutex_unlock(a->lock);
     free(loaded);
     return rc;
@@ -2888,10 +3175,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
 int bm_app_session_save(bm_app *a)
 {
     bm_mutex_lock(a->lock);
-    take_learned_locked(a);
-    bm_model m;
-    model_for_disk_locked(a, &m);
-    int rc = m.session_dir[0] ? bm_session_save(m.session_dir, &m) : BM_ERR_STATE;
+    const int rc = save_session_locked(a, true, false);
     bm_mutex_unlock(a->lock);
     return rc;
 }
@@ -2908,7 +3192,10 @@ int bm_app_session_close(bm_app *a)
     if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else if (a->model.session_dir[0]) {
-        autosave_locked(a, "when it was closed");
+        pause_session_midi_locked(a, true);
+        rc = autosave_locked(a, "before closing it");
+    }
+    if (rc == BM_OK && a->model.session_dir[0]) {
         /* The session's strips and bindings go with it: the default mixer
          * (bm_model_init) on the sound cards the engine has now. */
         bm_model_init(fresh);
@@ -2922,6 +3209,7 @@ int bm_app_session_close(bm_app *a)
         a->open_take = 0;
         bm_mutex_lock(a->vlock);
         a->model = *fresh;
+        history_reset_v(a);
         bm_mutex_unlock(a->vlock);
         tp_reset_locked(a);
         if (a->midi) {
@@ -2941,6 +3229,7 @@ int bm_app_session_close(bm_app *a)
         emit_type_locked(a, BM_APP_EVT_MIDI);
         emit_type_locked(a, BM_APP_EVT_TAKES);
     }
+    pause_session_midi_locked(a, false);
     bm_mutex_unlock(a->lock);
     free(fresh);
     return rc;
@@ -3014,11 +3303,20 @@ int bm_app_midi_unmap(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
     bm_midi_mapping target;
     int rc = make_target_locked(a, kind, strip_id, param, bus_id, &target);
     if (rc == BM_OK) {
+        bm_mutex_lock(a->vlock);
+        bm_model *snapshot = history_copy_v(a);
+        if (a->model.session_dir[0] && !snapshot) {
+            bm_mutex_unlock(a->vlock);
+            bm_mutex_unlock(a->lock);
+            return BM_ERR_NOMEM;
+        }
         uint32_t before = a->model.n_mappings, w = 0;
         for (uint32_t r = 0; r < before; r++)
             if (!same_target(&a->model.mappings[r], &target))
                 a->model.mappings[w++] = a->model.mappings[r];
         a->model.n_mappings = w;
+        history_mixer_v(a, snapshot);
+        bm_mutex_unlock(a->vlock);
         if (w == before) rc = BM_ERR_NOT_FOUND;
         else mappings_changed_locked(a, before);
     }
@@ -3037,6 +3335,9 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
     mix_follow_locked(a);
     midi_gate_locked(a);            /* also after a change that told nobody */
     if (a->mix_unsaved && bm_time_ns() >= a->mix_save_ns) mix_save_locked(a);
+    const int saved = save_session_locked(a, false, true);
+    if (saved != BM_OK)
+        notice_locked(a, BM_LOG_WARN, "The session could not be autosaved: %s (will retry)", bm_strerror(saved));
 
     int n = 0;
     bm_mutex_lock(a->evlock);
@@ -3076,6 +3377,14 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
         a->ev_count--;
     }
     bm_mutex_unlock(a->evlock);
+    bm_mutex_lock(a->vlock);
+    unsigned flags = history_flags_v(a);
+    if (flags != a->history_reported && n < max) {
+        a->history_reported = flags;
+        memset(&out[n], 0, sizeof out[n]);
+        out[n++].type = BM_APP_EVT_SESSION_HISTORY;
+    }
+    bm_mutex_unlock(a->vlock);
     bm_mutex_unlock(a->lock);
     return n;
 }

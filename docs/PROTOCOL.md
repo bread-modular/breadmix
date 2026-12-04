@@ -654,7 +654,8 @@ server accepts any parameter of section 4.3 except `source` and `arm`.
 | `session.list` | — | `bm_session_list` | `sessions` (to the asking client) |
 | `session.new` | `name` (placed under the sessions root) or `dir` (absolute path), `sample_rate`?, `bit_depth`? | `bm_app_session_new` | `state`, `takes` |
 | `session.open` | `dir` | `bm_app_session_open` | `state`, `midi`, `transport`, `takes`; a `notice` if takes were repaired |
-| `session.save` | — | `bm_app_session_save` | — |
+| `session.save` (legacy explicit flush) | — | `bm_app_session_save` | — |
+| `session.undo`, `session.redo` | — | `bm_app_session_step` | changed mixer/state, `session_history` when availability changes |
 | `session.close` | — | `bm_app_session_close` | `state`, `midi`, `takes` |
 | `session.root` | `dir` (absolute path of an existing folder) | `bm_app_set_sessions_root` | `state` (to everyone) |
 | `dir.list` | `path`? (absolute; default the sessions folder, or home while that does not exist) | — (the server reads the folder) | `dirs` (to the asking client) |
@@ -669,10 +670,19 @@ allowed at any time, also while recording: it only changes where `new` by
 `name` and `session.list` look. The daemon remembers it across restarts
 (`~/.config/breadmix/sessions-root`) unless started with `--sessions`.
 
-The session is also saved without being asked: when a take starts, when it
-stops, when the session is closed, when another one is opened or made, and when
-the daemon exits. `session.open` of the session that is open reads it again as
-it was saved last; changes since then are given up.
+The daemon autosaves pending session model changes after a brief debounce or
+at take start/stop, on close or switch, and on shutdown. Opening the current
+path again flushes pending changes before reloading, so reopening does not
+revert edits. Close and open return an error if the pending session save fails.
+
+Session undo/redo is shared across clients, only while the transport is idle.
+History holds the last 128 mixer, structure, mapping and audio settings edits
+for the active session, is not stored on disk, and does not affect take files.
+New edits after an undo discard the redo branch. `state.session` includes
+`undo` and `redo` booleans; the daemon also broadcasts
+`{"op":"session_history","undo":true,"redo":false}` as they change.
+Consecutive continuous `param` moves can share a nonzero `gesture` integer
+(1–4294967295) scoped to the sending client and target, so one drag is one edit.
 
 `session.close` saves the session, then leaves the default mixer: no tracks,
 the default buses, the master at 0 dB and no MIDI bindings. The audio settings

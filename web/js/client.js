@@ -161,17 +161,37 @@ export class Client {
   #unsettled(key) { const q = this.out.get(key); return !!q && (q.dirty || q.inflight > 0); }
 
   // A control is being touched / was let go.  In between, the daemon's values are not shown.
-  hold(name) { const key = this.store.wire(name); this.held.set(key, (this.held.get(key) || 0) + 1); }
+  gesture = 0;
+  gestures = new Map();
+  hold(name) {
+    const key = this.store.wire(name), n = this.held.get(key) || 0;
+    if (!n) {
+      this.gesture = (this.gesture % 0xffffffff) + 1;
+      this.gestures.set(key, this.gesture);
+    }
+    this.held.set(key, n + 1);
+  }
   release(name) {
     const key = this.store.wire(name);
     const n = (this.held.get(key) || 0) - 1;
-    if (n > 0) this.held.set(key, n); else this.held.delete(key);
+    if (n > 0) this.held.set(key, n); else this.#releaseWire(key);
     this.#settle(key);
+  }
+
+  #releaseWire(key) {
+    this.held.delete(key);
+    this.gestures.delete(key);
+    const q = this.out.get(key);
+    if (q?.dirty) {
+      clearTimeout(q.timer);
+      q.timer = 0;
+      this.#flush(key, q);
+    }
   }
 
   // The page changes between the live mix and the take's: a hand that is on a control then has
   // let go of it (what it had set is still sent).
-  letGo() { const keys = [...this.held.keys()]; this.held.clear(); for (const k of keys) this.#settle(k); }
+  letGo() { const keys = [...this.held.keys()]; for (const k of keys) { this.#releaseWire(k); this.#settle(k); } }
 
   // Sets a parameter: at once on the page, at most every 30 ms on the wire, the last value always.
   set(name, v) {
@@ -180,6 +200,7 @@ export class Client {
     let q = this.out.get(key);
     if (!q) this.out.set(key, q = { v, dirty: false, last: -Infinity, timer: 0, inflight: 0 });
     q.v = v;
+    q.gesture = this.gestures.get(key);
     q.dirty = true;
     if (q.timer) return;
     const wait = q.last + PARAM_INTERVAL - performance.now();
@@ -191,7 +212,9 @@ export class Client {
     q.dirty = false;
     q.last = performance.now();
     const seq = ++this.seq, take = key[0] === "@";
-    if (!this.#raw(encode(take ? "take.param" : "param", { ...keyTarget(take ? key.slice(1) : key), v: q.v }, seq))) return;
+    const data = { ...keyTarget(take ? key.slice(1) : key), v: q.v };
+    if (!take && q.gesture) data.gesture = q.gesture;
+    if (!this.#raw(encode(take ? "take.param" : "param", data, seq))) return;
     q.inflight++;
     const done = () => { q.inflight--; if (this.out.get(key) === q) this.#settle(key); };
     this.waiting.set(seq, {

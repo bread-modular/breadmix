@@ -398,14 +398,19 @@ BM_TEST(the_session_is_saved_without_being_asked)
     BM_REQUIRE(bm_session_load(dir, m) == BM_OK);
     BM_CHECK_NEAR(m->master.gain_db, -13.0f, 0);
     BM_CHECK_EQ_U(m->n_tracks, 2);
-    /* the open session opened again: as it was saved last, which is how a change is given up */
+    /* Reopening the active session flushes pending edits before the reload. */
     BM_CHECK_EQ_I(bm_app_session_open(r.app, dir), BM_OK);
     bm_app_get_model(r.app, m);
     BM_CHECK_EQ_U(m->n_tracks, 2);                        /* the session's strips are back */
     BM_CHECK_EQ_I(bm_app_set_param(r.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -14.0f, BM_ORIGIN_UI, 0), BM_OK);
     BM_CHECK_EQ_I(bm_app_session_open(r.app, dir), BM_OK);
     bm_app_get_model(r.app, m);
-    BM_CHECK_NEAR(m->master.gain_db, -13.0f, 0);
+    BM_CHECK_NEAR(m->master.gain_db, -14.0f, 0);
+    BM_REQUIRE(bm_session_load(dir, m) == BM_OK);
+    BM_CHECK_NEAR(m->master.gain_db, -14.0f, 0);
+    bool undo, redo;
+    bm_app_session_history(r.app, &undo, &redo);
+    BM_CHECK(!undo && !redo);
     /* when the daemon exits */
     BM_CHECK_EQ_I(bm_app_set_param(r.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -15.0f, BM_ORIGIN_UI, 0), BM_OK);
     ir_close_rig(&r);
@@ -418,6 +423,76 @@ BM_TEST(the_session_is_saved_without_being_asked)
 }
 
 /* ---- a strip that changes under a running stream --------------------------------- */
+
+BM_TEST(session_edit_history)
+{
+    char root[BM_PATH_LEN];
+    BM_REQUIRE(bm_test_tmpdir(root, sizeof root, "integration"));
+    static irig r;
+    bm_model *m = malloc(sizeof *m);
+    BM_REQUIRE(m && ir_open_rig(&r, root, NULL, 2, 0, 0, true));
+    BM_REQUIRE(bm_app_session_new(r.app, "history", IR_RATE, 24) == BM_OK);
+    BM_REQUIRE(ir_read_model(&r, m));
+    const uint32_t track = m->tracks[0].id;
+    const uint32_t bus = m->buses[0].id;
+    int rc;
+    for (int i = 1; i <= 5; i++) {
+        rc = bm_app_set_param_gesture(r.app, BM_STRIP_TRACK, track, BM_PARAM_GAIN, 0,
+                                      (float)-i, BM_ORIGIN_UI, 1, 21);
+        BM_CHECK_EQ_I(rc, BM_OK);
+    }
+    /* Idle polling persists changes without manual save, close, or a take. */
+    for (int i = 0; i < 200; i++) {
+        bm_app_event ev[16];
+        (void)bm_app_poll(r.app, ev, 16);
+        BM_REQUIRE(bm_session_load(r.session, m) == BM_OK);
+        if (m->tracks[0].gain_db == -5.0f) break;
+        bm_sleep_ns(5ull * 1000000u);
+    }
+    BM_CHECK_NEAR(m->tracks[0].gain_db, -5.0f, 0);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, false), BM_OK);
+    bm_app_get_model(r.app, m);
+    BM_CHECK_NEAR(m->tracks[0].gain_db, 0.0f, 0);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, false), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, true), BM_OK);
+    bm_app_get_model(r.app, m);
+    BM_CHECK_NEAR(m->tracks[0].gain_db, -5.0f, 0);
+
+    BM_CHECK_EQ_I(bm_app_set_param(r.app, BM_STRIP_TRACK, track, BM_PARAM_SEND, bus, -9.0f, BM_ORIGIN_UI, 1), BM_OK);
+    BM_CHECK_EQ_I(bm_app_bus_remove(r.app, bus), BM_OK);
+    bm_app_get_model(r.app, m);
+    const uint32_t rev = m->revision, next = m->next_id;
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, false), BM_OK);
+    bm_app_get_model(r.app, m);
+    BM_REQUIRE(bm_model_find_bus(m, bus) >= 0);
+    BM_CHECK(m->revision > rev);
+    BM_CHECK_EQ_U(m->next_id, next);
+    BM_CHECK_NEAR(m->tracks[0].sends[m->buses[0].slot].level_db, -9.0f, 0);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, true), BM_OK);
+    bm_app_get_model(r.app, m);
+    BM_CHECK(bm_model_find_bus(m, bus) < 0);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, false), BM_OK);
+    BM_CHECK_EQ_I(bm_app_track_configure(r.app, track, "new name", 0, NULL), BM_OK);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, true), BM_ERR_STATE);
+
+    bm_app_get_model(r.app, m);
+    bm_settings set = m->settings;
+    set.bit_depth = 16;
+    BM_CHECK_EQ_I(bm_app_set_settings(r.app, &set), BM_OK);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, false), BM_OK);
+    bm_app_get_model(r.app, m);
+    BM_CHECK_EQ_U(m->settings.bit_depth, 24);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, true), BM_OK);
+    bm_app_get_model(r.app, m);
+    BM_CHECK_EQ_U(m->settings.bit_depth, 16);
+    BM_CHECK_EQ_I(bm_app_session_close(r.app), BM_OK);
+    bool undo, redo;
+    bm_app_session_history(r.app, &undo, &redo);
+    BM_CHECK(!undo && !redo);
+    free(m);
+    ir_close_rig(&r);
+    bm_test_rmtree(root);
+}
 
 /* A muted track on a loud input has its channel count changed again and
  * again while the stream runs back to back: nothing of it is ever heard.
@@ -477,4 +552,4 @@ BM_TEST(a_muted_track_stays_silent_when_it_is_changed)
 }
 
 BM_TEST_MAIN("integration", BM_CASE(record_play_quit_open_play), BM_CASE(a_take_that_cannot_start_leaves_nothing),
-             BM_CASE(the_session_is_saved_without_being_asked), BM_CASE(a_muted_track_stays_silent_when_it_is_changed))
+             BM_CASE(the_session_is_saved_without_being_asked), BM_CASE(session_edit_history), BM_CASE(a_muted_track_stays_silent_when_it_is_changed))

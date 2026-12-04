@@ -111,6 +111,16 @@ static void refresh_device_names(bm_server *s, const bm_audio_stream_info *info)
     free(list);
 }
 
+void bm_msg_session_history(bm_server *s)
+{
+    bool undo, redo;
+    bm_app_session_history(s->app, &undo, &redo);
+    bm_json_out *o = begin(s, "session_history");
+    key_bool(o, "undo", undo);
+    key_bool(o, "redo", redo);
+    bm_json_end_object(o);
+}
+
 void bm_msg_state(bm_server *s)
 {
     /* The stream first: a restart in between raises the revision, and its
@@ -132,6 +142,10 @@ void bm_msg_state(bm_server *s)
     key_bool(o, "open", m->session_dir[0] != '\0');
     key_str(o, "name", m->session_name);
     key_str(o, "dir", m->session_dir);
+    bool undo, redo;
+    bm_app_session_history(s->app, &undo, &redo);
+    key_bool(o, "undo", undo);
+    key_bool(o, "redo", redo);
     char root[BM_PATH_LEN];
     bm_app_get_sessions_root(s->app, root, sizeof root);
     key_str(o, "root", root);

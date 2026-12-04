@@ -1037,6 +1037,43 @@ static int take_value(afix *f, bm_strip_kind kind, uint32_t id, bm_param p, floa
     return BM_TAKE_NONE;
 }
 
+BM_TEST(session_undo_restores_recorded_send_at_the_playhead)
+{
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    uint32_t bus;
+    BM_REQUIRE(bm_app_bus_add(f.app, "Recorded send bus", &bus) == BM_OK);
+    BM_REQUIRE(make_take(&f, 1, 100000, RATE, 1000));
+    char dir[BM_PATH_LEN];
+    take_dir(&f, 1, dir, sizeof dir);
+    pbt_log w;
+    BM_REQUIRE(pbt_log_create(&w, dir, 1, RATE, 60 * RATE));
+    pbt_log_event(&w, 0, BM_STRIP_TRACK, f.id[0], BM_PARAM_SEND, bus, -6.0f, true);
+    BM_REQUIRE(pbt_log_close(&w));
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    BM_REQUIRE(bm_app_take_set_param(f.app, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, 0, -3.0f, 1) == BM_OK);
+    BM_REQUIRE(bm_app_bus_remove(f.app, bus) == BM_OK);
+    bm_app_get_take_mix(f.app, &mix_now);
+    BM_CHECK_EQ_U(mix_now.n, 1);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    bm_app_get_take_mix(f.app, &mix_now);
+    BM_CHECK_EQ_U(mix_now.take, 1);
+    bool send = false;
+    for (uint32_t i = 0; i < mix_now.n; i++) {
+        bm_take_value *v = &mix_now.v[i];
+        if (v->param == BM_PARAM_SEND && v->strip_id == f.id[0] && v->bus_id == bus) {
+            send = true;
+            BM_CHECK_EQ_I(v->source, BM_TAKE_RECORDED);
+            BM_CHECK_NEAR(v->value, -6.0f, 0);
+        }
+    }
+    BM_CHECK(send);
+    float gain;
+    BM_CHECK_EQ_I(take_value(&f, BM_STRIP_TRACK, f.id[0], BM_PARAM_GAIN, &gain), BM_TAKE_EDITED);
+    BM_CHECK_NEAR(gain, -3.0f, 0);
+    afix_close(&f);
+}
+
 BM_TEST(the_mix_of_the_take_is_edited)
 {
     const bm_strip_kind TRK = BM_STRIP_TRACK;
@@ -1662,7 +1699,7 @@ BM_TEST(a_muted_lane_stays_muted_round_the_loop)
 BM_TEST_MAIN("pb-app", BM_CASE(play_stop_seek), BM_CASE(a_loop_plays_until_it_is_stopped),
              BM_CASE(several_takes_on_the_timeline),
              BM_CASE(edges_and_errors), BM_CASE(the_take_is_heard_and_the_mixer_stays),
-             BM_CASE(the_mix_of_the_take_is_edited), BM_CASE(muted_lanes_follow_the_controls),
+             BM_CASE(session_undo_restores_recorded_send_at_the_playhead), BM_CASE(the_mix_of_the_take_is_edited), BM_CASE(muted_lanes_follow_the_controls),
              BM_CASE(a_muted_lane_stays_muted_round_the_loop),
              BM_CASE(record_then_play),
              BM_CASE(deleted_parts_are_silent), BM_CASE(deleting_takes),

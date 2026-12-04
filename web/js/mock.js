@@ -149,13 +149,65 @@ export class MockServer {
     const f = this.ops[m.op];
     if (!f) return fail("unknown_op", `unknown op "${m.op}"`);
     try {
+      const trackHistory = this.state.session.open && /^(track\.|bus\.|midi\.unmap$|engine\.set$|param$)/.test(m.op);
+      const before = trackHistory ? this.#sessionSnapshot() : null;
       const extra = f.call(this, m, sock) || {};
+      if (before) this.#sessionEdit(before, m.op === "param" && m.gesture ? `${sock.id}:${m.gesture}:${paramKey(m)}` : null);
       if (m.seq !== undefined) this.#send(sock, { op: "ack", seq: m.seq, ...extra });
     } catch (e) {
       if (!(e instanceof Fail)) throw e;
       fail(e.code, e.message);
     }
   }
+
+  sessionHistory = [];
+  sessionUndoAt = 0;
+
+  #sessionSnapshot() {
+    const { tracks, buses, master, engine } = this.state;
+    // Running/stopped is transport state, not an audio settings edit.
+    const { running, ...settings } = engine;
+    return copy({ tracks, buses, master, settings, mappings: this.mappings });
+  }
+
+  #sessionFlags() {
+    const undo = this.sessionUndoAt > 0, redo = this.sessionUndoAt < this.sessionHistory.length;
+    Object.assign(this.state.session, { undo, redo });
+    this.#broadcast({ op: "session_history", undo, redo });
+  }
+
+  #sessionEdit(before, gesture = null) {
+    const after = this.#sessionSnapshot();
+    if (JSON.stringify(before) === JSON.stringify(after)) return;
+    const last = this.sessionHistory[this.sessionUndoAt - 1];
+    if (gesture && this.sessionUndoAt === this.sessionHistory.length && last?.gesture === gesture) {
+      if (JSON.stringify(last.before) === JSON.stringify(after)) { this.sessionHistory.pop(); this.sessionUndoAt--; }
+    } else {
+      this.sessionHistory.splice(this.sessionUndoAt, Infinity, { before, gesture });
+      if (this.sessionHistory.length > 128) this.sessionHistory.shift();
+      this.sessionUndoAt = this.sessionHistory.length;
+    }
+    this.#sessionFlags();
+  }
+
+  #sessionStep(redo) {
+    this.#stopped();
+    const edit = this.sessionHistory[redo ? this.sessionUndoAt : this.sessionUndoAt - 1];
+    if (!edit) throw new Fail("state", "no session edit to restore");
+    const { settings, mappings, ...mixer } = edit.before;
+    edit.before = this.#sessionSnapshot();
+    edit.gesture = null;
+    this.sessionUndoAt += redo ? 1 : -1;
+    Object.assign(this.state, mixer);
+    Object.assign(this.state.engine, settings);
+    this.mappings = mappings;
+    this.#sessionFlags();
+    this.#transport();        // recompute sources without changing the selected take
+    this.#changed();
+    this.#broadcast(this.#midi());
+  }
+
+  #clearSessionHistory() { this.sessionHistory = []; this.sessionUndoAt = 0; }
 
   // ---- messages
 
@@ -295,16 +347,20 @@ export class MockServer {
     }
     const val = p === "gain" || p === "send" ? clamp(asked, -60, 12) : p === "pan" ? clamp(asked, -1, 1) : asked ? 1 : 0;
     if (val === now) return;
+    const before = src === "midi" && this.state.session.open ? this.#sessionSnapshot() : null;
     put(val);
+    if (before) this.#sessionEdit(before);
     this.#broadcast({ op: "param", ...keyTarget(paramKey(target)), v: val, src }, val === asked ? from : null);
   }
 
   // Test hook: a controller message arrives.
   controller(port, channel, cc, value) {
     if (this.learn) {
+      const before = this.state.session.open ? this.#sessionSnapshot() : null;
       const key = paramKey(this.learn);
       this.mappings = this.mappings.filter((x) => paramKey(x) !== key && !(x.cc === cc && x.channel === channel && (x.port === port || x.port === "")));
       this.mappings.push({ port, channel, cc, ...this.learn });
+      if (before) this.#sessionEdit(before);
       this.learn = null;
       this.#broadcast(this.#midi());
       return;
@@ -565,6 +621,7 @@ export class MockServer {
       const dir = m.dir ? normalise(m.dir) : `${this.root}/${m.name}`, name = dir.split("/").pop();
       if (this.sessions.some((s) => s.dir === dir)) throw new Fail("exists", `${dir} already holds something`);
       this.sessions.unshift({ name, dir, mtime_ms: Date.now() });
+      this.#clearSessionHistory();
       this.state.session = { open: true, name, dir, root: this.root };
       if (m.sample_rate) this.state.engine.sample_rate = m.sample_rate;
       if (m.bit_depth) this.state.engine.bit_depth = m.bit_depth;
@@ -581,6 +638,7 @@ export class MockServer {
       this.#stopped();
       const s = this.sessions.find((x) => x.dir === m.dir);
       if (!s) throw new Fail("not_found", `${m.dir} is not a session`);
+      this.#clearSessionHistory();
       this.state.session = { open: true, name: s.name, dir: s.dir, root: this.root };
       this.takes = [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });
@@ -594,8 +652,11 @@ export class MockServer {
       this.#notice("warning", "Take 1 was cut short by a crash and has been repaired");
     },
     "session.save": () => { if (!this.state.session.open) throw new Fail("state", "no session is open"); },
+    "session.undo": () => this.#sessionStep(false),
+    "session.redo": () => this.#sessionStep(true),
     "session.close": () => {
       this.#stopped();
+      this.#clearSessionHistory();
       this.state.session = { open: false, name: "", dir: "", root: this.root };
       // The session's strips and bindings go with it: the default mixer, as the daemon's.
       Object.assign(this.state, { tracks: [], buses: [], master: { gain: 0, mute: false } });

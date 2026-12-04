@@ -10,6 +10,7 @@
 #include "test_automation_util.h"
 
 #include "breadmix/bm_app.h"
+#include "breadmix/bm_session.h"
 #include "breadmix/bm_audio_dummy.h"
 #include "breadmix/bm_midi.h"
 #include "breadmix/bm_server.h"
@@ -274,10 +275,11 @@ BM_TEST(edge_cases)
     bm_json_free(m);
     cc(&f, 0, 30, 3);
 
-    /* Mappings are in session.json: saved, dropped, loaded again, working. */
+    /* Mappings are in session.json: undone unmap survives opening again. */
     BM_CHECK_STR(tc_result(f.w, "{\"op\":\"session.save\""), "ack");
     snprintf(msg, sizeof msg, "{\"op\":\"midi.unmap\",%s", t0);
     BM_CHECK_STR(tc_result(f.w, msg), "ack");
+    BM_CHECK_STR(tc_result(f.w, "{\"op\":\"session.undo\""), "ack");
     snprintf(msg, sizeof msg, "{\"op\":\"midi.learn\",%s", t0);
     BM_CHECK_STR(tc_result(f.w, msg), "ack");
     snprintf(msg, sizeof msg, "{\"op\":\"session.open\",\"dir\":\"%s/e2e\"", f.dir);
@@ -572,6 +574,29 @@ BM_TEST(moves_do_not_push_out_other_events)
     teardown(&f);
 }
 
+BM_TEST(a_pending_learn_is_flushed_before_replacement)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws_free(f.w);
+    f.w = NULL;
+    bm_server_destroy(f.server);     /* no poll can harvest the catch now */
+    f.server = NULL;
+    BM_REQUIRE(bm_app_midi_learn(f.app, BM_STRIP_TRACK, f.track[0], BM_PARAM_GAIN, 0) == BM_OK);
+    cc(&f, 0, 7, 65);
+    BM_REQUIRE(bm_app_session_new(f.app, "next", 0, 0) == BM_OK);
+    char dir[BM_PATH_LEN];
+    BM_REQUIRE(bm_path_join(dir, sizeof dir, f.dir, "e2e"));
+    bm_model *m = malloc(sizeof *m);
+    BM_REQUIRE(m);
+    BM_REQUIRE(bm_session_load(dir, m) == BM_OK);
+    BM_REQUIRE(m->n_mappings == 1);
+    BM_CHECK_EQ_U(m->mappings[0].cc, 7);
+    BM_CHECK_EQ_U(m->mappings[0].strip_id, f.track[0]);
+    free(m);
+    teardown(&f);
+}
+
 /* A controller caught while session.open is under way (learn was armed in the
  * old session) is not mapped in the new one, and the MIDI thread did not
  * wait for the opening. */
@@ -688,5 +713,6 @@ BM_TEST_MAIN("midi e2e",
              BM_CASE(a_take_logs_every_move),
              BM_CASE(a_move_waits_for_nothing),
              BM_CASE(moves_do_not_push_out_other_events),
+             BM_CASE(a_pending_learn_is_flushed_before_replacement),
              BM_CASE(a_catch_does_not_cross_into_another_session),
              BM_CASE(automation_off_keeps_controllers_out_of_live))

@@ -757,8 +757,8 @@ BM_TEST(sessions)
     bm_json_free(v);
     EXPECT(w, "{\"op\":\"session.new\",\"name\":\"Friday \\u00e9\"", "exists");
 
-    /* Save, change, open the open session again: the saved values are
-     * back for everyone (that is how a change is given up). */
+    /* Open the active session again: the change is saved before the reload
+     * and all clients get the loaded state. */
     EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":-7.7", "ack");
     EXPECT(w, "{\"op\":\"session.save\"", "ack");
     EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":3", "ack");
@@ -771,14 +771,14 @@ BM_TEST(sessions)
         bm_json_free(v);
     }
     v = get_state(other);
-    BM_CHECK_NEAR(tc_num(v, "master.gain"), -7.7, 0);
+    BM_CHECK_NEAR(tc_num(v, "master.gain"), 3, 0);
     BM_CHECK_STR(tc_str(v, "session.dir"), dir);
     bm_json_free(v);
 
     /* Change, close, open: a session is saved when it is closed (PROTOCOL
      * 5.6), so it comes back as it was left; its strips go with it and the
      * default mixer is left: no tracks, two buses, the master at 0 dB. */
-    EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":3", "ack");
+    EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":-4", "ack");
     v = get_state(w);
     BM_CHECK_EQ_U(bm_json_len(tc_path(v, "tracks")), 2);
     bm_json_free(v);
@@ -796,7 +796,7 @@ BM_TEST(sessions)
     v = tc_wait(w, "takes", 5000);
     bm_json_free(v);
     v = get_state(other);
-    BM_CHECK_NEAR(tc_num(v, "master.gain"), 3, 0);
+    BM_CHECK_NEAR(tc_num(v, "master.gain"), -4, 0);
     BM_CHECK_EQ_U(bm_json_len(tc_path(v, "tracks")), 2);          /* the session's strips are back */
     bm_json_free(v);
     EXPECT(w, "{\"op\":\"param\",\"t\":\"master\",\"p\":\"gain\",\"v\":-7.7", "ack");

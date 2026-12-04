@@ -308,15 +308,22 @@ choice of sound cards, and the takes.
   and the engine restarts with the session's sound cards. The list shows the
   sessions in the sessions folder; **Another folder…** finds one elsewhere (a
   click on a marked folder opens it).
-- **Save** writes the mixer settings now.
 - **Close** saves and closes. The session's tracks go from the page and the mixer is
   as on a fresh start: no tracks, two buses, the master at 0 dB, no MIDI bindings.
   The sound cards and the sample rate stay as they are.
 
-A session is also saved by itself: before a take starts, after it ends, when you
-close it, when you open or make another one, and when the daemon exits. If you
-**Open…** the session that is already open, the changes since the last save are
-given up.
+BreadMix saves mixer changes, MIDI mappings and applied audio settings automatically,
+usually within half a second after you stop editing. Pending changes are also saved
+at take start/stop, when you close or switch sessions, and on normal shutdown.
+Opening the current session again saves any pending changes without discarding them.
+
+Use **Undo** and **Redo** in the Session panel while the transport is stopped. In
+the mixer, use **Ctrl/Cmd + Z** to undo, and **Ctrl/Cmd + Shift + Z** or
+**Ctrl/Cmd + Y** to redo. BreadMix keeps the last 128 changes in the active session;
+one fader drag is one step. A new edit clears redo. Closing, reopening or switching
+the session or restarting the daemon clears history, not the saved changes.
+The arrangement has its own undo/redo for cuts. Session undo does not change
+recorded audio or bring back a deleted take.
 
 The daemon does not open the last session when it starts. Use **Open…**.
 

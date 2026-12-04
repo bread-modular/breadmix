@@ -11,7 +11,7 @@
 //   4  a second sound card as input
 //   5  playback with the automation heard and the controls left alone; no overdubbing
 //   6  the mixer view and the arrangement view
-//   then: save, quit, start again, open, play again; a second client that pulls at the transport.
+//   then: autosave, quit, start again, open, play again; a second client that pulls at the transport.
 //
 //   make && node tests/web/acceptance.mjs [directory for the screenshots]
 //
@@ -508,14 +508,29 @@ try {
     ok(daemonExit === null, `the daemon exited (${daemonExit})`);
   });
 
-  // ---------------------------------------------------------------- save, quit, start again, open, play
+  // ---------------------------------------------------------------- autosave, quit, start again, open, play
 
-  await step("Save; the daemon is stopped and started again; Open… lists the session; everything is back", async () => {
-    await cc(4, 80);                                                    // the master, moved after the take
+  await step("session undo/redo and autosave; restart and reopen without a Save button", async () => {
+    const before = await S('breadmix.store.values.get("master:0:gain")');
+    const takes = await readdir(join(sessionDir, "takes", "0001"));
+    const wav = join(sessionDir, "takes", "0001", takes.find((name) => name.endsWith(".wav")));
+    const audio = await readFile(wav);
+    await cc(4, 80);
     await f.until(`Math.abs(breadmix.store.values.get("master:0:gain") - (${ccToDb(80)})) < 0.01`, "the master to follow");
     await tab("session");
-    await f.click("#sSave");
-    await f.until(`[...document.querySelectorAll(".toast")].some((n) => n.textContent === "Session saved")`, "the page to say so");
+    ok(await S('!document.querySelector("#sSave")'), "no Save button");
+    await f.until('!document.querySelector("#sUndo").disabled', "undo enabled");
+    await f.click("#sUndo");
+    await f.until(`Math.abs(breadmix.store.values.get("master:0:gain") - (${before})) < 0.01`, "undo to restore the master");
+    await f.until('!document.querySelector("#sRedo").disabled', "redo enabled");
+    await f.click("#sRedo");
+    await f.until(`Math.abs(breadmix.store.values.get("master:0:gain") - (${ccToDb(80)})) < 0.01`, "redo to restore the master");
+    ok((await readFile(wav)).equals(audio), "session history did not change the recorded audio");
+    const savedGain = async () => JSON.parse(await readFile(join(sessionDir, "session.json"), "utf8")).master.gain;
+    for (const end = Date.now() + 5000; Math.abs(await savedGain() - ccToDb(80)) >= .01;) {
+      ok(Date.now() < end, "autosave updated session.json while the daemon is still running");
+      await sleep(25);
+    }
     w.close();
     const code = await stopDaemon();
     ok(code === 0, `the daemon ended with ${code}`);

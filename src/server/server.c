@@ -259,6 +259,10 @@ void bm_server_pump(bm_server *s)
             case BM_APP_EVT_TAKE_PARAM:
                 on_take_param(s, &ev[i]);
                 break;
+            case BM_APP_EVT_SESSION_HISTORY:
+                bm_msg_session_history(s);
+                bm_server_broadcast(s, (bm_topic){ BM_TOPIC_SESSION_HISTORY, 0, 0, 0, 0 }, NULL);
+                break;
             case BM_APP_EVT_DEVICES:
                 bm_msg_devices(s);
                 bm_server_broadcast(s, (bm_topic){ BM_TOPIC_DEVICES, 0, 0, 0, 0 }, NULL);
