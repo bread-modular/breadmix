@@ -48,7 +48,7 @@ typedef enum bm_topic_type {
     BM_TOPIC_NONE = 0,    /* never replaced: answers, notices, HTTP */
     BM_TOPIC_STATE, BM_TOPIC_PARAM, BM_TOPIC_TRANSPORT, BM_TOPIC_MIDI, BM_TOPIC_DEVICES,
     BM_TOPIC_STATUS, BM_TOPIC_TAKES, BM_TOPIC_PONG, BM_TOPIC_PING, BM_TOPIC_METERS,
-    BM_TOPIC_ARRANGE, BM_TOPIC_TAKE_MIX, BM_TOPIC_TAKE_PARAM
+    BM_TOPIC_ARRANGE, BM_TOPIC_TAKE_MIX, BM_TOPIC_TAKE_PARAM, BM_TOPIC_SESSION_HISTORY
 } bm_topic_type;
 
 typedef struct bm_topic {
@@ -203,6 +203,7 @@ uint32_t bm_server_ws_count(const bm_server *s);
 /* ---- messages.c: each writes one whole message to s->json ------------------- */
 
 void bm_msg_hello(bm_server *s, const bm_conn *c);
+void bm_msg_session_history(bm_server *s);
 void bm_msg_state(bm_server *s);        /* reads the model, sets the layout */
 void bm_msg_param(bm_server *s, uint8_t kind, uint32_t strip_id, uint8_t param, uint32_t bus_id,
                   float value, uint8_t origin);

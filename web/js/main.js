@@ -146,7 +146,17 @@ document.addEventListener("keydown", (e) => {
     if (!e.repeat && !app.views.live) app.views.toggle();
     return;
   }
-  if (app.views.current === "arrange" && !e.target.closest?.("input, textarea, dialog, .popover") && !document.querySelector("dialog[open]") && !app.learn.mode && app.arrange.sel.key(e)) { e.preventDefault(); return; }
+  if (app.views.current === "arrange" && !e.target.isContentEditable && !e.target.closest?.("input, select, textarea, dialog, .popover") && !document.querySelector("dialog[open]") && !app.learn.mode && app.arrange.sel.key(e)) { e.preventDefault(); return; }
+  if (!e.defaultPrevented && !e.altKey && (e.ctrlKey || e.metaKey) && !app.learn.mode
+      && !e.target.isContentEditable && !e.target.closest?.("input, select, textarea, dialog, .popover")
+      && !document.querySelector("dialog[open]")) {
+    const key = e.key.toLowerCase();
+    if (key === "z" || key === "y") {
+      e.preventDefault();
+      if (!e.repeat) app.panel.stepSession(key === "y" || e.shiftKey);
+      return;
+    }
+  }
   const typing = e.target.closest?.("input, select, textarea, dialog, .popover, [role=slider]");
   if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")) {
     if ((e.key === "v" || e.key === "V") && !e.repeat) { e.preventDefault(); app.views.toggle(); return; }
@@ -212,6 +222,7 @@ function onMessage(r, m) {
       transport.title = "";
       transport.text = "";
       break;
+    case "session_history": if (store.state) panel.session(); break;
     case "param":
       if (m.p === "mute" || m.p === "solo") { mixer.solo(); arrange.dirty = true; }
       break;

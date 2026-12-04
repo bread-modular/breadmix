@@ -90,6 +90,9 @@ export class Store {
         this.state = m;
         break;
       }
+      case "session_history":
+        if (this.state) Object.assign(this.state.session, { undo: m.undo, redo: m.redo });
+        break;
       case "param": {
         const key = paramKey(m), old = this.values.get(key), v = Number(m.v);
         if (old === undefined) { r.lost = true; break; }          // a strip this page has never heard of

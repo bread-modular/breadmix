@@ -150,6 +150,10 @@ int bm_app_bus_rename(bm_app *app, uint32_t id, const char *name);
 int bm_app_set_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
                      bm_param param, uint32_t bus_id, float value,
                      bm_origin origin, uint32_t client);
+/* Nonzero gesture groups consecutive moves of the same target by one client. */
+int bm_app_set_param_gesture(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
+                             bm_param param, uint32_t bus_id, float value,
+                             bm_origin origin, uint32_t client, uint32_t gesture);
 
 /* ---- transport ------------------------------------------------------------ */
 
@@ -400,6 +404,10 @@ int bm_app_session_open(bm_app *app, const char *dir);
 /* Writes the model to the open session's session.json. */
 int bm_app_session_save(bm_app *app);
 
+/* Shared session mixer/settings history; the transport must be idle to step. */
+void bm_app_session_history(bm_app *app, bool *undo, bool *redo);
+int bm_app_session_step(bm_app *app, bool redo);
+
 /* Saves and forgets the open session.  Its tracks, buses, master and MIDI
  * bindings are replaced by the default model (bm_model_init: no tracks, the
  * default buses); the audio settings stay, and a running engine is
@@ -451,7 +459,8 @@ typedef enum bm_app_event_type {
     /* One value of the take's mix changed, by its automation or by an edit:
      * strip_kind, strip_id, param, bus_id, value, take_source; client for an
      * edit. */
-    BM_APP_EVT_TAKE_PARAM = 9
+    BM_APP_EVT_TAKE_PARAM = 9,
+    BM_APP_EVT_SESSION_HISTORY = 10 /* undo/redo availability changed */
 } bm_app_event_type;
 
 typedef struct bm_app_event {

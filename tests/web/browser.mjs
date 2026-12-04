@@ -398,7 +398,7 @@ try {
     await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("engine is not running"))`);
     await f.click("#engToggle"); await f.until("breadmix.store.state.engine.running");
   });
-  await step("sessions: new (with an error first), open, save, close", async () => {
+  await step("sessions: new (with an error first), undo, redo, open, close", async () => {
     await f.click('.tab[data-tab="session"]');
     await f.click("#sNew");
     await sleep(60);
@@ -408,8 +408,15 @@ try {
     await f.eval(`document.querySelector("dialog input").select()`);
     await f.type("Test session"); await f.key("Enter");
     await f.until(`breadmix.store.state.session.name === "Test session" && !document.querySelector("dialog")`);
-    await f.click("#sSave");
-    await f.until(`[...document.querySelectorAll(".toast")].some((t) => t.textContent === "Session saved")`);
+    await f.until(`!document.querySelector("#sAutosave").hidden && document.querySelector("#sUndo").disabled`);
+    const original = await f.eval('breadmix.store.values.get("master:0:gain")');
+    const edited = original === -12 ? -6 : -12;
+    await f.eval(`breadmix.client.call("param", { t: "master", p: "gain", v: ${edited} })`);
+    await f.until(`!document.querySelector("#sUndo").disabled`);
+    await f.click("#sUndo");
+    await f.until(`breadmix.store.values.get("master:0:gain") === ${original} && !document.querySelector("#sRedo").disabled`);
+    await f.click("#sRedo");
+    await f.until(`breadmix.store.values.get("master:0:gain") === ${edited}`);
     await f.click("#sOpen");
     await f.until(`document.querySelectorAll(".sesslist .slotrow").length === 4`);
     await f.shot(join(shots, "session-open.png"));

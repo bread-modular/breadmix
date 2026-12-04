@@ -238,8 +238,14 @@ static int cmd_param(cmd *k)
     float value;
     int rc = get_target_value(k, &value);
     if (rc != BM_OK) return rc;
-    rc = bm_app_set_param(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
-                          BM_ORIGIN_UI, k->c->id | (k->clamped ? BM_CLIENT_CLAMPED : 0));
+    int64_t gesture = 0;
+    if (bm_json_get(k->msg, "gesture")) {
+        rc = get_int(k, k->msg, "gesture", 1, UINT32_MAX, &gesture);
+        if (rc != BM_OK) return rc;
+    }
+    rc = bm_app_set_param_gesture(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
+                                 BM_ORIGIN_UI, k->c->id | (k->clamped ? BM_CLIENT_CLAMPED : 0),
+                                 (uint32_t)gesture);
     return explain_target(k, rc);
 }
 
@@ -787,6 +793,16 @@ static int cmd_session_save(cmd *k)
     return rc == BM_ERR_STATE ? explain(k, rc, "no session is open") : rc;
 }
 
+static int cmd_session_step(cmd *k, bool redo)
+{
+    const int rc = bm_app_session_step(k->s->app, redo);
+    return rc == BM_ERR_STATE ? explain(k, rc, "stop playback or recording first; there must also be a change to %s",
+                                       redo ? "redo" : "undo") : rc;
+}
+
+static int cmd_session_undo(cmd *k) { return cmd_session_step(k, false); }
+static int cmd_session_redo(cmd *k) { return cmd_session_step(k, true); }
+
 /* The folders in "path" (default: the sessions root, or the home
  * directory while that is not there yet), for the page's folder picker. */
 static int cmd_dir_list(cmd *k)
@@ -891,6 +907,8 @@ static const struct {
     { "session.new", cmd_session_new },
     { "session.open", cmd_session_open },
     { "session.save", cmd_session_save },
+    { "session.undo", cmd_session_undo },
+    { "session.redo", cmd_session_redo },
     { "session.close", cmd_session_close },
     { "state.get", cmd_state_get },
     { "ping", cmd_ping },
