@@ -5,6 +5,10 @@
 Install Apple's Command Line Tools for Clang and `make` (`xcode-select --install`
 if needed). [source](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)
 
+MP3 export uses the bundled LAME library. `make` builds it offline and
+`make dist` packages its dylib and source. Keep the `lib/` directory beside
+`breadmixd` when moving the extracted distribution.
+
 **Use headphones at low volume, or turn the speakers down and mute the master
 before assigning a microphone to a track.** A live mic routed to nearby speakers
 can feed back. To stop feedback, mute the mic track or master immediately. A

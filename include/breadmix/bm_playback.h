@@ -27,6 +27,7 @@
 #include "bm_ctl.h"
 #include "bm_edits.h"
 #include "bm_model.h"
+#include "bm_rf64.h"
 #include "bm_types.h"
 
 #ifdef __cplusplus
@@ -229,6 +230,63 @@ void bm_playback_rt_read(bm_playback *pb, bm_playback_block *blk);
 
 /* GLUE, any thread. */
 void bm_playback_get_stats(bm_playback *pb, bm_playback_stats *out);
+
+/* ------------------------------------------------------------------------
+ * Shared with offline rendering (bm_render.h).
+ *
+ * The take's files as bm_playback_open finds them, and the fades it puts on
+ * them, so that a take rendered offline is the take as it plays.  Implemented
+ * in src/playback/take_files.c.
+ * --------------------------------------------------------------------- */
+
+typedef struct bm_take_file {
+    bm_rf64_reader *r;
+    uint32_t        track_id;
+    uint32_t        channels;    /* 1 or 2 */
+    uint64_t        frames;
+    char            name[40];    /* "track-0007.wav" */
+} bm_take_file;
+
+typedef struct bm_take_files {
+    bm_take_file file[BM_MAX_TRACKS];   /* in the order of their names */
+    uint32_t     n;
+    uint32_t     n_chans;
+    bm_frames_t  length;         /* of the longest file: the take's length */
+    uint32_t     sample_rate;
+} bm_take_files;
+
+/*
+ * Any thread.  Opens the readable track files of a take, as
+ * bm_playback_open does (take.json first, then the directory; files of
+ * another take are left out).  `sample_rate` 0: the first file's rate is
+ * the take's.  BM_ERR_NOT_FOUND (no such directory, or no track file),
+ * BM_ERR_STATE (RECORDING marker), BM_ERR_UNSUPPORTED (a file of another
+ * rate), BM_ERR_FORMAT (none of the files can be read), BM_ERR_NOMEM.
+ * `info` (may be NULL) gets sample_rate, bit_depth, length, n_tracks,
+ * recovered, n_unreadable, n_short and problem; the rest is 0.  On error
+ * nothing is open.
+ */
+int bm_take_files_open(bm_take_files *tf, const char *take_dir, uint32_t sample_rate,
+                       bm_take_info *info);
+void bm_take_files_close(bm_take_files *tf);     /* leaves it empty */
+
+/* The fades, in frames, at this rate: of a take's end
+ * (BM_PLAYBACK_TAIL_MS, at least 1) and on either side of a cut
+ * (BM_PLAYBACK_CUT_FADE_MS). */
+uint32_t bm_playback_tail_frames(uint32_t sample_rate);
+uint32_t bm_playback_cut_fade_frames(uint32_t sample_rate);
+
+/*
+ * Any thread, RT-safe.  `s` holds `n` samples of one channel from take
+ * frame `at`.  _cuts silences the cuts (bm_edits_spans: ascending, not
+ * touching) with `fade` frames of fade-out before and fade-in after each;
+ * _tail fades out the last `tail_frames` frames before `end`.  Both depend
+ * on the frame alone, never on where a read began.
+ */
+void bm_playback_fade_cuts(bm_sample_t *s, bm_frames_t at, uint32_t n, const bm_span *cut,
+                           int n_cuts, uint32_t fade);
+void bm_playback_fade_tail(bm_sample_t *s, bm_frames_t at, uint32_t n, bm_frames_t end,
+                           uint32_t tail_frames);
 
 /* ------------------------------------------------------------------------
  * The automation log, as playback reads it (src/playback/replay_log.c).

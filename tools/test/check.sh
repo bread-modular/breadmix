@@ -218,6 +218,11 @@ route_path() {
     src/server/arrange_routes.c|src/arrange/*|include/breadmix/bm_arrange.h)
         module "$p" arrange bm_arrange.h peaks.h autoindex.h -- 'test_arrange*'
         ui_for "$p" arrange.mjs ;;
+    src/server/export_routes.c|src/export/*|include/breadmix/bm_export.h)
+        module "$p" export bm_export.h export_private.h -- 'test_export*' ;;
+    src/render/*|include/breadmix/bm_render.h)
+        # the offline renderer, and the export that renders through it
+        module "$p" render bm_render.h -- 'test_render*' 'test_export*' ;;
     src/server/*|include/breadmix/bm_server.h)
         module "$p" server bm_server.h http.h ws.h sha1.h base64.h meter_frame.h server_private.h -- \
             'test_server*' 'test_http*' 'test_ws*' 'test_sha1*' 'test_base64*' os/posix/test_breadmixd ;;

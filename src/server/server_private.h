@@ -8,6 +8,7 @@
  *   commands.c   client -> server messages -> bm_app calls
  *   messages.c   server -> client messages
  *   arrange_routes.c   the arrangement view (PROTOCOL.md 9)
+ *   export_routes.c    exports: commands, downloads, `exports` (PROTOCOL.md 10)
  *   dirs.c       the folders of the disk, for the page's folder picker
  *
  * Everything here runs on the server thread.
@@ -48,7 +49,8 @@ typedef enum bm_topic_type {
     BM_TOPIC_NONE = 0,    /* never replaced: answers, notices, HTTP */
     BM_TOPIC_STATE, BM_TOPIC_PARAM, BM_TOPIC_TRANSPORT, BM_TOPIC_MIDI, BM_TOPIC_DEVICES,
     BM_TOPIC_STATUS, BM_TOPIC_TAKES, BM_TOPIC_PONG, BM_TOPIC_PING, BM_TOPIC_METERS,
-    BM_TOPIC_ARRANGE, BM_TOPIC_TAKE_MIX, BM_TOPIC_TAKE_PARAM, BM_TOPIC_SESSION_HISTORY
+    BM_TOPIC_ARRANGE, BM_TOPIC_TAKE_MIX, BM_TOPIC_TAKE_PARAM, BM_TOPIC_SESSION_HISTORY,
+    BM_TOPIC_EXPORTS
 } bm_topic_type;
 
 typedef struct bm_topic {
@@ -148,6 +150,7 @@ struct bm_server {
     uint32_t dev_count;
 
     struct bm_arrange_hook *arrange;   /* arrange_routes.c */
+    struct bm_export_hook  *export;    /* export_routes.c */
 };
 
 /* ---- conn.c ---------------------------------------------------------------- */
@@ -178,6 +181,9 @@ void bm_conn_drop_unsent_meters(bm_conn *c);
  * bytes (copied). */
 void bm_conn_respond_error(bm_conn *c, int status);
 void bm_conn_respond_bytes(bm_conn *c, int status, const char *type, const void *body, size_t len);
+/* A regular file, sent from the disk BM_FILE_CHUNK at a time (404 if it is
+ * not one).  `extra`: more header lines, each ending in "\r\n", or NULL. */
+void bm_conn_respond_file(bm_conn *c, const char *path, const char *type, const char *extra);
 
 /* ---- arrange_routes.c: the arrangement view's routes and message (PROTOCOL.md 9) --- */
 
@@ -191,6 +197,36 @@ bool bm_server_arrange_route(bm_server *s, bm_conn *c, const bm_http_request *re
 void bm_server_arrange_cancel(bm_server *s, const bm_conn *c);
 /* Once a round: tells the pages of changes, sends finished answers. */
 void bm_server_arrange_tick(bm_server *s);
+
+/* ---- export_routes.c: exports (PROTOCOL.md 10) ------------------------------- */
+
+struct bm_export;
+/* What export.start asked for, its members checked for type (commands.c). */
+typedef struct bm_export_start {
+    uint32_t    take;
+    uint8_t     what;             /* bm_export_what */
+    bool        with_master;
+    uint32_t    track_id;
+    bool        has_from, has_to;
+    bm_frames_t from, to;
+    uint8_t     format;           /* bm_export_format */
+    uint8_t     bits;
+    uint16_t    kbps;
+} bm_export_start;
+
+bool bm_server_export_create(bm_server *s, const struct bm_export_source *source);
+void bm_server_export_destroy(bm_server *s);
+struct bm_export *bm_server_exporter(bm_server *s);              /* NULL without */
+/* Checks the request against the open session and queues it: BM_OK and
+ * the export's id, or a bm_err and why in English. */
+int bm_server_export_start(bm_server *s, const bm_export_start *in, uint32_t *id, char *why,
+                           size_t why_len);
+/* True if the path was one of ours (and is answered). */
+bool bm_server_export_route(bm_server *s, bm_conn *c, const bm_http_request *req);
+/* The session changed. */
+void bm_server_export_changed(bm_server *s);
+/* Once a round: tells the pages of changes. */
+void bm_server_export_tick(bm_server *s);
 
 /* ---- server.c --------------------------------------------------------------- */
 

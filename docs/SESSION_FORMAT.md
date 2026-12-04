@@ -35,6 +35,10 @@ directory that contains the file.
     peaks/0001/track-0003.p0      min/max pairs of a track file, three resolutions
                           .p1
                           .p2
+  exports/                        audio files exported from takes (section 13)
+    take-0001-20261204-060312-master/
+      take-0001-master.wav
+      export.json
 ```
 
 - A directory is a session if it contains `session.json`.
@@ -560,3 +564,42 @@ is whole. The track files are never changed by it.
 - A file that is damaged or of a newer `format` counts as no cuts: the take plays
   as it was recorded, with a `notice`, and is not edited (`format`), so the file
   is not overwritten.
+
+## 13. `exports/`: audio exported from takes
+
+Written by the export (`src/export/`, PROTOCOL.md 10); nothing else reads
+it, and nothing in a take depends on it. Each export is a directory
+`take-<take, 4 digits>-<UTC yyyymmdd-hhmmss>-<master|stems|track>`
+(`-2`, `-3`, ... when that name exists):
+
+```
+take-0001-20261204-060312-stems/
+  take-0001-master.wav            with "master": true only
+  take-0001-track-03-Kick.wav     take-<take>-track-<id, 2+ digits>[-<name>].<wav|mp3>
+  take-0001-track-04.wav          (a track without a name, or one no longer in the mixer)
+  export.json
+```
+
+- **Atomic.** The directory is written as `exports/.<name>.part/`; its files
+  are synced, `export.json` is written, and the directory is renamed to
+  `<name>` and `exports/` synced. A directory whose name starts with a dot
+  is unfinished: what a crash left is removed when the next export starts.
+  A failed or cancelled export leaves nothing.
+- **WAV files** have the 128-byte header of section 5.1 (2 channels, the
+  take's rate, 16 or 24 bit) with a `bmix` chunk of zeros, and become RF64
+  past 4 GiB like a track file. **MP3 files** have no ID3 tag; their first
+  frame is LAME's Info tag.
+- **`export.json`**, for a person who finds the directory:
+
+```json
+{"format_version":1,"take":1,"what":"stems","from":0,"to":96000,
+ "take_sample_rate":48000,"format":"wav","bits":24,"sample_rate":48000,
+ "created_ms":1796259301000,
+ "files":[{"name":"take-0001-track-03-Kick.wav","kind":"track","track":3,
+           "bytes":576128,"clipped":0,"peak":0.5}]}
+```
+
+  For MP3, `kbps` instead of `bits`, and `sample_rate` is the file's.
+- Exports stay until they are deleted (from the page, or by hand: the
+  daemon keeps no record of them on the disk besides these directories).
+

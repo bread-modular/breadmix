@@ -48,6 +48,9 @@ typedef struct bm_server_config {
     uint32_t       silence_ms;  /* 30000: drop a client not heard from, or */
                                 /* one that takes nothing of what is sent  */
     uint32_t       request_ms;  /* 10000: to send a whole HTTP request */
+
+    /* Tests: where exports get their audio; NULL = the offline renderer. */
+    const struct bm_export_source *export_source;
 } bm_server_config;
 
 /* GLUE.  NULL when out of memory or the configuration is invalid. */

@@ -44,6 +44,11 @@ expect include/breadmix/bm_rf64.h "module recorder"
 expect src/recorder/rf64.c        "os/posix/test_recover_crash"
 expect src/server/ws.c            "test_ws"
 expect src/server/arrange_routes.c "module arrange"
+expect src/server/export_routes.c "module export: test_export test_export_server" "ALL TESTS"
+expect src/export/export_mp3.c    "module export: test_export test_export_server" "ALL TESTS"
+expect include/breadmix/bm_export.h "test_export_server" "ALL TESTS"
+expect src/render/render.c        "module render" "ALL TESTS"
+expect src/render/render.c        "test_export_server"
 expect src/arrange/peaks.c        "browser test: arrange.mjs"
 expect src/session/take_edits.c   "test_edits"
 expect src/json/utf8.c            "test_json"
@@ -283,7 +288,7 @@ SMOKE_LIST="$T/list" make --no-print-directory -s smoke > "$T/out" 2>&1; rc=$?
 [ $rc -ne 0 ] && ok || bad "make smoke hides a failure (exit $rc)"
 # browser tests the change needs, and no browser: never CHECK PASSED
 printf '%s\n' "## passes" "test_ring wrap" > "$T/list"
-SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=auto JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
 [ $rc -eq 3 ] && grep -q "CHECK INCOMPLETE" "$T/out" && ! grep -q "CHECK PASSED" "$T/out" && ok \
     || bad "browser tests skipped without a browser: exit $rc, $(tail -3 "$T/out")"
 SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=1 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?

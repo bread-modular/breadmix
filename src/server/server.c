@@ -58,6 +58,7 @@ bm_server *bm_server_create(const bm_server_config *cfg)
         s->lan = s->lan_name;
     }
     if (!bm_server_arrange_create(s)) bm_log(BM_LOG_WARN, "no arrangement view: out of memory");
+    if (!bm_server_export_create(s, cfg->export_source)) bm_log(BM_LOG_WARN, "no exports: out of memory");
     return s;
 }
 
@@ -99,6 +100,7 @@ void bm_server_destroy(bm_server *s)
     if (!s) return;
     bm_server_stop(s);
     bm_server_arrange_destroy(s);
+    bm_server_export_destroy(s);
     bm_json_out_destroy(s->json);
     free(s->model);
     free(s->take);
@@ -231,6 +233,7 @@ void bm_server_pump(bm_server *s)
             case BM_APP_EVT_STATE:
                 on_state(s);
                 bm_server_arrange_changed(s);
+                bm_server_export_changed(s);
                 break;
             case BM_APP_EVT_PARAM:
                 on_param(s, &ev[i]);
@@ -238,6 +241,7 @@ void bm_server_pump(bm_server *s)
             case BM_APP_EVT_TRANSPORT:
                 broadcast_transport(s, false);
                 bm_server_arrange_changed(s);
+                bm_server_export_changed(s);
                 break;
             case BM_APP_EVT_MIDI:
                 bm_msg_midi(s);
@@ -464,6 +468,7 @@ static void server_thread(void *arg)
         send_meters(s);
         send_status(s);
         bm_server_arrange_tick(s);
+        bm_server_export_tick(s);
         finish_round(s);
     }
 

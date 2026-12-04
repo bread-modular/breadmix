@@ -33,7 +33,6 @@
  */
 #include "breadmix/bm_playback.h"
 
-#include "breadmix/bm_json.h"
 #include "breadmix/bm_platform.h"
 #include "breadmix/bm_rf64.h"
 #include "breadmix/bm_ring.h"
@@ -48,7 +47,6 @@
 #define PB_CHUNK_FRAMES  8192u          /* read from every file at a time */
 #define PB_STATE_MAX     2048           /* parameters in a seek's state */
 #define PB_IDLE_WAIT_MS  4u             /* reader's nap while the ring is full */
-#define PB_TAKE_JSON_MAX (1u << 20)
 
 typedef struct rec_hdr {
     uint64_t frame;
@@ -513,28 +511,11 @@ static void read_chunk(bm_playback *pb, bm_frames_t at, uint32_t n, uint32_t off
  */
 static void apply_cuts_locked(bm_playback *pb, bm_frames_t at, uint32_t n, uint32_t off)
 {
-    const uint32_t F = pb->cut_fade;
-    const bm_frames_t end = at + n;
     for (uint32_t f = 0; f < pb->n_files; f++) {
         const pb_file *pf = &pb->file[f];
-        for (int i = 0; i < pf->n_cuts; i++) {
-            const bm_span cut = pf->cut[i];
-            if (cut.to + F <= at) continue;
-            const bm_frames_t head = cut.from > F ? cut.from - F : 0;   /* the fade-out begins */
-            if (head >= end) break;                                     /* ascending order */
-            for (uint32_t c = 0; c < pf->channels; c++) {
-                bm_sample_t *s = pb->scratch + (size_t)(pf->chan_base + c) * PB_CHUNK_FRAMES + off;
-                for (bm_frames_t p = head > at ? head : at; p < cut.from && p < end; p++)
-                    s[p - at] *= (float)(cut.from - p) / (float)(F + 1u);
-                if (cut.from < end && cut.to > at) {
-                    const bm_frames_t a = cut.from > at ? cut.from : at;
-                    const bm_frames_t b = cut.to < end ? cut.to : end;
-                    memset(s + (a - at), 0, (size_t)(b - a) * sizeof *s);
-                }
-                for (bm_frames_t p = cut.to > at ? cut.to : at; p < cut.to + F && p < end; p++)
-                    s[p - at] *= (float)(p - cut.to + 1u) / (float)(F + 1u);
-            }
-        }
+        for (uint32_t c = 0; c < pf->channels; c++)
+            bm_playback_fade_cuts(pb->scratch + (size_t)(pf->chan_base + c) * PB_CHUNK_FRAMES + off,
+                                  at, n, pf->cut, pf->n_cuts, pb->cut_fade);
     }
 }
 
@@ -717,9 +698,8 @@ bm_playback *bm_playback_create(const bm_playback_config *cfg)
     ring = (ring + pb->block - 1) / pb->block * pb->block;
     pb->ring_frames = (uint32_t)ring;
     pb->prefill_frames = (uint32_t)prefill;
-    pb->tail_frames = (uint32_t)((uint64_t)BM_PLAYBACK_TAIL_MS * rate / 1000u);
-    if (pb->tail_frames == 0) pb->tail_frames = 1;
-    pb->cut_fade = (uint32_t)((uint64_t)BM_PLAYBACK_CUT_FADE_MS * rate / 1000u);
+    pb->tail_frames = bm_playback_tail_frames(cfg->sample_rate);
+    pb->cut_fade = bm_playback_cut_fade_frames(cfg->sample_rate);
     if (pb->cfg.locate_timeout_ms == 0) pb->cfg.locate_timeout_ms = 2000;
 
     for (uint32_t f = 0; f < PB_MAX_FILES; f++) atomic_init(&pb->slot_of[f], -1);
@@ -780,103 +760,6 @@ void bm_playback_destroy(bm_playback *pb)
 /* ------------------------------------------------------------------------
  * Opening a take
  * --------------------------------------------------------------------- */
-
-typedef struct cand {
-    char     name[40];
-    uint32_t id;             /* from take.json; 0 = found in the directory */
-} cand;
-
-typedef struct cand_list {
-    cand     c[PB_MAX_FILES];
-    uint32_t n;
-    uint32_t dropped;
-} cand_list;
-
-static bool is_track_name(const char *name)
-{
-    const size_t len = strlen(name);
-    if (len < 11 || len >= sizeof ((cand *)0)->name) return false;
-    if (strncmp(name, "track-", 6) != 0 || strcmp(name + len - 4, ".wav") != 0) return false;
-    for (size_t i = 6; i < len - 4; i++)
-        if (name[i] < '0' || name[i] > '9') return false;
-    return true;
-}
-
-static bool cand_add(cand_list *l, const char *name, uint32_t id)
-{
-    for (uint32_t i = 0; i < l->n; i++)
-        if (strcmp(l->c[i].name, name) == 0) return true;
-    if (l->n == PB_MAX_FILES) {
-        l->dropped++;
-        return false;
-    }
-    bm_strlcpy(l->c[l->n].name, name, sizeof l->c[l->n].name);
-    l->c[l->n].id = id;
-    l->n++;
-    return true;
-}
-
-static bool list_cb(void *user, const char *name, bool is_dir)
-{
-    if (!is_dir && is_track_name(name)) cand_add(user, name, 0);
-    return true;
-}
-
-static int cand_cmp(const void *a, const void *b)
-{
-    const cand *x = a, *y = b;
-    /* Numerically, which for these names is: shorter first, then by text. */
-    const size_t lx = strlen(x->name), ly = strlen(y->name);
-    if (lx != ly) return lx < ly ? -1 : 1;
-    return strcmp(x->name, y->name);
-}
-
-static bool hex16(const char *s, uint8_t out[16])
-{
-    if (!s || strlen(s) != 32) return false;
-    for (int i = 0; i < 32; i++) {
-        const char ch = s[i];
-        int v = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : -1;
-        if (v < 0) return false;
-        out[i / 2] = (uint8_t)(i % 2 ? out[i / 2] | v : v << 4);
-    }
-    return true;
-}
-
-/* What take.json says the take holds.  A take without it, or with one that
- * cannot be read, is played from the files that are there. */
-static void read_take_json(const char *dir, cand_list *l, uint8_t uuid[16], bool *have_uuid)
-{
-    char path[BM_PATH_LEN];
-    char *text = NULL;
-    size_t len = 0;
-    if (!bm_path_join(path, sizeof path, dir, "take.json") ||
-        bm_fs_read_all(path, &text, &len, PB_TAKE_JSON_MAX) != BM_OK)
-        return;
-    bm_json *v = bm_json_parse(text, len, NULL, 0);
-    free(text);
-    if (!v) return;
-    *have_uuid = hex16(bm_json_str(bm_json_get(v, "uuid"), NULL), uuid);
-    const bm_json *tracks = bm_json_get(v, "tracks");
-    for (size_t i = 0; i < bm_json_len(tracks); i++) {
-        const bm_json *t = bm_json_at(tracks, i);
-        int64_t id = 0;
-        if (!bm_json_int(bm_json_get(t, "id"), 1, UINT32_MAX, &id)) continue;
-        const char *file = bm_json_str(bm_json_get(t, "file"), NULL);
-        char name[40];
-        if (!file || !is_track_name(file)) {
-            snprintf(name, sizeof name, "track-%04u.wav", (unsigned)id);
-            file = name;
-        }
-        cand_add(l, file, (uint32_t)id);
-    }
-    bm_json_free(v);
-}
-
-static void note_problem(bm_take_info *info, const char *name, const char *what)
-{
-    if (info->problem[0] == '\0') snprintf(info->problem, sizeof info->problem, "%s %s", name, what);
-}
 
 static bool ensure_buffers_locked(bm_playback *pb)
 {
@@ -950,87 +833,27 @@ int bm_playback_open(bm_playback *pb, const char *take_dir, const bm_model *mode
     bm_mutex_lock(pb->lock);
     close_locked(pb);
 
-    char path[BM_PATH_LEN];
-    int rc = BM_OK;
-    bm_fs_info fi;
-    if (bm_fs_stat(take_dir, &fi) != BM_OK || !fi.is_dir) rc = BM_ERR_NOT_FOUND;
-    /* An unfinished take is repaired before it is played (SESSION_FORMAT 9). */
-    if (rc == BM_OK && bm_path_join(path, sizeof path, take_dir, "RECORDING") &&
-        bm_fs_stat(path, NULL) == BM_OK)
-        rc = BM_ERR_STATE;
-    if (rc != BM_OK) {
-        bm_mutex_unlock(pb->lock);
-        return rc;
-    }
-    info.recovered = bm_path_join(path, sizeof path, take_dir, "RECOVERED") &&
-                     bm_fs_stat(path, NULL) == BM_OK;
-
-    cand_list *cl = calloc(1, sizeof *cl);
-    if (!cl) {
+    bm_take_files *tf = calloc(1, sizeof *tf);
+    if (!tf) {
         bm_mutex_unlock(pb->lock);
         return BM_ERR_NOMEM;
     }
-    uint8_t uuid[16] = { 0 };
-    bool have_uuid = false;
-    read_take_json(take_dir, cl, uuid, &have_uuid);
-    bm_fs_list(take_dir, list_cb, cl);
-    qsort(cl->c, cl->n, sizeof cl->c[0], cand_cmp);
-
-    bool other_rate = false;
-    for (uint32_t i = 0; i < cl->n && rc == BM_OK; i++) {
-        const cand *c = &cl->c[i];
-        pb_file *pf = &pb->file[pb->n_files];
-        bm_wav_format fmt;
-        bm_wav_ident ident;
-        uint64_t frames = 0;
-        bm_rf64_reader *r = NULL;
-        int orc = bm_path_join(path, sizeof path, take_dir, c->name)
-                      ? bm_rf64_open(&r, path, &fmt, &ident, &frames) : BM_ERR_INVALID;
-        if (orc == BM_ERR_NOMEM) {
-            rc = orc;
-            break;
+    int rc = bm_take_files_open(tf, take_dir, pb->cfg.sample_rate, &info);
+    if (rc == BM_OK) {
+        for (uint32_t f = 0; f < tf->n; f++) {
+            pb_file *pf = &pb->file[f];
+            pf->r = tf->file[f].r;
+            pf->track_id = tf->file[f].track_id;
+            pf->channels = tf->file[f].channels;
+            pf->frames = tf->file[f].frames;
+            pf->chan_base = pb->n_chans;
+            bm_strlcpy(pf->name, tf->file[f].name, sizeof pf->name);
+            pb->n_chans += pf->channels;
         }
-        if (orc != BM_OK) {
-            info.n_unreadable++;
-            note_problem(&info, c->name, orc == BM_ERR_NOT_FOUND ? "is missing" : "cannot be read");
-            continue;
-        }
-        if (!have_uuid) {
-            memcpy(uuid, ident.take_uuid, 16);
-            have_uuid = true;
-        }
-        if (memcmp(uuid, ident.take_uuid, 16) != 0 || (c->id && c->id != ident.track_id)) {
-            bm_rf64_reader_close(r);
-            info.n_unreadable++;
-            note_problem(&info, c->name, "belongs to another take");
-            continue;
-        }
-        if (fmt.sample_rate != pb->cfg.sample_rate) {
-            other_rate = true;
-            info.sample_rate = fmt.sample_rate;
-            bm_rf64_reader_close(r);
-            continue;
-        }
-        pf->r = r;
-        pf->track_id = ident.track_id;
-        pf->channels = fmt.channels;
-        pf->frames = frames;
-        pf->chan_base = pb->n_chans;
-        bm_strlcpy(pf->name, c->name, sizeof pf->name);
-        pb->n_chans += fmt.channels;
-        pb->n_files++;
-        if (frames > pb->take_len) pb->take_len = frames;
-        info.sample_rate = fmt.sample_rate;
-        info.bit_depth = (uint8_t)fmt.bit_depth;
+        pb->n_files = tf->n;
+        pb->take_len = tf->length;
     }
-    if (rc == BM_OK && cl->dropped)
-        bm_log(BM_LOG_WARN, "playback: %s has more than %d track files; %u are not played",
-               take_dir, PB_MAX_FILES, (unsigned)cl->dropped);
-    const uint32_t n_cand = cl->n;
-    free(cl);
-
-    if (rc == BM_OK && other_rate) rc = BM_ERR_UNSUPPORTED;
-    if (rc == BM_OK && pb->n_files == 0) rc = n_cand ? BM_ERR_FORMAT : BM_ERR_NOT_FOUND;
+    free(tf);                             /* the readers are pb's now */
     if (rc == BM_OK && !ensure_buffers_locked(pb)) rc = BM_ERR_NOMEM;
     if (rc != BM_OK) {
         close_files_locked(pb);
@@ -1042,12 +865,6 @@ int bm_playback_open(bm_playback *pb, const char *take_dir, const bm_model *mode
         }
         return rc;
     }
-
-    for (uint32_t f = 0; f < pb->n_files; f++)
-        if (pb->file[f].frames < pb->take_len) {
-            info.n_short++;
-            note_problem(&info, pb->file[f].name, "is shorter than the take");
-        }
 
     bm_edits edits;
     info.edits_error = bm_edits_load(take_dir, &edits);
@@ -1227,13 +1044,7 @@ void bm_playback_rt_read(bm_playback *pb, bm_playback_block *blk)
                 if (h.nframes < n)
                     memset(dst + h.nframes, 0, (size_t)(n - h.nframes) * sizeof(bm_sample_t));
                 /* The end of the take fades out; a block after a gap fades in. */
-                if (len - pos < (bm_frames_t)n + pb->tail_frames) {
-                    const float step = 1.0f / (float)pb->tail_frames;
-                    for (uint32_t i = 0; i < h.nframes; i++) {
-                        const bm_frames_t to_end = len - (pos + i);
-                        if (to_end < pb->tail_frames) dst[i] *= (float)to_end * step;
-                    }
-                }
+                bm_playback_fade_tail(dst, pos, h.nframes, len, pb->tail_frames);
                 if (pb->rt_gap) {
                     const float step = 1.0f / (float)n;
                     for (uint32_t i = 0; i < h.nframes; i++) dst[i] *= (float)(i + 1) * step;

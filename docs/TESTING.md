@@ -109,6 +109,9 @@ compiler. Node 22 and Firefox are used when they are there.
 
      A browser test file in `tests/web/` runs itself; `bidi.mjs`, the
      browser driver, runs all four.
+   - The export (`src/export/`, `bm_export.h`, `src/server/export_routes.c`):
+     `test_export*`. The offline renderer (`src/render/`, `bm_render.h`): its
+     own `test_render*` and the export's tests, which render through it.
    - Documents (`*.md`, `docs/`), `tools/hw/`: nothing beyond the smoke suite.
    - `tools/test/`: the self-test of this machinery (`tools/test/selftest.sh`).
    - **Safe fallback**: the build (`Makefile`), the harness
@@ -193,10 +196,11 @@ The workflows it checks, as `make smoke` prints them:
 | 13 | A take cut short is repaired when its session is opened | `test_recover` |
 | 14 | 16 tracks for ten minutes of audio, nothing dropped | `breadmixd --mode fast` |
 | 15 | The page's own logic: levels and fader taper, meter frames, messages, the client, the timeline, dragging | `node --test tests/web/logic.test.js timeline.test.js drag.test.js` |
+| 16 | Export a take: the master, its stems or one track, a range, WAV or MP3; download it | `test_export_server` (over the WebSocket and HTTP; compared with the renderer when the build has it), `test_export` (WAV to the sample, MP3 frames and the bundled encoder's LAME tag) |
 
 ### How much of what users do
 
-Measured against a list of 27 things a user commonly does, taken from the
+Measured against a list of 28 things a user commonly does, taken from the
 README's first session and the sections of the [user guide](USER_GUIDE.md):
 
 | | Workflow | Smoke |
@@ -228,8 +232,9 @@ README's first session and the sections of the [user guide](USER_GUIDE.md):
 | 25 | Disk nearly full, slow disk | no: `make test`, `make test-long` |
 | 26 | Work in the page: mouse, touch, keys | no: `make test-ui` |
 | 27 | A real MIDI controller | no: `test_rawmidi` in `make test` (named pipes), hardware by hand |
+| 28 | Export a take as WAV or MP3 and download it, also from another computer | yes (16) |
 
-**22 of 27, about 80 %**, counting 14 and 22 as partly. All 22 are checked
+**23 of 28, about 80 %**, counting 14 and 22 as partly. All 23 are checked
 below the page: through `bm_app` and through the WebSocket messages the page
 sends, never by clicking in a browser.
 

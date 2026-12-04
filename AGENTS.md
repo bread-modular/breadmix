@@ -1,6 +1,6 @@
 # Working in BreadMix
 
-C11, no dependencies: `make` builds everything. The design and module rules
+C11 and bundled LAME: `make` builds everything offline. The design and module rules
 are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); testing in
 [docs/TESTING.md](docs/TESTING.md).
 

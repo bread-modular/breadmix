@@ -37,6 +37,8 @@ on everything except the WebSocket upgrade.
 | `/api/state` | the `state` message of section 4.2, as `application/json` |
 | `/api/status` | the `status` message of section 4.7 |
 | `/api/takes/<n>/automation.mid` | the take's MIDI export, `audio/midi`, with `Content-Disposition: attachment`; `404` if there is none |
+| `/api/exports` | the exports of the open session and the formats there are (section 10) |
+| `/api/exports/<id>/<file>` | a file of a finished export, `audio/wav` or `audio/mpeg`, with `Content-Disposition: attachment` (section 10) |
 
 **Security.** The daemon controls sound cards and writes files, so a web page
 from elsewhere must not be able to drive it through the user's browser:
@@ -780,7 +782,7 @@ a6 fd 00 80  4c fb 4c fb                               track: in -602, (mono) -3
 
 ## 7. What v1 leaves out
 
-Renaming takes, downloading audio files, insert (effect)
+Renaming takes, insert (effect)
 control, MIDI output and controller feedback, more than one master output
 pair, authentication (also with `--bind`). The message names `insert.*` and
 `midi.out.*` are reserved for them.
@@ -814,7 +816,7 @@ does where the text above leaves room, so that a client can rely on it.
 - Further close codes: `1001` when the daemon exits, `1003` for a binary
   message, `1007` for text that is not UTF-8.
 - What waits for a slow client: a newer `state`, `transport`, `midi`,
-  `devices`, `status`, `takes` or `param` (of the same parameter) replaces an
+  `devices`, `status`, `takes`, `exports` or `param` (of the same parameter) replaces an
   older one that has not been started, and takes the place at the end.
   `ack`, `error`, `notice`, `sessions`, `dirs` and `pong` are never dropped. A client
   with more than 2 MiB waiting, or that takes nothing for 30 s, is
@@ -1000,3 +1002,108 @@ It draws that take from 0 and leaves `pos` out; the session timeline stays what
 `transport.seek` with `timeline` and the members `take_start` and
 `timeline_end` (4.4) mean. A click on the ruler is a `transport.seek` with the
 frame. The playhead is the running take frame.
+
+## 10. Exports
+
+Added to protocol 1; a client that does not know it loses nothing. A page
+asks for audio files made from a take over the WebSocket, follows their
+progress in the `exports` message and downloads them over HTTP, also from
+another machine (`--bind`): the files are on the daemon's disk, the browser
+gets them through the page's own address, with the checks of section 1.
+
+**What can be exported.** One take at a time, `[from, to)` in frames of the
+take (default: all of it), exactly those frames:
+
+| `what` | Files |
+|---|---|
+| `master` | one: the master, as playback plays the take (its automation, the take's edits and mix, muted lanes, the mixer) |
+| `stems` | one per track the take recorded: the track's own post-fader, post-pan output, as it reaches the master directly (its sends are not in it); with `"master":true` the master as well |
+| `track` | one: the stem of `track` |
+
+The mix is the one the page hears at the moment of `export.start`
+(automation replay on or off, muted lanes, the live mixer's values for what
+the take does not have): it is copied then, and later changes do not
+affect the export. A track that solo silences in the mix is silent in its
+stem (ARCHITECTURE.md 19). Formats:
+
+| `format` | Members | File |
+|---|---|---|
+| `wav` (default) | `bits`: 24 (default) or 16 | stereo PCM at the take's sample rate; 16 bit with TPDF dither; RIFF/WAVE, RF64 past 4 GiB (SESSION_FORMAT.md 5.1 layout) |
+| `mp3` | `kbps`: 128, 160, 192, 256 or 320 (default) | MPEG-1 layer III, constant bit rate, joint stereo, by LAME; 32, 44.1 or 48 kHz as the take (above that: 48000, or 44100 for 88.2 / 176.4 kHz); a LAME Info tag with the encoder delay and padding, so that gapless players give back exactly the frames asked for |
+
+Samples beyond full scale are clipped in the file; `peak` and `clipped`
+say whether that happened. MP3 uses bundled LAME. `formats.mp3.available`
+is always `true` (retained for protocol compatibility); `renderer` reports
+whether the build can render takes.
+
+### 10.1 Commands
+
+| `op` | Members | Answer |
+|---|---|---|
+| `export.start` | `take`, `what`, `track` (for `track`), `master`? (boolean, for `stems`), `from`?, `to`?, `format`?, `bits`?, `kbps`? | `ack` with `id`: the export's number |
+| `export.cancel` | `id` | `ack`; the files made so far are removed |
+| `export.delete` | `id` | `ack`; the export is cancelled if it runs, its files are removed from the disk and it leaves the list |
+
+Errors of `export.start`: `bad_request` (a member missing or of the wrong
+type), `invalid` (`what`, `format`, `bits`, `kbps` unknown; a range that is
+empty or goes beyond the take), `not_found` (no such take; the take has no
+such track), `state` (no session open; the take is being recorded or not
+repaired), `format` (its length cannot be read), `unsupported` (a daemon built without
+the renderer), `full` (8 exports are waiting
+already). `export.cancel`: `not_found`, `state` (it has ended). An export
+that fails later says so in `exports`, not as an error.
+
+Exports run one after another, on a thread of their own: the audio, the
+recorder and the server do not wait for them. While a take is recorded an
+export writes at most 16 MiB a second.
+
+### 10.2 `exports` (server → client), `/api/exports`
+
+```json
+{"op":"exports","rev":7,"renderer":true,
+ "formats":{"wav":{"available":true,"bits":[16,24]},
+            "mp3":{"available":true,"kbps":[128,160,192,256,320],"encoder":"LAME 3.100"}},
+ "exports":[
+  {"id":3,"state":"done","progress":1,"take":1,"what":"stems","master":true,
+   "from":0,"to":13824000,"format":"wav","bits":24,"take_sample_rate":48000,
+   "created_ms":1796259301000,
+   "files":[{"name":"take-0001-master.wav","kind":"master",
+             "url":"/api/exports/3/take-0001-master.wav","bytes":82944128,
+             "peak":0.97,"clipped":0},
+            {"name":"take-0001-track-03-Kick.wav","kind":"track","track":3,
+             "url":"/api/exports/3/take-0001-track-03-Kick.wav","bytes":82944128,
+             "peak":0.5,"clipped":0}]}]}
+```
+
+The exports of the open session, oldest first; the daemon remembers the last
+32 (also those of other sessions; they are listed when that session is open
+again). Sent to every page when one starts, makes progress (at most four
+times a second), ends, or is deleted, and when another session is opened;
+not on connect: a page asks for `/api/exports` (the same object) when it
+wants the list.
+
+| Member | Meaning |
+|---|---|
+| `state` | `queued`, `running`, `done`, `failed`, `cancelled` |
+| `progress` | 0..1 |
+| `code`, `error` | `failed`: an error code of section 3 (`no_space`, `io`, `format`, ...) and the reason in English |
+| `files[]` | every file the export makes, in this order: the master, then the tracks by the take's order. `url` and `bytes` once `done`; `peak` (1 = full scale) and `clipped` (samples beyond it) while it runs and when done |
+| `track` | of a file: the track id |
+
+A file name is made by the daemon from the take number and the track's id
+and name (letters, digits, `.`, `_`, `-` only), never taken from a client.
+
+### 10.3 `/api/exports/<id>/<file>`
+
+The file, with `Content-Disposition: attachment; filename="<file>"`,
+`Content-Length` and `Cache-Control: no-cache`, sent from the disk as the
+connection takes it (a file of gigabytes needs no memory). `404` unless the
+export is `done`, belongs to the open session, and `<file>` is one of its
+`files[].name`. No ranges (a download that breaks starts again).
+
+### 10.4 On the disk
+
+`<session>/exports/take-0001-20261204-060312-stems/` (UTC time of the
+request), with the files and an `export.json` (SESSION_FORMAT.md 13). They
+stay there after the daemon ends; `export.delete` removes them.
+
