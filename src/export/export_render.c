@@ -43,7 +43,13 @@ static int render_open(void *user, const bm_export_request *rq, const bm_export_
     bm_render *r = NULL;
     int rc = bm_render_open(&r, &spec, &info);
     if (rc != BM_OK) {
-        if (why && why_len && info.problem[0]) snprintf(why, why_len, "%s", info.problem);
+        if (!why || !why_len) return rc;
+        if (info.problem[0]) snprintf(why, why_len, "%s", info.problem);
+        else if (info.edits_error != BM_OK) snprintf(why, why_len, "edits.json: %s", bm_strerror(info.edits_error));
+        else if (info.mix_error != BM_OK) snprintf(why, why_len, "mix.json: %s", bm_strerror(info.mix_error));
+        else if (info.automation_error != BM_OK)
+            snprintf(why, why_len, "automation.bmal: %s", bm_strerror(info.automation_error));
+        else if (rc == BM_ERR_NOT_FOUND && target.kind) snprintf(why, why_len, "the take has no file of this track as the mixer has it");
         return rc;
     }
     if (info.channels != 2 || info.frames != rq->to - rq->from) {

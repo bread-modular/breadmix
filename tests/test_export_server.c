@@ -404,6 +404,29 @@ BM_TEST(cancel_delete_and_the_session_boundary)
     teardown(&f);
 }
 
+BM_TEST(stems_leave_out_a_track_no_longer_in_the_mixer)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f, &known_source, ""));
+    tc_ws *a = tc_client(f.port);
+    BM_REQUIRE(a);
+    BM_REQUIRE(bm_app_track_remove(f.app, f.id[1]) == BM_OK);
+    const uint32_t id = start(a, "\"take\":1,\"what\":\"stems\"");
+    BM_REQUIRE(id != 0);
+    bm_json *m = wait_ended(a, id);
+    BM_REQUIRE(m != NULL);
+    const bm_json *x = find_export(m, id);
+    BM_CHECK_STR(tc_str(x, "state"), "done");
+    BM_CHECK_EQ_U(bm_json_len(bm_json_get(x, "files")), 1);
+    BM_CHECK_NEAR(tc_num(x, "files.0.track"), f.id[0], 0);
+    bm_json_free(m);
+    char members[96];
+    snprintf(members, sizeof members, "\"take\":1,\"what\":\"track\",\"track\":%u", (unsigned)f.id[1]);
+    BM_CHECK_STR(refused(a, members), "not_found");
+    tc_ws_free(a);
+    teardown(&f);
+}
+
 BM_TEST(a_page_on_another_computer_downloads_the_file)
 {
     fixture f;
@@ -525,6 +548,38 @@ BM_TEST(the_download_is_what_the_renderer_renders)
     teardown(&f);
 }
 
+BM_TEST(a_damaged_take_fails_and_says_why)
+{
+    if (!bm_export_have_renderer()) {
+        printf("    SKIP: this build has no offline renderer (src/render/)\n");
+        return;
+    }
+    fixture f;
+    BM_REQUIRE(setup(&f, NULL, ""));
+    char path[BM_PATH_LEN];
+    BM_REQUIRE(bm_path_join(path, sizeof path, f.session, "takes/0001/edits.json"));
+    BM_REQUIRE(bm_fs_write_atomic(path, "{not json", 9) == BM_OK);
+    tc_ws *a = tc_client(f.port);
+    BM_REQUIRE(a);
+    const uint32_t id = start(a, "\"take\":1,\"what\":\"master\"");
+    BM_REQUIRE(id != 0);
+    bm_json *m = wait_ended(a, id);
+    BM_REQUIRE(m != NULL);
+    const bm_json *x = find_export(m, id);
+    BM_CHECK_STR(tc_str(x, "state"), "failed");
+    BM_CHECK_STR(tc_str(x, "code"), "format");
+    BM_CHECK(strstr(tc_str(x, "error"), "edits.json") != NULL);
+    BM_CHECK_EQ_U(bm_json_len(bm_json_get(x, "files.0.url")), 0);
+    bm_json_free(m);
+    char dir[BM_PATH_LEN];
+    bm_test_rm_ctx_ c;
+    memset(&c, 0, sizeof c);
+    BM_REQUIRE(bm_path_join(dir, sizeof dir, f.session, "exports"));
+    if (bm_fs_list(dir, bm_test_rm_collect_, &c) == BM_OK) BM_CHECK_EQ_I(c.n, 0);
+    tc_ws_free(a);
+    teardown(&f);
+}
+
 BM_TEST(without_a_renderer_an_export_is_unsupported)
 {
     if (bm_export_have_renderer()) {
@@ -551,6 +606,8 @@ BM_TEST_MAIN("export_server",
              BM_CASE(stems_and_one_track_in_16_bit),
              BM_CASE(what_cannot_be_exported_is_refused),
              BM_CASE(cancel_delete_and_the_session_boundary),
+             BM_CASE(stems_leave_out_a_track_no_longer_in_the_mixer),
              BM_CASE(a_page_on_another_computer_downloads_the_file),
              BM_CASE(the_download_is_what_the_renderer_renders),
+             BM_CASE(a_damaged_take_fails_and_says_why),
              BM_CASE(without_a_renderer_an_export_is_unsupported))
