@@ -42,6 +42,19 @@ bool bm_param_parse(const char *name, bm_param *out)
     return false;
 }
 
+const char *bm_bus_role_name(uint8_t role)
+{
+    return role == BM_BUS_ROLE_GROUP ? "group" : "return";
+}
+
+bool bm_bus_role_parse(const char *name, bm_bus_role *out)
+{
+    if (strcmp(name, "return") == 0) *out = BM_BUS_ROLE_BUS;
+    else if (strcmp(name, "group") == 0) *out = BM_BUS_ROLE_GROUP;
+    else return false;
+    return true;
+}
+
 bool bm_param_is_switch(bm_param p)
 {
     return p != BM_PARAM_GAIN && p != BM_PARAM_PAN && p != BM_PARAM_SEND;
@@ -120,9 +133,12 @@ void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *
     put_key_bool(o, "arm", t->rec_arm);
     put_key_bool(o, "to_master", t->to_master);
     put_key_str(o, "source", t->source == BM_SOURCE_TAKE ? "take" : "live");
+    const int g = bm_model_track_group(m, t);
+    put_key_uint(o, "group_id", g >= 0 ? m->buses[g].id : 0);
     bm_json_key(o, "sends");
     bm_json_begin_array(o);
     for (uint32_t b = 0; b < m->n_buses; b++) {
+        if (m->buses[b].role == BM_BUS_ROLE_GROUP) continue;   /* nothing sends to a group */
         const bm_send_model *s = &t->sends[m->buses[b].slot];
         bm_json_begin_object(o);
         put_key_uint(o, "bus", m->buses[b].id);
@@ -139,6 +155,7 @@ void bm_json_put_bus(bm_json_out *o, const bm_bus_model *b)
     bm_json_begin_object(o);
     put_key_uint(o, "id", b->id);
     put_key_str(o, "name", b->name);
+    put_key_str(o, "role", bm_bus_role_name(b->role));
     put_key_float(o, "gain", b->gain_db);
     put_key_float(o, "pan", b->pan);
     put_key_bool(o, "mute", b->mute);

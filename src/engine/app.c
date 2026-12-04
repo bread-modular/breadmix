@@ -319,6 +319,21 @@ static uint16_t resolve_input_locked(const bm_app *a, const bm_input_ref *in, ui
     return BM_NO_INPUT;
 }
 
+/* Where the track's main output goes: its group or the master.  After the
+ * group's BM_CTL_BUS_CONFIG. */
+static void sync_output_v(bm_app *a, const bm_track_model *t)
+{
+    const int g = bm_model_track_group(&a->model, t);
+    bm_ctl_msg m;
+    memset(&m, 0, sizeof m);
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_TRACK_OUTPUT;
+    m.strip_kind = BM_STRIP_TRACK;
+    m.strip = t->slot;
+    m.value.u = g >= 0 ? a->model.buses[g].slot : BM_NO_GROUP;
+    push_v(a, &m);
+}
+
 static void sync_track_v(bm_app *a, const bm_track_model *t)
 {
     bm_ctl_msg m;
@@ -342,11 +357,13 @@ static void sync_track_v(bm_app *a, const bm_track_model *t)
                       t->source == BM_SOURCE_TAKE ? 1.0f : 0.0f);
     push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_REC_ARM, 0, t->rec_arm ? 1.0f : 0.0f);
     for (uint32_t b = 0; b < a->model.n_buses; b++) {
+        if (a->model.buses[b].role == BM_BUS_ROLE_GROUP) continue;   /* takes no sends */
         uint8_t bs = (uint8_t)a->model.buses[b].slot;
         push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND, bs, t->sends[bs].level_db);
         push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND_PRE, bs,
                           t->sends[bs].pre_fader ? 1.0f : 0.0f);
     }
+    sync_output_v(a, t);
 }
 
 static void sync_track_gone_v(bm_app *a, uint16_t slot)
@@ -370,7 +387,7 @@ static void sync_bus_v(bm_app *a, uint16_t slot, const bm_bus_model *b)
     m.type = BM_CTL_BUS_CONFIG;
     m.strip_kind = BM_STRIP_BUS;
     m.strip = slot;
-    m.value.u = b ? 1u : 0u;
+    m.value.u = !b ? 0u : b->role == BM_BUS_ROLE_GROUP ? BM_BUS_CONFIG_GROUP : BM_BUS_CONFIG_BUS;
     push_v(a, &m);
     if (!b) return;
     push_param_v(a, BM_STRIP_BUS, slot, BM_PARAM_GAIN, 0, b->gain_db);
@@ -1661,7 +1678,8 @@ static bool target_exists(const bm_app *a, const bm_midi_mapping *mp)
                             ? bm_model_find_track(&a->model, mp->strip_id)
                             : bm_model_find_bus(&a->model, mp->strip_id)) >= 0;
     const bool send = mp->param == BM_PARAM_SEND || mp->param == BM_PARAM_SEND_PRE;
-    return strip && (!send || bm_model_find_bus_slot(&a->model, mp->index) >= 0);
+    return strip && (!send || (bm_model_find_bus_slot(&a->model, mp->index) >= 0 &&
+                               !bm_model_slot_is_group(&a->model, mp->index)));
 }
 
 static void arm_learn_locked(bm_app *a, const bm_midi_mapping *target)
@@ -2132,16 +2150,23 @@ int bm_app_bus_add(bm_app *a, const char *name, uint32_t *id_out)
     return rc;
 }
 
-int bm_app_bus_remove(bm_app *a, uint32_t id)
+/* A bus or a group goes (only a group if `group_only`).  The members of a
+ * group go to the master: their tracks and recordings stay as they are. */
+static int bus_remove(bm_app *a, uint32_t id, bool group_only)
 {
     int rc = structure_begin(a);
     if (rc == BM_OK) {
         int i = bm_model_find_bus(&a->model, id);
         if (i < 0) {
             rc = BM_ERR_NOT_FOUND;
+        } else if (group_only && a->model.buses[i].role != BM_BUS_ROLE_GROUP) {
+            rc = BM_ERR_INVALID;
         } else {
             uint16_t slot = a->model.buses[i].slot;
             uint32_t maps = a->model.n_mappings;
+            bool member[BM_MAX_TRACKS] = { false };
+            for (uint32_t t = 0; t < a->model.n_tracks; t++)
+                member[t] = a->model.tracks[t].group_id == id;
             bm_model_remove_bus(&a->model, id);
             /* The take's sends to it are not those to the next bus here. */
             for (uint32_t t = 0; t < BM_MAX_TRACKS; t++)
@@ -2152,6 +2177,8 @@ int bm_app_bus_remove(bm_app *a, uint32_t id)
                     push_param_v(a, BM_STRIP_TRACK, a->model.tracks[t].slot, BM_PARAM_SEND,
                                       (uint8_t)slot, BM_GAIN_MIN_DB);
                 sync_bus_v(a, slot, NULL);
+                for (uint32_t t = 0; t < a->model.n_tracks; t++)
+                    if (member[t]) sync_output_v(a, &a->model.tracks[t]);
                 group_end_v(a);
             }
             strips_changed_locked(a);
@@ -2161,6 +2188,11 @@ int bm_app_bus_remove(bm_app *a, uint32_t id)
     }
     structure_end(a);
     return rc;
+}
+
+int bm_app_bus_remove(bm_app *a, uint32_t id)
+{
+    return bus_remove(a, id, false);
 }
 
 int bm_app_bus_rename(bm_app *a, uint32_t id, const char *name)
@@ -2179,6 +2211,87 @@ int bm_app_bus_rename(bm_app *a, uint32_t id, const char *name)
     }
     structure_end(a);
     return rc;
+}
+
+/* ------------------------------------------------------------------------
+ * Groups (bm_app.h): buses with BM_BUS_ROLE_GROUP that the main outputs of
+ * their member tracks feed.  Changes of structure like the strips'.
+ * --------------------------------------------------------------------- */
+
+/* Every id is a track of the model.  Both locks are held. */
+static int check_tracks_locked(const bm_app *a, const uint32_t *ids, uint32_t n)
+{
+    if (n && !ids) return BM_ERR_INVALID;
+    for (uint32_t i = 0; i < n; i++)
+        if (bm_model_find_track(&a->model, ids[i]) < 0) return BM_ERR_NOT_FOUND;
+    return BM_OK;
+}
+
+/* Routes the tracks to the group (0 = the master), model and realtime side;
+ * returns how many of them moved.  Their ids are checked. */
+static uint32_t route_tracks_locked(bm_app *a, uint32_t group_id, const uint32_t *ids, uint32_t n)
+{
+    uint32_t moved = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const int t = bm_model_find_track(&a->model, ids[i]);
+        if (a->model.tracks[t].group_id == group_id) continue;
+        bm_model_set_group(&a->model, ids[i], group_id);
+        if (a->running) sync_output_v(a, &a->model.tracks[t]);
+        moved++;
+    }
+    return moved;
+}
+
+int bm_app_group_create(bm_app *a, const char *name, const uint32_t *track_ids, uint32_t n,
+                        uint32_t *id_out)
+{
+    int rc = structure_begin(a);
+    if (rc == BM_OK) rc = check_tracks_locked(a, track_ids, n);
+    if (rc == BM_OK) {
+        const int i = bm_model_add_group(&a->model, name);
+        if (i < 0) {
+            rc = i;
+        } else {
+            const bm_bus_model *b = &a->model.buses[i];
+            if (id_out) *id_out = b->id;
+            /* The group with its values, then its members: one block. */
+            group_begin_v(a);
+            if (a->running) sync_bus_v(a, b->slot, b);
+            route_tracks_locked(a, b->id, track_ids, n);
+            group_end_v(a);
+            strips_changed_locked(a);
+            emit_type_locked(a, BM_APP_EVT_STATE);
+        }
+    }
+    structure_end(a);
+    return rc;
+}
+
+int bm_app_group_assign(bm_app *a, uint32_t group_id, const uint32_t *track_ids, uint32_t n)
+{
+    int rc = structure_begin(a);
+    if (rc == BM_OK && group_id != 0) {
+        const int g = bm_model_find_bus(&a->model, group_id);
+        if (g < 0) rc = BM_ERR_NOT_FOUND;
+        else if (a->model.buses[g].role != BM_BUS_ROLE_GROUP) rc = BM_ERR_INVALID;
+    }
+    if (rc == BM_OK) rc = check_tracks_locked(a, track_ids, n);
+    if (rc == BM_OK) {
+        group_begin_v(a);
+        const uint32_t moved = route_tracks_locked(a, group_id, track_ids, n);
+        group_end_v(a);
+        if (moved) {
+            a->model.revision++;
+            emit_type_locked(a, BM_APP_EVT_STATE);
+        }
+    }
+    structure_end(a);
+    return rc;
+}
+
+int bm_app_group_remove(bm_app *a, uint32_t group_id)
+{
+    return bus_remove(a, group_id, true);
 }
 
 /* ------------------------------------------------------------------------
@@ -2220,6 +2333,7 @@ static int locate_send(const bm_app *a, bm_param param, uint32_t bus_id, uint8_t
     if (param != BM_PARAM_SEND && param != BM_PARAM_SEND_PRE) return BM_OK;
     int b = bm_model_find_bus(&a->model, bus_id);
     if (b < 0) return BM_ERR_NOT_FOUND;
+    if (a->model.buses[b].role == BM_BUS_ROLE_GROUP) return BM_ERR_INVALID;   /* no sends */
     *slot = (uint8_t)a->model.buses[b].slot;
     return BM_OK;
 }

@@ -146,9 +146,60 @@ int bm_model_remove_bus(bm_model *m, uint32_t id)
     for (uint32_t t = 0; t < m->n_tracks; t++) {
         m->tracks[t].sends[slot].level_db = BM_GAIN_MIN_DB;
         m->tracks[t].sends[slot].pre_fader = false;
+        if (m->tracks[t].group_id == id) m->tracks[t].group_id = 0;   /* its members */
     }
     m->revision++;
     return BM_OK;
+}
+
+/* ------------------------------------------------------------------------
+ * Groups
+ * --------------------------------------------------------------------- */
+
+int bm_model_add_group(bm_model *m, const char *name)
+{
+    uint32_t groups = 0;
+    for (uint32_t i = 0; i < m->n_buses; i++) groups += m->buses[i].role == BM_BUS_ROLE_GROUP;
+    const int i = bm_model_add_bus(m, name);
+    if (i < 0) return i;
+    bm_bus_model *b = &m->buses[i];
+    b->role = BM_BUS_ROLE_GROUP;
+    if (!name || !*name) snprintf(b->name, sizeof b->name, "Group %u", (unsigned)(groups + 1));
+    return i;
+}
+
+bool bm_model_slot_is_group(const bm_model *m, uint16_t bus_slot)
+{
+    const int b = bm_model_find_bus_slot(m, bus_slot);
+    return b >= 0 && m->buses[b].role == BM_BUS_ROLE_GROUP;
+}
+
+int bm_model_set_group(bm_model *m, uint32_t track_id, uint32_t group_id)
+{
+    const int t = bm_model_find_track(m, track_id);
+    if (t < 0) return BM_ERR_NOT_FOUND;
+    if (group_id != 0) {
+        const int b = bm_model_find_bus(m, group_id);
+        if (b < 0) return BM_ERR_NOT_FOUND;
+        if (m->buses[b].role != BM_BUS_ROLE_GROUP) return BM_ERR_INVALID;
+    }
+    m->tracks[t].group_id = group_id;
+    return BM_OK;
+}
+
+int bm_model_track_group(const bm_model *m, const bm_track_model *t)
+{
+    if (t->group_id == 0) return -1;
+    const int b = bm_model_find_bus(m, t->group_id);
+    return b >= 0 && m->buses[b].role == BM_BUS_ROLE_GROUP ? b : -1;
+}
+
+uint32_t bm_model_group_size(const bm_model *m, uint32_t bus_index)
+{
+    if (bus_index >= m->n_buses || m->buses[bus_index].role != BM_BUS_ROLE_GROUP) return 0;
+    uint32_t n = 0;
+    for (uint32_t t = 0; t < m->n_tracks; t++) n += m->tracks[t].group_id == m->buses[bus_index].id;
+    return n;
 }
 
 bool bm_param_applies(bm_strip_kind kind, bm_param param)
@@ -227,7 +278,8 @@ static int access_param(bm_model *m, bm_strip_kind kind, uint32_t idx, bm_param 
         break;
     case BM_PARAM_SEND:
     case BM_PARAM_SEND_PRE:
-        if (send_slot >= BM_MAX_BUSES || bm_model_find_bus_slot(m, (uint16_t)send_slot) < 0)
+        if (send_slot >= BM_MAX_BUSES || bm_model_find_bus_slot(m, (uint16_t)send_slot) < 0 ||
+            bm_model_slot_is_group(m, (uint16_t)send_slot))
             return BM_ERR_INVALID;
         if (param == BM_PARAM_SEND) BM_ACCESS_F(t->sends[send_slot].level_db);
         else BM_ACCESS_B(t->sends[send_slot].pre_fader);

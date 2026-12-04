@@ -13,8 +13,8 @@
  *     take's last BM_PLAYBACK_TAIL_MS faded with the same functions
  *     (bm_playback_fade_cuts, _fade_tail);
  *   - through a mixer of its own (bm_mixer.h) configured from the model:
- *     the tracks, the buses, sends, pre/post, to_master, fader, pan, mute
- *     and solo;
+ *     the tracks, the buses, the groups and their members, sends,
+ *     pre/post, to_master, fader, pan, mute and solo;
  *   - every automatable parameter has, as in the engine (rt_auto in
  *     src/engine/engine.c): when its lane is muted, the model's value;
  *     else, when the take's mix has an edit for it, the edit; else, when
@@ -40,9 +40,11 @@
  * their automation, edits and lane mutes).  So the stem of a track is
  * silent while another track or a bus is soloed, and a soloed track is
  * heard even when it is muted (section 5.1).  It does not go through the
- * buses (its sends are left out), nor through the master's fader and mute,
- * and its to_master switch does not matter: the stems of the tracks that
- * go to the master add up to the master's direct part before its fader.
+ * buses (its sends are left out), nor through its group's fader, balance,
+ * mute and inserts (a soloed group still solos it), nor through the
+ * master's fader and mute, and its to_master switch does not matter: the
+ * stems of the tracks that go to the master add up to the master's direct
+ * part before its fader, those of a group's members to the group's input.
  *
  * Deterministic: the same spec over the same files gives the same bits,
  * however the caller cuts it into reads.  No thread of its own, no global

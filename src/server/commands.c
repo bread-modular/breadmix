@@ -156,6 +156,9 @@ static int explain_target(cmd *k, int rc)
                        (unsigned)k->strip_id);
     if (rc == BM_ERR_INVALID && k->kind == BM_STRIP_TRACK && k->param == BM_PARAM_SOURCE)
         return explain(k, rc, "the source follows the selected take (take.select)");
+    if (rc == BM_ERR_INVALID && bm_param_is_send(k->param) && k->kind == BM_STRIP_TRACK)
+        return explain(k, rc, "bus %u is a group: tracks join it with group_assign, they do "
+                              "not send to it", (unsigned)k->bus_id);
     if (rc == BM_ERR_INVALID)
         return explain(k, rc, "a %s has no \"%s\"", bm_strip_kind_name((uint8_t)k->kind),
                        bm_param_name((uint8_t)k->param));
@@ -370,6 +373,95 @@ static int cmd_bus_set(cmd *k)
     if (rc == BM_OK) rc = get_name(k, name);
     if (rc == BM_OK && !name[0]) rc = explain(k, BM_ERR_INVALID, "a name must not be empty");
     return rc != BM_OK ? rc : explain_strip(k, bm_app_bus_rename(k->s->app, id, name), "bus", id);
+}
+
+/* ------------------------------------------------------------------------
+ * 5.2.1 Groups
+ * --------------------------------------------------------------------- */
+
+/* "tracks": an array of track ids, up to BM_MAX_TRACKS of them (it may
+ * repeat one).  Absent: none, when `optional`. */
+static int get_track_list(cmd *k, bool optional, uint32_t ids[BM_MAX_TRACKS], uint32_t *n)
+{
+    const bm_json *list = bm_json_get(k->msg, "tracks");
+    *n = 0;
+    if (!list) return optional ? BM_OK : explain(k, CMD_BAD_REQUEST, "\"tracks\" is missing");
+    if (bm_json_typeof(list) != BM_JSON_ARRAY)
+        return explain(k, CMD_BAD_REQUEST, "\"tracks\" must be an array of track ids");
+    if (bm_json_len(list) > BM_MAX_TRACKS)
+        return explain(k, BM_ERR_INVALID, "\"tracks\" names more than %u tracks", BM_MAX_TRACKS);
+    for (size_t i = 0; i < bm_json_len(list); i++) {
+        const bm_json *v = bm_json_at(list, i);
+        const double d = bm_json_num(v, (double)NAN);
+        int64_t id;
+        if (bm_json_typeof(v) != BM_JSON_NUMBER || !(d == floor(d)))
+            return explain(k, CMD_BAD_REQUEST, "\"tracks\" must be an array of track ids");
+        if (!bm_json_int(v, 1, UINT32_MAX, &id))
+            return explain(k, BM_ERR_NOT_FOUND, "there is no such track");
+        ids[(*n)++] = (uint32_t)id;
+    }
+    return BM_OK;
+}
+
+static int explain_group(cmd *k, int rc, uint32_t id)
+{
+    if (rc == BM_ERR_NOT_FOUND && id)
+        return explain(k, rc, "no group with id %u, or one of the tracks is not there", (unsigned)id);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "one of the tracks is not there");
+    if (rc == BM_ERR_INVALID && id) return explain(k, rc, "bus %u is not a group", (unsigned)id);
+    if (rc == BM_ERR_FULL) return explain(k, rc, "no more groups or buses (%u in all)", BM_MAX_BUSES);
+    return explain_strip(k, rc, "group", id);
+}
+
+static int cmd_group_create(cmd *k)
+{
+    char name[BM_NAME_LEN];
+    uint32_t ids[BM_MAX_TRACKS], n;
+    int rc = get_name(k, name);
+    if (rc == BM_OK) rc = get_track_list(k, true, ids, &n);
+    if (rc != BM_OK) return rc;
+    return explain_group(k, bm_app_group_create(k->s->app, name, ids, n, &k->id), 0);
+}
+
+static int cmd_group_assign(cmd *k)
+{
+    uint32_t group = 0, ids[BM_MAX_TRACKS], n;
+    const bm_json *g = bm_json_get(k->msg, "group_id");
+    int rc = g && bm_json_typeof(g) == BM_JSON_NULL ? BM_OK      /* null, as 0: the master */
+                                                     : get_id(k, "group_id", &group);
+    if (rc == BM_OK) rc = get_track_list(k, false, ids, &n);
+    if (rc != BM_OK) return rc;
+    return explain_group(k, bm_app_group_assign(k->s->app, group, ids, n), group);
+}
+
+static int cmd_group_remove(cmd *k)
+{
+    uint32_t id;
+    int rc = get_id(k, "id", &id);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_group_remove(k->s->app, id);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "no group with id %u", (unsigned)id);
+    return explain_group(k, rc, id);
+}
+
+/* A group's name; bus.set does the same. */
+static int cmd_group_set(cmd *k)
+{
+    uint32_t id;
+    char name[BM_NAME_LEN];
+    int rc = get_id(k, "id", &id);
+    if (rc == BM_OK && !bm_json_get(k->msg, "name"))
+        rc = explain(k, CMD_BAD_REQUEST, "\"name\" is missing");
+    if (rc == BM_OK) rc = get_name(k, name);
+    if (rc == BM_OK && !name[0]) rc = explain(k, BM_ERR_INVALID, "a name must not be empty");
+    if (rc != BM_OK) return rc;
+    bm_app_get_model(k->s->app, k->s->model);
+    const int b = bm_model_find_bus(k->s->model, id);
+    if (b < 0) return explain(k, BM_ERR_NOT_FOUND, "no group with id %u", (unsigned)id);
+    if (k->s->model->buses[b].role != BM_BUS_ROLE_GROUP) return explain_group(k, BM_ERR_INVALID, id);
+    rc = bm_app_bus_rename(k->s->app, id, name);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "no group with id %u", (unsigned)id);
+    return explain_group(k, rc, id);
 }
 
 /* ------------------------------------------------------------------------
@@ -996,6 +1088,14 @@ static const struct {
     { "bus.add", cmd_bus_add },
     { "bus.remove", cmd_bus_remove },
     { "bus.set", cmd_bus_set },
+    { "group_create", cmd_group_create },
+    { "group_assign", cmd_group_assign },
+    { "group_remove", cmd_group_remove },
+    { "group_set", cmd_group_set },
+    { "group.create", cmd_group_create },   /* the same, spelt like the other ops */
+    { "group.assign", cmd_group_assign },
+    { "group.remove", cmd_group_remove },
+    { "group.set", cmd_group_set },
     { "devices.get", cmd_devices_get },
     { "engine.set", cmd_engine_set },
     { "engine.start", cmd_engine_start },

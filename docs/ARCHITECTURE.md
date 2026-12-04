@@ -24,6 +24,10 @@ development machine).
 - **Buses.** Sends feed virtual stereo buses (2 by default, up to 8); send *k*
   of every track feeds bus *k*. Buses have a fader, balance, mute and solo and
   feed the one **master**, which goes to two outputs of the clock-master card.
+- **Groups.** A group is a bus with the role *group*: nothing sends to it,
+  and the tracks that are its members send it their main output in place of
+  the master (section 5.3). Flat (no group in a group), membership by track
+  id, sharing the 8 bus slots.
 - **Live mode.** The inputs are heard through the mixer in real time.
 - **Several sound cards for input.** One card is the clock master and drives
   the outputs. Every other card's input goes through our drift-correcting
@@ -130,11 +134,12 @@ them.
 ## 5. The mixer graph
 
 ```
- track:   source ─> [inserts] ─┬─> direct gate ─> fader ─> pan ─┬─> to_master ─> master sum
+ track:   source ─> [inserts] ─┬─> direct gate ─> fader ─> pan ─┬─> to_master ─> master sum, or its group's sum
                                │                                └─> send k, post-fader ─> send gate k ─┐
                                └─> send k, pre-fader (centre pan) ──────────────────> send gate k ─────┤
                                                                                                        ▼
  bus k:   sum of sends k ─> [inserts] ─> bus gate ─> fader ─> balance ─────────────────────────> master sum
+ group g: sum of its members' outputs ─> [inserts] ─> bus gate ─> fader ─> balance ──────────> master sum
  master:  sum ─> [inserts] ─> mute ─> fader ─> out_left, out_right
 ```
 
@@ -160,8 +165,9 @@ a level. The mixer (`src/mixer/mixer.c`, phase b) implements exactly this:
   after the inserts, before the fader, at centre pan: a mono track at −3 dB
   to both sides, a stereo track left to left and right to right at unity.
   Both kinds pass the send gate, so a muted track sends nothing.
-- **`to_master`** (default on): the track's own post-fader output feeds the
-  master. Switched off, the track reaches the master only through buses.
+- **`to_master`** (default on): the track's own post-fader output (its *main
+  output*) feeds the master, or its group (5.3). Switched off, the track
+  reaches the master only through buses.
 - **Mute** closes every gate of its strip: a muted track's direct output and
   all its sends (pre-fader ones too), a muted bus's output, the master's
   output, unless the strip itself is soloed: its own solo overrides its
@@ -216,22 +222,27 @@ engineer expects to hear from it, and nothing else is heard.
   sends to (its reverb stays with it).
 - Soloing a **bus** means: this bus, with everything that feeds it. The dry
   tracks are not heard, only what they send to that bus.
+- Soloing a **group** (5.3) means: the group, and each of its members as if
+  it were soloed, with every bus it sends to. A member that is muted stays
+  muted.
 
 The exact rules. *Soloed* means the solo switch is on and the strip is
-switched on (a strip that is removed stops soloing). *Solo is active* when
-at least one track or bus is soloed.
+switched on (a strip that is removed stops soloing); a track is also soloed
+when its group is. *Solo is active* when at least one track or bus (a group
+included) is soloed.
 
 | Gate | Solo not active | Solo active |
 |---|---|---|
-| track *t* direct (to the master) | open | open if *t* is soloed |
+| track *t* direct (to the master or its group) | open | open if *t* is soloed |
 | send of track *t* to bus *k* (pre- or post-fader) | open | open if *t* is soloed or *k* is soloed |
-| bus *k* output | open | open if *k* is soloed or any track is soloed |
+| bus *k* output (a group's too) | open | open if *k* is soloed or any track is soloed |
 
 and in every case a gate is closed while its strip is **muted** and not
 soloed (the track for the first two rows, the bus for the third). A strip's
 own solo overrides its mute: a muted strip that is soloed is heard, as if it
 were not muted, and silences the others; when its solo is cleared its mute
-holds again. The master has no solo.
+holds again. A group's solo does not override a member's mute: only the
+member's own switch does. The master has no solo.
 
 What follows from the table:
 
@@ -242,6 +253,8 @@ What follows from the table:
 | bus 1 | bus 1 carrying the sends of all (unmuted) tracks. No direct track output, no other bus. |
 | buses 1 and 2 | both buses with all their sends; no direct track output |
 | track A and bus 1 | A direct; A through every bus it sends to; every other track's send to bus 1 |
+| group G | G with all its (unmuted) members; each member through every bus it sends to. No other track. |
+| a member A of group G | A through G (G carries nothing else) and through every bus it sends to |
 
 Solo changes what is heard, never what is recorded (the tap is before the
 mixer). The solo switches themselves are automated like the faders.
@@ -272,6 +285,47 @@ mixer). The solo switches themselves are automated like the faders.
   frame, in the order they were handed over. The mix therefore does not
   depend on the block size: the same changes at the same frames give the
   same output samples, bit for bit, at any block size.
+
+### 5.3 Groups
+
+A group is a bus slot with the role *group* (`BM_BUS_ROLE_GROUP` in
+`bm_model.h`, `BM_BUS_CONFIG_GROUP` in `BM_CTL_BUS_CONFIG`). Everything of a
+bus holds for it: fader, balance, mute, solo, insert chain, meters,
+automation (as `BM_STRIP_BUS` with its id), MIDI learn. What differs is what
+feeds it.
+
+- **Members.** A track's `group_id` names the group its *main output* (after
+  the direct gate, the fader and the pan, switched by `to_master`) goes to;
+  0 is the master. That output goes to one place: the group *instead* of the
+  master, never both, so a grouped track is heard once. Membership is by
+  track id: it does not depend on the order of the strips on the page.
+- **Sends stay.** A member's sends to buses are what they were: its reverb
+  send does not go through the group. Nothing sends to a group: a send to a
+  group's slot is refused by the model and `bm_app` (`BM_ERR_INVALID`) and
+  ignored by the mixer; `state` lists no such send.
+- **Flat.** A group is never in a group and never sends anywhere but the
+  master. The mixer mixes every track before any bus, so a group's sum is
+  complete when it is processed; there is no ordering problem and no
+  sidechain from one strip to another.
+- **Moving a track** in, out or between groups (`BM_CTL_TRACK_OUTPUT`) is a
+  crossover: the old place's switch ramps down while the new one's ramps
+  up, in 20 ms like `to_master`. The track's source, takes, values and sends
+  are not touched. A group that is removed fades out like a bus while its
+  members cross over to the master (10 ms); the mixer lets them go itself,
+  and `bm_app` routes them there in the same block. A bus slot that changes
+  its role in place (an undo can do that) forgets its sends, or lets its
+  members go.
+- **Mute** of a group closes its own output, as a bus's mute does: its
+  members' sends go on. **Solo**: 5.1.
+- **Structure.** Creating, assigning and ungrouping are changes of structure
+  (not while recording, undo and redo, a `state`), and so is the removal of
+  a member track. Ids are never reused. Groups and buses share
+  `BM_MAX_BUSES`.
+- **Takes** are recorded dry and before the mixer, as always; a take plays
+  through the groups the session has now, like through its inserts. Groups
+  are not automated; their faders, pans, mutes and solos are, as a bus's.
+- **The renderer** (exports, section 19) configures the same groups. A
+  member's stem is its own output as it enters its group.
 
 ## 6. The clock model
 
@@ -1114,6 +1168,18 @@ Taken in phase f (MIDI and automation):
     for each: a session with constant movement on 51 parameters writes 5 % of
     the size of its audio.
 
+Taken with groups:
+
+23. **A group is a bus with a role**, not a new kind of strip: the realtime
+    tables, the meters, the automation, MIDI, the take's mix and the
+    protocol's `t: "bus"` serve it unchanged. Its members' main outputs feed
+    it in place of the master; it takes no sends.
+24. **Group mute is a bus mute; group solo solos the members** (5.1, 5.3):
+    muting a group leaves its members' sends (their reverb) on, as on a
+    console; soloing it is soloing its members, with their reverb.
+25. **Flat and by id.** No group in a group, no sidechain; membership is
+    stored per track as a group id, independent of the page's layout.
+
 ## 18. The arrangement view (phase i)
 
 `bm_arrange.h`; formats in SESSION_FORMAT.md 11, routes in PROTOCOL.md 9.
@@ -1210,9 +1276,11 @@ messages in PROTOCOL.md 10, files in SESSION_FORMAT.md 13.
   when `src/render/` is in the tree (`-DBM_HAVE_RENDER`). Tests of the export
   give their own `bm_export_source`, so neither waits for the other.
 - **Stems.** A track's stem is its own post-fader, post-pan output as it
-  reaches the master directly, gated by mute and solo exactly as in the mix
-  (a track silenced by another's solo is silent; a soloed track is heard).
-  Its sends, the buses and the master fader are not in it. The stems of the
-  tracks that feed the master sum to the master's direct part before its
-  fader.
+  reaches the master directly (or its group: 5.3), gated by mute and solo
+  exactly as in the mix (a track silenced by another's solo is silent; a
+  soloed track is heard, and so is a member of a soloed group). Its sends,
+  the buses, its group's fader, balance, mute and inserts and the master
+  fader are not in it. The stems of the tracks that feed the master sum to
+  the master's direct part before its fader; those of a group's members to
+  the group's input. Groups have no stem of their own, as buses do not.
 

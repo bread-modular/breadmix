@@ -6,9 +6,10 @@
  *
  * Coefficients.  Every path a signal can take has one gain coefficient:
  * track side -> its post-fader output (2 per track), that output -> the
- * master (1), track side -> bus k side (2 per send), bus side -> master
- * (2 per bus), master (1).  A coefficient is the product of everything on
- * its path (gate x fader x pan x send level ...), computed from the
+ * master (1) and -> group k (1 per group slot), track side -> bus k side
+ * (2 per send), bus side -> master (2 per bus), master (1).  A
+ * coefficient is the product of everything on its path (gate x fader x
+ * pan x send level ...), computed from the
  * parameter values whenever one of them changes; nothing is ever updated
  * incrementally, so nothing can drift.  The audio only ever sees a
  * coefficient through its ramp.
@@ -28,11 +29,20 @@
  * every ramp (coef_set floors where a restarted ramp starts), so on a
  * ramp it is at least COEF_FLOOR / (ramp length).  Between two sane()
  * points a signal is multiplied by at most two coefficients (a track's
- * output gain and its switch to the master), and
+ * output gain and its switch to the master or to its group), and
  * FLOOR x COEF_FLOOR / (longest ramp) / (longest ramp) is far above the
  * smallest normal float, so no operation in here can produce or meet a
  * denormal, on any CPU, without touching the floating-point mode.  The
  * meters floor the value before squaring it for the same reason.
+ *
+ * Groups.  A bus slot may be a group: nothing sends to it, and the tracks
+ * routed to it (BM_CTL_TRACK_OUTPUT) add their post-fader output there
+ * instead of to the master, through one switch coefficient per group slot
+ * (to_grp), so that a change of place crosses over on a ramp.  Groups are
+ * flat: all tracks are mixed before any bus, so a group's sum is complete
+ * when it is processed.  `group` of a track is NO_GROUP or the slot of a
+ * group that is on: a group that goes or stops being one lets its members
+ * go to the master at once.
  *
  * Everything below bm_mixer_rt_* runs on the audio thread: no locks, no
  * allocation, no system calls.
@@ -52,6 +62,8 @@
 #define PI_4       0.78539816339744830962
 
 enum { ST_OFF = 0, ST_ON = 1, ST_CLOSING = 2 };
+
+#define NO_GROUP 0xFFu                 /* track.group: the master */
 
 /* ------------------------------------------------------------------------
  * A smoothed gain coefficient
@@ -338,10 +350,12 @@ static void meter_take(meter *mt, double inv_frames, float *peak, float *rms, ui
 typedef struct track {
     uint8_t  state;                    /* ST_* */
     uint8_t  channels;                 /* 1 or 2 */
+    uint8_t  group;                    /* bus slot of its group, or NO_GROUP */
     bool     mute, solo, to_master;
     bool     send_pre[BM_MAX_BUSES];
     bool     moving;                   /* any coefficient is on a ramp */
     uint32_t send_live;                /* bit k: something reaches bus k */
+    uint32_t grp_live;                 /* bit k: its output reaches group k */
     /* the parameters as linear gains */
     float    pan;                      /* the position, for a change of channels */
     float    fader, pan_l, pan_r;
@@ -349,6 +363,7 @@ typedef struct track {
     /* the paths */
     coef     dir[2];                   /* source side -> post-fader output */
     coef     to_mst;                   /* post-fader output -> master sum */
+    coef     to_grp[BM_MAX_BUSES];     /* post-fader output -> group k's sum */
     coef     send[BM_MAX_BUSES][2];    /* source side -> bus side */
     bm_insert_chain chain;
     meter    in[2], out[2];
@@ -356,6 +371,7 @@ typedef struct track {
 
 typedef struct bus {
     uint8_t state;
+    bool    group;                     /* a group: fed by its members, not by sends */
     bool    mute, solo;
     bool    moving;
     float   fader, bal_l, bal_r;
@@ -378,6 +394,7 @@ struct bm_mixer {
         meter mt[2];
     } mst;
 
+    /* any_track_solo: a track that is soloed, or in a group that is */
     bool     any_track_solo, any_bus_solo;
     uint32_t bus_mask;                 /* bit k: bus k is not ST_OFF */
 
@@ -432,35 +449,62 @@ static bool chain_active(const bm_insert_chain *c)
 
 /* ---- coefficients from parameters ------------------------------------- */
 
+/* Whether the track is soloed for the solo rules: by its own switch or by
+ * its group's (a soloed group solos its members). */
+static inline bool track_soloed(const bm_mixer *m, const track *t)
+{
+    return t->solo || (t->group != NO_GROUP && m->bus[t->group].solo);
+}
+
 static void track_update(bm_mixer *m, track *t, int32_t len)
 {
     const bool on = t->state == ST_ON;
     const bool any_solo = m->any_track_solo || m->any_bus_solo;
+    const bool soloed = track_soloed(m, t);
     /* A strip's own solo overrides its mute: soloed, it is heard; unsoloed,
-     * the mute holds again. */
+     * the mute holds again.  Its group's solo does not unmute it. */
     const bool open = on && (!t->mute || t->solo);
-    const float direct = (open && (!any_solo || t->solo)) ? t->fader : 0.0f;
+    const float direct = (open && (!any_solo || soloed)) ? t->fader : 0.0f;
     bool moving = false;
 
-    /* The switch to the master, alone: a strip that comes or goes fades on
-     * `dir`.  While nothing comes out of the strip (new, muted, fader off)
-     * the switch is thrown unheard; ramping it would let a strip that is
-     * just fading in be heard through a switch that is on its way to off. */
-    const float to_mst = t->to_master ? 1.0f : 0.0f;
-    if (coef_now(&t->dir[0]) == 0.0f && coef_now(&t->dir[1]) == 0.0f) {
+    /* The switches to the master and to the groups, alone: a strip that
+     * comes or goes fades on `dir`.  While nothing comes out of the strip
+     * (new, muted, fader off) they are thrown unheard; ramping them would
+     * let a strip that is just fading in be heard through a switch that is
+     * on its way to off.  The output goes to one place: from one to the
+     * other it crosses over on the ramps. */
+    const float main_on = t->to_master ? 1.0f : 0.0f;
+    const float to_mst = t->group == NO_GROUP ? main_on : 0.0f;
+    const bool quiet = coef_now(&t->dir[0]) == 0.0f && coef_now(&t->dir[1]) == 0.0f;
+    if (quiet) {
         memset(&t->to_mst, 0, sizeof t->to_mst);
         t->to_mst.target = to_mst;
     } else {
         moving |= coef_set(&t->to_mst, to_mst, len);
     }
+    uint32_t glive = 0;
+    for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
+        coef *g = &t->to_grp[k];
+        const float want = t->group == k ? main_on : 0.0f;
+        if (quiet || m->bus[k].state == ST_OFF) {
+            memset(g, 0, sizeof *g);
+            g->target = m->bus[k].state == ST_OFF ? 0.0f : want;
+        } else {
+            moving |= coef_set(g, want, len);
+        }
+        if (!coef_silent(g)) glive |= 1u << k;
+    }
+    t->grp_live = glive;
     moving |= coef_set(&t->dir[0], coef_floor(direct * t->pan_l), len);
     moving |= coef_set(&t->dir[1], coef_floor(direct * t->pan_r), len);
 
     uint32_t live = 0;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
-        /* A bus that is fading out keeps its sends: it fades by itself. */
+        /* A bus that is fading out keeps its sends: it fades by itself.
+         * Nothing is sent to a group. */
         const bus *b = &m->bus[k];
-        const bool pass = open && b->state != ST_OFF && (!any_solo || t->solo || b->solo);
+        const bool pass = open && b->state != ST_OFF && !b->group &&
+                          (!any_solo || soloed || b->solo);
         const float s = pass ? t->send_gain[k] : 0.0f;
         float l, r;
         if (t->send_pre[k]) {
@@ -514,7 +558,7 @@ static void solo_refresh(bm_mixer *m)
 {
     bool ts = false, bs = false;
     for (uint32_t i = 0; i < BM_MAX_TRACKS; i++)
-        ts |= m->trk[i].state == ST_ON && m->trk[i].solo;
+        ts |= m->trk[i].state == ST_ON && track_soloed(m, &m->trk[i]);
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
         bs |= m->bus[k].state == ST_ON && m->bus[k].solo;
     m->any_track_solo = ts;
@@ -527,6 +571,7 @@ static void track_defaults(track *t)
 {
     t->mute = t->solo = false;
     t->to_master = true;
+    t->group = NO_GROUP;
     t->fader = 1.0f;
     t->pan = 0.0f;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
@@ -542,7 +587,7 @@ static void track_config(bm_mixer *m, uint32_t slot, uint32_t channels)
 
     if (channels == 0) {
         if (t->state != ST_ON) return;
-        const bool was_solo = t->solo;
+        const bool was_solo = track_soloed(m, t);
         t->state = ST_CLOSING;
         t->solo = false;
         if (was_solo) {
@@ -580,13 +625,32 @@ static void bus_forget_sends(bm_mixer *m, uint32_t slot)
     }
 }
 
-static void bus_config(bm_mixer *m, uint32_t slot, bool on)
+/* A group that goes, or stops being one: its members go to the master. */
+static void group_release(bm_mixer *m, uint32_t slot)
+{
+    for (uint32_t i = 0; i < BM_MAX_TRACKS; i++)
+        if (m->trk[i].group == slot) m->trk[i].group = NO_GROUP;
+}
+
+static void bus_config(bm_mixer *m, uint32_t slot, bool on, bool group)
 {
     bus *b = &m->bus[slot];
     if (on) {
-        if (b->state == ST_ON) return;
+        if (b->state == ST_ON) {
+            if (b->group == group) return;
+            /* The same slot in another role (a restored mix): a group has
+             * no sends, a bus no members. */
+            b->group = group;
+            if (group) bus_forget_sends(m, slot);
+            else group_release(m, slot);
+            solo_refresh(m);
+            update_all(m, m->ramp_fast);
+            return;
+        }
         if (b->state == ST_CLOSING) bus_forget_sends(m, slot);   /* it never got to off */
+        group_release(m, slot);
         b->state = ST_ON;
+        b->group = group;
         b->mute = b->solo = false;
         b->fader = 1.0f;
         b->bal_l = b->bal_r = 1.0f;
@@ -598,11 +662,31 @@ static void bus_config(bm_mixer *m, uint32_t slot, bool on)
         return;
     }
     if (b->state != ST_ON) return;
-    /* Fades out on its own gain; mix_segment switches it off at the end. */
+    /* Fades out on its own gain; mix_segment switches it off at the end.
+     * The members of a group cross over to the master meanwhile. */
     b->state = ST_CLOSING;
     b->solo = false;
+    group_release(m, slot);
     solo_refresh(m);
     update_all(m, m->ramp_fast);
+}
+
+/* Where a track's main output goes (BM_CTL_TRACK_OUTPUT). */
+static void track_output(bm_mixer *m, uint32_t slot, uint32_t group)
+{
+    track *t = &m->trk[slot];
+    if (t->state != ST_ON) return;
+    const uint8_t g = group < BM_MAX_BUSES && m->bus[group].state == ST_ON && m->bus[group].group
+                          ? (uint8_t)group : (uint8_t)NO_GROUP;
+    if (t->group == g) return;
+    t->group = g;
+    /* Its own paths cross over like a switch of to_master.  A group that is
+     * soloed solos it: the others may hear of that too (their targets
+     * change; this track's are set, and its ramps go on). */
+    const bool ts = m->any_track_solo, bs = m->any_bus_solo;
+    solo_refresh(m);
+    track_update(m, t, m->ramp);
+    if (ts != m->any_track_solo || bs != m->any_bus_solo) update_all(m, m->ramp_fast);
 }
 
 /* ---- parameters -------------------------------------------------------- */
@@ -861,7 +945,12 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
         break;
 
     case BM_CTL_BUS_CONFIG:
-        if (msg->strip < BM_MAX_BUSES) bus_config(m, msg->strip, msg->value.u != 0);
+        if (msg->strip < BM_MAX_BUSES)
+            bus_config(m, msg->strip, msg->value.u != 0, msg->value.u == BM_BUS_CONFIG_GROUP);
+        break;
+
+    case BM_CTL_TRACK_OUTPUT:
+        if (msg->strip < BM_MAX_TRACKS) track_output(m, msg->strip, msg->value.u);
         break;
 
     case BM_CTL_INSERT_SET: {
@@ -896,14 +985,17 @@ static void track_advance(bm_mixer *m, track *t, uint32_t n)
     moving |= coef_advance(&t->dir[0], n);
     moving |= coef_advance(&t->dir[1], n);
     moving |= coef_advance(&t->to_mst, n);
-    uint32_t live = 0;
+    uint32_t live = 0, glive = 0;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
         coef *c = t->send[k];
         moving |= coef_advance(&c[0], n);
         moving |= coef_advance(&c[1], n);
         if (!coef_silent(&c[0]) || !coef_silent(&c[1])) live |= 1u << k;
+        moving |= coef_advance(&t->to_grp[k], n);
+        if (!coef_silent(&t->to_grp[k])) glive |= 1u << k;
     }
     t->send_live = live & m->bus_mask;
+    t->grp_live = glive & m->bus_mask;
     t->moving = moving;
 }
 
@@ -938,6 +1030,11 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
         path_set(m->tout[s], x[s], d, n);
         meter_acc(&t->out[s], m->tout[s], n);
         if (!coef_silent(&t->to_mst)) path_add(m->msum[s], m->tout[s], &t->to_mst, n);
+        for (uint32_t live = t->grp_live; live; live &= live - 1) {
+            uint32_t k = 0;
+            while (!((live >> k) & 1u)) k++;
+            path_add(m->bsum[k][s], m->tout[s], &t->to_grp[k], n);
+        }
     }
 
     for (uint32_t live = t->send_live; live; live &= live - 1) {
@@ -990,7 +1087,7 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
         track_advance(m, t, n);
         if (t->state == ST_CLOSING && !t->moving) {
             t->state = ST_OFF;          /* faded out */
-            t->send_live = 0;
+            t->send_live = t->grp_live = 0;
         }
     }
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
