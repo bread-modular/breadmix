@@ -880,6 +880,8 @@ wildcard, so nobody needs to edit it.
 | **f** MIDI, learn, automation, `.mid` (done) | `include/breadmix/bm_midi.h`, `bm_automation.h`, `src/midi/`, `src/automation/`, `src/os/linux/midi/`, `tests/test_midi*.c`, `tests/test_automation*`, `tests/os/linux/test_rawmidi*.c`, `tests/os/posix/test_automation*.c` | — (replaced) |
 | **g** playback, transport | `include/breadmix/bm_playback.h`, `bm_transport.h`, `bm_source_fade.h`, `src/playback/`, `src/transport/`, `tests/test_playback*.c`, `test_transport.c`, `test_source_fade.c`, `tests/web/transport.mjs` | — (`src/playback/playback.c` replaced the stub) |
 | **i** arrangement view | `include/breadmix/bm_arrange.h`, `src/arrange/`, `src/server/arrange_routes.c`, `web/js/{arrange,raster,tiles,timeline,mock_arrange}.js`, `tests/test_arrange*`, `tests/web/{arrange.mjs,timeline.test.js}` | — |
+| **r** offline renderer | `include/breadmix/bm_render.h`, `src/render/`, `tests/test_render*` | — |
+| **x** export | `include/breadmix/bm_export.h`, `src/export/`, `src/server/export_routes.c`, `tests/test_export*` | — |
 | **h** integration, soak | `src/engine/`, `src/daemon/`, `include/breadmix/bm_engine.h`, `bm_app.h`, `tests/test_engine.c`, `tests/test_app.c`, `tests/test_integration*.c`, `tests/test_soak*.c`, `tools/`, and from then on the Makefile and the shared headers | — |
 
 Every phase may also write `docs/notes/<phase>-*.md` (its own notes; see
@@ -933,6 +935,8 @@ src/midi/ src/automation/                                                 [f]
 src/playback/    disk streaming, automation log reader                    [g]
 src/transport/   transport states, source fades                           [g]
 src/arrange/     peak cache, automation queries, their threads            [i]
+src/render/      offline renderer: a take's mix, as playback plays it     [r]
+src/export/      WAV / MP3 files of takes, their thread                   [x]
 src/engine/      realtime engine (engine.c), controller (app.c)           [1 → h]
 src/daemon/      breadmixd main()                                         [1 → h]
 web/             the UI page                                              [e]
@@ -951,8 +955,8 @@ its clock. Everything that changes state goes through `bm_app`. Besides
 `bm_session_list_takes` (its own module; no state involved), `bm_json`, the
 platform layer, plain file reads under the web root and under the open
 session's directory (`/api/takes/<n>/automation.mid`), the names of folders
-for the page's folder picker (`dir.list`, `src/server/dirs.c`), and `bm_arrange`
-(section 18). It never calls the
+for the page's folder picker (`dir.list`, `src/server/dirs.c`), `bm_arrange`
+(section 18) and `bm_export` (section 19). It never calls the
 engine, a backend, the mixer, the recorder, playback, MIDI or automation.
 
 What `bm_app_poll` hands it and what it broadcasts: `BM_APP_EVT_STATE` →
@@ -1061,6 +1065,8 @@ not by accident.
     Playback plays one selected take.
 11. **No take deletion, no rename and no file export in the protocol** of v1
     (deleting hours of recordings should not be one WebSocket message away).
+    Since then takes can be deleted (`take.delete`) and exported
+    (`export.start`, section 19); renaming is still out.
 12. **No lock file.** One daemon per machine is enforced by the listening
     port. This does not hold for two daemons on different ports (`--port`): see
     ROADMAP.md, "Known problems".
@@ -1144,3 +1150,58 @@ Taken in phase f (MIDI and automation):
   and automation lanes are addressed by strip and parameter ids. A layout
   that is stored in `session.json` would replace the first; nothing else
   assumes that takes lie end to end, except that the ruler shows no gaps.
+
+## 19. Exports
+
+`bm_export.h`, `src/export/`, `src/server/export_routes.c`; routes and
+messages in PROTOCOL.md 10, files in SESSION_FORMAT.md 13.
+
+```
+ page ── export.start ─> server: checks the take, copies the mix ──> bm_export (queue)
+                                                                          │
+     bm-export thread: per file one renderer (bm_render.h) ── 4096 frames ─┤
+                       clip count, peak ─> WAV (bm_rf64 writer) / MP3 (LAME)
+                       .part directory ─> sync ─> export.json ─> rename
+ page <── exports (≤ 4/s) ── server <── revision                          │
+ page ── GET /api/exports/<id>/<file> ── server: one file, 64 KiB at a time
+```
+
+- **Nothing realtime.** The renderer is a mixer of its own over the take's
+  files, run by the `bm-export` thread at normal priority; the audio thread,
+  the recorder and bm_app never wait for it and are never called by it. The
+  mix it renders is a copy made on the server thread at `export.start`
+  (`bm_export_snapshot`: model, take mix, muted lanes, automation replay).
+  Downloads are sent by the server thread from the disk like any file.
+- **Bounded memory.** Per job: the request and the copy of the mix (60 KB),
+  one renderer per file (bm_render.h states its size: about 1 to 2 MiB for
+  the master), one chunk of 4096 stereo frames, and per file a writer (the
+  RF64 writer's 1 MiB buffer, or 11 KB for LAME and LAME's own state). The
+  length of the take changes none of it. At most 8 jobs wait and 32 are
+  remembered.
+- **Disk.** Before a job starts its estimated size plus 1 GiB must be free
+  (`BM_EXPORT_RESERVE`, so that an export never takes the room of a
+  recording); every second, what remains plus half of that. While a take is
+  recorded an export writes at most 16 MiB/s. A full disk, a read or write
+  error, a renderer that fails or a cancel remove the `.part` directory: no
+  half file is ever under a final name, and what a crash leaves is removed
+  by the next export.
+- **No paths from clients.** The directory and file names are made by the
+  export from numbers and track names reduced to `[A-Za-z0-9._-]`; a
+  download is found by export id and one of its file names, in the open
+  session only.
+- **MP3** is LAME, loaded with `bm_dl_open` (the platform layer's dlopen)
+  when the daemon starts: libmp3lame 3.99.5 or newer, wherever the system
+  keeps it (`--mp3-lib` to name it). It is never a build dependency; without
+  it an MP3 export is `unsupported` and WAV works. macOS: `brew install lame`;
+  Linux: the distribution's `lame` / `libmp3lame0` package.
+- **The renderer** (`bm_render.h`, phase r) is a separate module; the export
+  uses it through `export_render.c`, which the Makefile builds against it only
+  when `src/render/` is in the tree (`-DBM_HAVE_RENDER`). Tests of the export
+  give their own `bm_export_source`, so neither waits for the other.
+- **Stems.** A track's stem is its own post-fader, post-pan output as it
+  reaches the master directly, gated by mute and solo exactly as in the mix
+  (a track silenced by another's solo is silent; a soloed track is heard).
+  Its sends, the buses and the master fader are not in it. The stems of the
+  tracks that feed the master sum to the master's direct part before its
+  fader.
+

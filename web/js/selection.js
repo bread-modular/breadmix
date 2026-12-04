@@ -63,6 +63,7 @@ export class Selection {
     $("arrUndo").disabled = !t?.undo || !still;
     $("arrRedo").disabled = !t?.redo || !still;
     for (const h of this.view.heads.values()) h.root.classList.toggle("sel", h.kind === "track" && ids.has(h.id));
+    this.view.exportAudio?.changed();
     this.view.dirty = true;
   }
 

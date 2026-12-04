@@ -270,7 +270,7 @@ static void respond_json(bm_server *s, bm_conn *c)
     enqueue(c, no_topic, text, len, NULL, 0);
 }
 
-static void respond_file(bm_conn *c, const char *path, const char *type, const char *extra)
+void bm_conn_respond_file(bm_conn *c, const char *path, const char *type, const char *extra)
 {
     bm_fs_info info;
     bm_file *f = NULL;
@@ -358,7 +358,7 @@ static void take_midi(bm_server *s, bm_conn *c, bm_http_str path)
         respond_error(c, 404, NULL, true);
         return;
     }
-    respond_file(c, file, "audio/midi", extra);
+    bm_conn_respond_file(c, file, "audio/midi", extra);
 }
 
 static bool starts_with(bm_http_str s, const char *text)
@@ -403,6 +403,8 @@ static void handle_request(bm_server *s, bm_conn *c, const bm_http_request *req)
         respond_json(s, c);
     } else if (bm_server_arrange_route(s, c, req)) {
         /* in arrange_routes.c */
+    } else if (bm_server_export_route(s, c, req)) {
+        /* in export_routes.c */
     } else if (starts_with(p, "/api/takes/")) {
         take_midi(s, c, p);
     } else if (starts_with(p, "/api/")) {
@@ -418,7 +420,7 @@ static void handle_request(bm_server *s, bm_conn *c, const bm_http_request *req)
         if (!bm_path_join(file, sizeof file, s->web_root, rel))
             respond_error(c, 404, NULL, true);
         else
-            respond_file(c, file, bm_http_content_type(rel), NULL);
+            bm_conn_respond_file(c, file, bm_http_content_type(rel), NULL);
     }
 }
 

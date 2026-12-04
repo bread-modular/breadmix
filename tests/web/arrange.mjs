@@ -197,6 +197,7 @@ try {
       await f.key("\uE004"); ok(await f.eval("document.getElementById('mixer').hidden && !document.getElementById('arrange').hidden"), "Tab while recording: the arrangement");
       await f.key("\uE004"); ok(await f.eval("!document.getElementById('mixer').hidden && document.getElementById('arrange').hidden"), "Tab while recording: the mixer");
       await f.click("#viewArrange");
+      ok(await f.eval("document.getElementById('arrExport').disabled"), "cannot export while recording");
       // a fader ride, as if by hand: 0 .. -20 dB and back
       await f.eval(`(() => { let i = 0; const id = breadmix.arrange.order[0].id; window.ride = setInterval(() => { i++; breadmix.client.set("track:" + id + ":gain", -10 + 10 * Math.sin(i / 12)); }, 25); return 1; })()`);
       const count = async () => { const w = await painted(0, null, "wave"), e = await painted(0, 0, "env"); return [w.filter(Boolean).length, e.filter(Boolean).length]; };
@@ -314,6 +315,113 @@ try {
     const sel = () => arr("({ from: Math.round(a.sel.from), to: Math.round(a.sel.to), rows: a.sel.ids().map((id) => a.rows.findIndex((r) => r.head.kind === 'track' && r.head.id === id)) })");
     const mod = async (key, ...then) => f.cmd("input.performActions", { context: f.ctx, actions: [{ type: "key", id: "k", actions: [...key.map((k) => ({ type: "keyDown", value: k })), ...then.flatMap((k) => [{ type: "keyDown", value: k }, { type: "keyUp", value: k }]), ...key.map((k) => ({ type: "keyUp", value: k }))] }] });
     const CTRL = "\uE009", SHIFT = "\uE008";
+    await step("Export Audio follows the arrangement selection and reports export results", async () => {
+      const close = async () => {
+        await f.key("Escape");
+        await f.until("!document.getElementById('exportAudio') && document.activeElement.id === 'arrExport'", "the modal to close and return focus");
+      };
+      const openExport = () => f.click("#arrExport");
+      const choices = () => f.eval(`['exportFormat', 'exportRange', 'exportOutput'].map((id) => {
+        const s = document.getElementById(id); return [s.value, [...s.options].map((o) => [o.textContent, o.disabled])];
+      })`);
+      await arr("(a.allLanes(false), a.scrollY(-1e6), a.fit(), a.sel.clear(), 1)");
+      await settled();
+      await f.until("!document.getElementById('arrExport').disabled", "a finished take to export");
+      try {
+        await f.eval(`(() => {
+          const app = breadmix, get = app.fetch, call = app.client.call;
+          window.restoreExport = () => { app.fetch = get; app.client.call = call; };
+          window.exportBackend = { renderer: { available: false }, formats: { mp3: { available: false } }, exports: [] };
+          app.fetch = (path, init) => path === '/api/exports' ? Promise.resolve(Response.json(window.exportBackend)) : (get ?? fetch)(path, init);
+          app.client.call = (op, members) => {
+            if (op !== 'export.start') return call.call(app.client, op, members);
+            const id = window.exportCalls = (window.exportCalls ?? 0) + 1;
+            window.exportOptions = members;
+            window.exportBackend.exports = [{ id, state: 'queued' }];
+            return Promise.resolve({ id });
+          };
+          window.exportTick = (data) => {
+            window.exportBackend.exports = [{ id: window.exportCalls, ...data }];
+            app.client.sock.onmessage({ data: JSON.stringify({ op: 'exports', exports: window.exportBackend.exports }) });
+          };
+        })()`);
+        await f.eval("document.getElementById('take').focus()");
+        await f.key("\uE004");
+        is(await f.eval("document.activeElement.id"), "arrExport", "Tab from the take picker");
+        // Headless Firefox under WebDriver BiDi fires keydown/keypress on a focused button but no
+        // click (no button on the page activates that way there), so the button is clicked.
+        await openExport();
+        is(await f.eval(`(() => {
+          const d = document.getElementById('exportAudio');
+          return [d.open, document.getElementById(d.getAttribute('aria-labelledby')).textContent, document.activeElement.id];
+        })()`), [true, "Export Audio", "exportFormat"], "named modal and first field focused");
+        await f.until("document.querySelector('#exportAudio').textContent.includes('Audio rendering is not available')", "renderer unavailable");
+        is(await choices(), [
+          ["wav", [["WAV", false], ["MP3", true]]],
+          ["entire", [["Entire take", false], ["Selected time range", true]]],
+          ["master", [["Master only", false], ["All stems", false], ["Selected track only", true]]],
+        ], "defaults without a selection");
+        ok(await f.eval("document.querySelector('#exportAudio button[type=submit]').disabled"), "no export without a renderer");
+        await f.key("\uE004");
+        is(await f.eval("document.activeElement.id"), "exportRange", "Tab stays in the dialog");
+        await close();
+
+        const len = await arr("a.length"), p = await spot(1, len * 0.2), q = await spot(1, len * 0.55);
+        await f.drag(p, q[0] - p[0], 0);
+        is((await sel()).rows, [1], "one actual lane selected");
+        const expected = await arr(`({ take: a.take.take, format: 'mp3', what: 'track', track: a.rows[1].head.id,
+          from: Math.floor(a.sel.from / a.take.scale), to: Math.ceil(a.sel.to / a.take.scale) })`);
+        await f.eval(`Object.assign(window.exportBackend, { renderer: { available: true }, formats: { mp3: { available: true, encoder: 'test encoder' } } })`);
+        await openExport();
+        await f.until("!document.querySelector('#exportAudio button[type=submit]').disabled && document.getElementById('exportFormatHint').textContent.includes('test encoder')", "renderer and encoder available");
+        const one = await choices();
+        is(one[1][0], "selection", "partial selection becomes the default range");
+        is(one[2][1][2], ["Selected track only", false], "one selected track is available");
+        ok(await f.eval("document.getElementById('exportTrackHint').textContent.includes(breadmix.arrange.rows[1].head.model.name)"), "the track is named");
+        await f.eval("(document.getElementById('exportFormat').value = 'mp3', document.getElementById('exportOutput').value = 'track')");
+        const submit = "#exportAudio button[type=submit]";
+        await f.click(submit);
+        is(await f.eval("window.exportOptions"), expected, "actual take frames and selected track sent to the adapter");
+        await f.until("document.querySelector('#exportAudio').textContent.includes('Export queued')", "queued status from the GET snapshot");
+        await f.eval("window.exportTick({ state: 'running', progress: 0.42 })");
+        ok(await f.eval(`document.querySelector('${submit}').disabled && document.querySelector('#exportAudio').textContent.includes('42%')`), "progress from the WebSocket tick");
+        await close();
+        await openExport();
+        ok(await f.eval("document.querySelector('#exportAudio').textContent.includes('Exporting audio')"), "the same export is still running");
+        await f.eval("window.exportTick({ state: 'failed', error: 'not enough disk space' })");
+        await f.until("document.querySelector('#exportAudio [role=alert]').textContent.includes('not enough disk space')", "the error in the dialog");
+        await f.click(submit);
+        is(await f.eval("window.exportCalls"), 2, "retry after an error");
+        await f.eval("window.exportTick({ state: 'done', files: [{ name: 'track.mp3', url: '/example/track.mp3' }] })");
+        await f.until("document.querySelector('#exportAudio a[download]')", "the file link");
+        is(await f.eval(`(() => { const a = document.querySelector('#exportAudio a'); return [a.textContent, a.download, new URL(a.href).pathname]; })()`),
+          ["Download track.mp3", "track.mp3", "/example/track.mp3"], "download without leaving the page");
+        await close();
+
+        const r = await spot(2, len * 0.55);
+        await f.drag(p, r[0] - p[0], r[1] - p[1]);
+        is((await sel()).rows, [1, 2], "two lanes selected");
+        await openExport();
+        const multi = await choices();
+        is(multi[1][0], "selection", "multi-track selection still has a time range");
+        is(multi[2][1].slice(1), [["All stems", false], ["Selected track only", true]], "no arbitrary track picked");
+        await arr("(a.sel.clear(), 1)");
+        ok(await f.eval(`document.querySelector('${submit}').disabled && document.querySelector('#exportAudio').textContent.includes('selection changed')`), "a vanished range cannot be exported");
+        await close();
+
+        await openExport();
+        await f.until(`!document.querySelector('${submit}').disabled`, "export available");
+        await f.eval("document.getElementById('exportOutput').value = 'stems'");
+        await f.click(submit);
+        is(await f.eval("window.exportOptions"), { take: expected.take, format: "wav", what: "stems" }, "entire take omits bounds and track");
+        await f.eval("window.exportTick({ state: 'done', files: [{ url: 'https://elsewhere.invalid/result.wav' }] })");
+        await f.until("document.querySelector('#exportAudio [role=alert]').textContent.includes('invalid download link')", "external download refused");
+        ok(await f.eval("!document.querySelector('#exportAudio a[download]')"), "no external link");
+        await close();
+      } finally {
+        await arr("(window.restoreExport?.(), a.exportAudio.dialog.close(), a.sel.clear(), 1)");
+      }
+    });
     await step("a range is dragged over tracks and deleted; undo and redo", async () => {
       await f.eval("(breadmix.arrange.allLanes(false), breadmix.arrange.scrollY(-1e6), breadmix.arrange.fit(), 1)");
       await settled();

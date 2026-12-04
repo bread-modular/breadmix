@@ -18,6 +18,7 @@
 
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -769,6 +770,30 @@ int bm_fs_home(char *buf, size_t buflen)
     memcpy(buf, home, len);
     buf[len] = '\0';
     return BM_OK;
+}
+
+/* ------------------------------------------------------------------------
+ * Shared libraries
+ * --------------------------------------------------------------------- */
+
+bm_dl *bm_dl_open(const char *const *names, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (!names[i] || !names[i][0]) continue;
+        void *h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+        if (h) return (bm_dl *)h;
+    }
+    return NULL;
+}
+
+void *bm_dl_sym(bm_dl *lib, const char *symbol)
+{
+    return lib ? dlsym((void *)lib, symbol) : NULL;
+}
+
+void bm_dl_close(bm_dl *lib)
+{
+    if (lib) dlclose((void *)lib);
 }
 
 /* ------------------------------------------------------------------------

@@ -28,6 +28,7 @@ typedef struct options {
     const char *mode;
     const char *signal;
     const char *web_root;
+    const char *mp3_lib;       /* NULL = look for LAME in the usual places */
     const char *sessions_root;
     const char *device;        /* clock master; NULL = the backend's default */
     const char *extra[BM_MAX_DEVICES - 1];   /* further input cards */
@@ -72,6 +73,8 @@ static void usage(FILE *f)
         "                     machines can open the page, WITHOUT a password  (default: 127.0.0.1)\n"
         "  --no-server        do not start the web server\n"
         "  --web DIR          directory with the web UI          (default: web)\n"
+        "  --mp3-lib FILE     the LAME library for MP3 exports; \"\" = no MP3\n"
+        "                     (default: libmp3lame where the system keeps it)\n"
         "  --sessions DIR     where sessions are kept            (default: the folder chosen\n"
         "                     in the page, else ~/BreadMix)\n"
         "  --exercise         keep moving faders while running (soak tests)\n"
@@ -124,6 +127,7 @@ static int parse_args(int argc, char **argv, options *o)
         else if (!strcmp(a, "--mode")) { o->mode = val; took = true; }
         else if (!strcmp(a, "--signal")) { o->signal = val; took = true; }
         else if (!strcmp(a, "--web")) { o->web_root = val; took = true; }
+        else if (!strcmp(a, "--mp3-lib")) { o->mp3_lib = val; took = true; }
         else if (!strcmp(a, "--sessions")) { o->sessions_root = val; took = true; }
         else if (!strcmp(a, "--device")) { o->device = val; took = true; }
         else if (!strcmp(a, "--extra")) {
@@ -392,6 +396,7 @@ int main(int argc, char **argv)
         sc.port = (uint16_t)o.port;
         sc.bind_ip = o.bind_ip;
         sc.web_root = o.web_root;
+        sc.mp3_lib = o.mp3_lib;
         server = bm_server_create(&sc);
         rc = server ? bm_server_start(server) : BM_ERR_NOMEM;
         if (rc == BM_OK) {
