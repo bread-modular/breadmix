@@ -20,6 +20,46 @@ const CARDS = [
 const PORTS = [{ id: "mock:nanoKONTROL2:0", name: "nanoKONTROL2" }, { id: "mock:LaunchControl:0", name: "Launch Control XL" }];
 // The folders of the pretend disk, besides those of the sessions (and their parents).
 const FOLDERS = ["/home/user/Music/Stems", "/home/user/Documents", "/home/user/.cache", "/mnt/takes", "/tmp"];
+// The effects of the insert slots (hello.fx), modelled on the 32bit Master's.
+const SLOPES = "12 dB/oct,24 dB/oct,48 dB/oct";
+const P = (id, label, unit, kind, min, max, def, step = 0, options = "") => ({ id, label, unit, kind, options, min, max, def, step });
+const band = (b, name, ratio, att, rel) => [
+  P(`${b}_on`, `${name} band`, "", "bool", 0, 1, 1, 1), P(`${b}_thr`, "Threshold", "dB", "lin", -60, 0, -24, 0.5),
+  P(`${b}_ratio`, "Ratio", ":1", "log", 1, 20, ratio), P(`${b}_att`, "Attack", "ms", "log", 0.1, 200, att),
+  P(`${b}_rel`, "Release", "ms", "log", 5, 2000, rel), P(`${b}_gain`, "Gain", "dB", "lin", -24, 12, 0, 0.1),
+];
+export const FX = [
+  { type: "filter", label: "Filter", params: [
+    P("lc_on", "Low cut", "", "bool", 0, 1, 1, 1), P("lc_f", "Low cut frequency", "Hz", "log", 10, 20000, 30), P("lc_q", "Low cut resonance", "Q", "log", 0.5, 6, 0.7071),
+    P("lc_slope", "Low cut slope", "", "enum", 0, 2, 1, 1, SLOPES),
+    P("hc_on", "High cut", "", "bool", 0, 1, 0, 1), P("hc_f", "High cut frequency", "Hz", "log", 10, 20000, 16000), P("hc_q", "High cut resonance", "Q", "log", 0.5, 6, 0.7071),
+    P("hc_slope", "High cut slope", "", "enum", 0, 2, 0, 1, SLOPES),
+  ] },
+  { type: "glue", label: "Glue compressor", params: [
+    P("thr", "Threshold", "dB", "lin", -40, 0, -10, 0.1), P("ratio", "Ratio", "", "enum", 0, 2, 0, 1, "2,4,10"),
+    P("att", "Attack (ms)", "", "enum", 0, 6, 5, 1, ".01,.1,.3,1,3,10,30"), P("rel", "Release (s)", "", "enum", 0, 6, 6, 1, ".1,.2,.4,.6,.8,1.2,A"),
+    P("makeup", "Make-up", "dB", "lin", 0, 20, 0, 0.1), P("range", "Range (max reduction)", "dB", "lin", 1, 40, 40, 0.5),
+    P("wet", "Dry / wet", "%", "lin", 0, 100, 100, 1), P("sc_hp", "SC high pass (20 = off)", "Hz", "log", 20, 500, 20), P("clip", "Soft clip", "", "bool", 0, 1, 0, 1),
+  ] },
+  { type: "limiter", label: "Limiter", params: [
+    P("gain", "Gain", "dB", "lin", 0, 24, 0, 0.1), P("ceil", "Ceiling", "dB", "lin", -24, 0, -1, 0.1), P("rel", "Release", "ms", "log", 1, 1000, 100),
+    P("auto", "Auto release", "", "bool", 0, 1, 1, 1), P("la", "Look-ahead", "ms", "lin", 0, 5, 1.5, 0.1),
+  ] },
+  // as src/fx/compressor.c has it: a standard compressor, fully wet; less mix = parallel compression
+  { type: "compressor", label: "Compressor", params: [
+    P("threshold", "Threshold", "dB", "lin", -60, 0, -18, 0.1), P("ratio", "Ratio", ":1", "log", 1, 20, 4), P("knee", "Knee", "dB", "lin", 0, 24, 6, 0.5),
+    P("attack", "Attack", "ms", "log", 0.1, 200, 10), P("release", "Release", "ms", "log", 5, 2000, 100),
+    P("makeup", "Make-up", "dB", "lin", 0, 36, 0, 0.1), P("mix", "Mix", "%", "lin", 0, 100, 100, 1),
+  ] },
+  { type: "multiband", label: "Multiband", params: [
+    P("f1", "Low / mid split", "Hz", "log", 40, 800, 120), P("f2", "Mid / high split", "Hz", "log", 1000, 10000, 2500),
+    P("amount", "Amount", "%", "lin", 0, 100, 100, 1), P("out", "Output", "dB", "lin", -12, 12, 0, 0.1),
+    ...band("lo", "Low", 2, 10, 150), ...band("mid", "Mid", 1.5, 3, 100), ...band("hi", "High", 1, 5, 80),
+  ] },
+];
+const fxNew = (type) => { const d = FX.find((x) => x.type === type); return d && { type, bypass: false, params: d.params.map((p) => p.def) }; };
+const noInserts = () => Array.from({ length: DEFAULT_LIMITS.inserts }, () => null);
+
 const NAMES = ["Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room", "Bass DI", "Bass amp", "Gtr L", "Gtr R", "Keys", "Lead vox", "Vox 2", "Talkback"];
 
 class Fail extends Error { constructor(code, msg) { super(msg); this.code = code; } }
@@ -56,8 +96,10 @@ export class MockServer {
         running: false, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
         master: { device: "", in_channels: 0 }, extra: [{ device: CARDS[1].id, in_channels: 0 }], out: [0, 1], inputs: [], outputs: 0,
       },
-      tracks: [], buses: [], master: { gain: 0, mute: false },
+      tracks: [], buses: [], master: { gain: 0, mute: false, inserts: noInserts() },
     };
+    this.state.master.inserts[0] = fxNew("glue");
+    this.state.master.inserts[1] = fxNew("limiter");
     for (let i = 0; i < buses; i++) this.#addBus();
     for (let i = 0; i < tracks; i++) {
       const stereo = i % 16 === 6;
@@ -67,6 +109,7 @@ export class MockServer {
       if (t.sends[1]) t.sends[1].level = [-18, -12, -60, -60, -15, -15, -60, -9][i % 8];
       t.arm = i % 8 !== 7;
     }
+    if (tracks) this.state.tracks[0].inserts[0] = fxNew("filter");
     this.mappings = tracks ? [{ port: PORTS[0].id, channel: 0, cc: 0, t: "track", id: this.state.tracks[0].id, p: "gain" },
       { port: "", channel: 0, cc: 7, t: "master", p: "gain" }] : [];
     if (this.mappings.length) this.ccNext = 1;
@@ -106,7 +149,7 @@ export class MockServer {
       this.clients.add(sock);
       sock.onopen?.({});
       this.#send(sock, {
-        op: "hello", proto: PROTO, version: "mock", client: sock.id, limits: { ...DEFAULT_LIMITS }, sessions_root: this.root,
+        op: "hello", proto: PROTO, version: "mock", client: sock.id, limits: { ...DEFAULT_LIMITS }, sessions_root: this.root, fx: copy(FX),
       });
       this.#sendAll(sock);
     }, 20);
@@ -149,10 +192,12 @@ export class MockServer {
     const f = this.ops[m.op];
     if (!f) return fail("unknown_op", `unknown op "${m.op}"`);
     try {
-      const trackHistory = this.state.session.open && /^(track\.|bus\.|midi\.unmap$|engine\.set$|param$)/.test(m.op);
+      const trackHistory = this.state.session.open && /^(track\.|bus\.|midi\.unmap$|engine\.set$|param$|insert_)/.test(m.op);
       const before = trackHistory ? this.#sessionSnapshot() : null;
       const extra = f.call(this, m, sock) || {};
-      if (before) this.#sessionEdit(before, m.op === "param" && m.gesture ? `${sock.id}:${m.gesture}:${paramKey(m)}` : null);
+      // a knob of an insert turned again and again by one page is one step of the history
+      const gesture = m.op === "param" && m.gesture ? `${sock.id}:${m.gesture}:${paramKey(m)}` : m.op === "insert_param" ? `${sock.id}:fx:${m.strip}:${m.id}:${m.slot}:${m.param}` : null;
+      if (before) this.#sessionEdit(before, gesture);
       if (m.seq !== undefined) this.#send(sock, { op: "ack", seq: m.seq, ...extra });
     } catch (e) {
       if (!(e instanceof Fail)) throw e;
@@ -246,6 +291,8 @@ export class MockServer {
   }
   #midi() { return { op: "midi", learn: this.learn, mappings: this.mappings }; }
   #changed() { this.state.rev++; this.#broadcast(copy(this.state)); }
+  // As breadmixd answers the insert ops: the ack first, then the state to every page, the sender too.
+  #changedAfterAck() { setTimeout(() => this.#changed(), 0); }
   // Every folder of the pretend disk: those above, the sessions and the sessions folder, with their parents.
   #allFolders() {
     const all = new Set(["/"]);
@@ -378,13 +425,13 @@ export class MockServer {
   #addTrack(name, channels, input) {
     const t = {
       id: this.nextId++, name: name || `Track ${this.state.tracks.length + 1}`, channels, input: input || { device: "", channel: 0 },
-      gain: 0, pan: 0, mute: false, solo: false, arm: true, to_master: true, source: "live", sends: this.#sendsOf(),
+      gain: 0, pan: 0, mute: false, solo: false, arm: true, to_master: true, source: "live", sends: this.#sendsOf(), inserts: noInserts(),
     };
     this.state.tracks.push(t);
     return t;
   }
   #addBus(name) {
-    const b = { id: this.nextId++, name: name || `Bus ${this.state.buses.length + 1}`, gain: 0, pan: 0, mute: false, solo: false };
+    const b = { id: this.nextId++, name: name || `Bus ${this.state.buses.length + 1}`, gain: 0, pan: 0, mute: false, solo: false, inserts: noInserts() };
     this.state.buses.push(b);
     for (const t of this.state.tracks) t.sends.push({ bus: b.id, level: -60, pre: false });
     return b;
@@ -430,8 +477,46 @@ export class MockServer {
     if (was === "recording") this.#broadcast({ op: "takes", takes: this.takes });
   }
 
+  // The slot a message of the insert ops names: [strip, slot index].
+  #slot(m) {
+    let s;
+    if (m.strip === "master") { if (m.id !== undefined && m.id !== 0) throw new Fail("not_found", "the master's id is 0"); s = this.state.master; }
+    else if (m.strip === "track" || m.strip === "bus") s = this.state[m.strip === "track" ? "tracks" : "buses"].find((x) => x.id === m.id);
+    else throw new Fail("invalid", `"strip" is track, bus or master`);
+    if (!s) throw new Fail("not_found", `no ${m.strip} with id ${m.id}`);
+    if (!Number.isInteger(m.slot) || m.slot < 0 || m.slot >= DEFAULT_LIMITS.inserts) throw new Fail("invalid", `there is no insert slot ${m.slot}`);
+    s.inserts ??= noInserts();
+    return [s, m.slot];
+  }
+  #effect(m) {
+    const [s, i] = this.#slot(m), x = s.inserts[i];
+    if (!x) throw new Fail("invalid", `insert slot ${i} is empty`);
+    return x;
+  }
+
   ops = {
     "ping": (m, c) => { this.#send(c, { op: "pong", t: m.t }); },
+    "insert_set": (m) => {
+      const [s, i] = this.#slot(m);
+      if (typeof m.type !== "string") throw new Fail("bad_request", `"type" must be a string`);
+      if (m.type && !FX.some((x) => x.type === m.type)) throw new Fail("invalid", `there is no effect "${m.type}"`);
+      s.inserts[i] = m.type ? fxNew(m.type) : null;
+      this.#changedAfterAck();
+    },
+    "insert_bypass": (m) => {
+      const x = this.#effect(m);
+      if (typeof m.bypass !== "boolean") throw new Fail("bad_request", `"bypass" must be true or false`);
+      x.bypass = m.bypass;
+      this.#changedAfterAck();
+    },
+    "insert_param": (m) => {
+      const x = this.#effect(m), p = Number.isInteger(m.param) ? FX.find((d) => d.type === x.type).params[m.param] : null;
+      if (!p) throw new Fail("invalid", `${x.type} has no parameter ${m.param}`);
+      if (typeof m.value !== "number" || !Number.isFinite(m.value)) throw new Fail("bad_request", `"value" must be a number`);
+      const v = clamp(m.value, p.min, p.max);
+      x.params[m.param] = p.kind === "bool" || p.kind === "enum" ? Math.round(v) : v;
+      this.#changedAfterAck();
+    },
     "state.get": (m, c) => { this.#send(c, this.state); this.#send(c, this.#transport()); this.#send(c, this.#takeMix()); this.#send(c, this.#midi()); this.#send(c, this.#status()); },
     "param": (m, c) => {
       if (typeof m.v !== "number" && typeof m.v !== "boolean") throw new Fail("bad_request", "v must be a number");
@@ -683,7 +768,7 @@ export class MockServer {
       this.#clearSessionHistory();
       this.state.session = { open: false, name: "", dir: "", root: this.root };
       // The session's strips and bindings go with it: the default mixer, as the daemon's.
-      Object.assign(this.state, { tracks: [], buses: [], master: { gain: 0, mute: false } });
+      Object.assign(this.state, { tracks: [], buses: [], master: { gain: 0, mute: false, inserts: noInserts() } });
       this.nextId = 1;
       for (let i = 0; i < DEFAULT_BUSES; i++) this.#addBus();
       this.mappings = [];

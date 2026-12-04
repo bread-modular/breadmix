@@ -10,8 +10,13 @@ the changed file (docs/TESTING.md has the table).
 - `node --test tests/web/logic.test.js`: levels and the fader taper, the
   binary meter frame (with the example of PROTOCOL.md), messages, revisions,
   and the client against the mock daemon (`web/js/mock.js`).
+- `node --test tests/web/fx.test.js`: the insert slots: `hello.fx`
+  descriptors, values and their text, the graphs' arithmetic, and
+  `insert_set` / `insert_bypass` / `insert_param` against the mock daemon.
 - `node tests/web/browser.mjs [directory]`: the page in headless Firefox in
-  mock mode, driven by real mouse, touch and key events. Writes screenshots to
+  mock mode, driven by real mouse, touch and key events, the insert editor
+  too (choose, knobs, bypass, replace, remove, another page, reconnect, keys,
+  a laptop, a phone, a short window). Writes screenshots to
   the directory (default `/tmp/breadmix-shots`). `FIREFOX=...` picks the binary.
 
 By hand: serve `web/` with any static server and open `/?mock=1&tracks=32`.

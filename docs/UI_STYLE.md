@@ -356,8 +356,9 @@ many strips. Where they differ from the reference, this section wins.
 mixer area is one row of strips that scrolls horizontally: tracks first, in
 `state.tracks` order, then (after a `.flow` arrow) the buses, then the
 master. Buses and master stay visible at the right edge while the tracks
-scroll (`position: sticky; right: 0` on their container). There is no
-detail panel in v1 (no effects); the mixer takes the full height. Above the
+scroll (`position: sticky; right: 0` on their container). The mixer takes the
+full height until an insert slot is clicked: then the insert editor, the
+reference's `#detail` panel, sits under it (section 9). Above the
 strips a transport bar in the style of `#bar` (36 px, `--surface-1`).
 
 **Strip width.** 16 tracks must fit a laptop screen without scrolling:
@@ -383,9 +384,9 @@ section 3 with stereo meters.
 4. Pan: a bipolar knob (arc from the top), caption "PAN", no value box
    (the value, "L 30", "C", "R 12", is in the knob's tooltip and aria text).
    On a track, **MST** sits on the same row, right of the knob.
-5. Inserts: four empty `.slot` outlines at 0.35 opacity with the caption
-   "INSERTS" (no interaction in v1). Collapsible; collapsed by default when
-   the window is shorter than 860 px (the reference's breakpoint).
+5. Inserts: the caption "INSERTS" over the strip's four slots (section 9).
+   Collapsible; collapsed by default when the window is shorter than 860 px
+   (the reference's breakpoint).
 6. Fader section: caption "LEVEL" with the held output peak; the fader; to
    its right two meters side by side for a stereo track, one for mono,
    showing the **output** level; to its left, in the place of the
@@ -547,3 +548,60 @@ while the transport runs switches FOLLOW off.
 
 **Cost.** One canvas, painted pixel by pixel from tiles of min/max values and
 only for lanes in sight; redrawn when something changed, not all the time.
+
+## 9. The insert slots and their editor
+
+Every strip, tracks, buses and the master alike, has four insert slots
+(`state.*.inserts`), and the effects there are those the daemon lists in
+`hello.fx`. The page draws them from the descriptors, so an effect it does
+not know still gets its controls.
+
+**Slots.** In the strip, under "INSERTS", in the shape of the reference's
+`.slot`: a `.pwr` dot (amber: the effect works; empty: bypassed, its name at
+0.45) and the effect's name, 22 px high. An empty slot is a dashed outline
+with a `+`. Folded (short windows) the slots are a row of four 10 px marks:
+amber where an effect works, outlined in `--accent-dim` where it is
+bypassed, dashed where the slot is empty; they open the editor too. The slot
+shown in the editor has the reference's selected look (`--accent` border,
+`--surface-2`), and its strip the amber underline of `.shead.sel`.
+
+**The editor** is the reference's `#detail`: under the mixer, `--surface-1`,
+radius 8, margin `0 12px 10px`, `clamp(240px, 38vh, 400px)` high; its upper
+edge is a grip for the height (kept in the browser; double-click: back to
+the default). The mixer above it scrolls when the strips need more room. The
+header (`.dhead`): the strip and slot in the reference's `.dpath`, a `.seg`
+of the strip's four slots (a dot marks a full one), the effect's name
+(`.dname`) and what it does (`.dhint`), then ON / BYPASSED (a `.tg`, amber
+on, `--critical` bypassed), Replace… and Remove (`.mini`), and a close
+button. Esc closes it; Tab goes round its controls. Below 760 px of width or
+560 px of height it covers the mixer under the transport bar, with a back
+arrow, and its graphs stand above its controls and scroll, as the
+reference's phone layout.
+
+**An empty slot** shows the effects as cards of 200 px (a small amber glyph,
+the name, a line about it); arrow keys move between them, a click or Enter
+puts the effect in. Replace… shows the same list for a full slot.
+
+**Views**, as the reference draws them (its `.card`, `.kn` panel knob of
+40 px: name (click = default), arc, value (click = type one), `.tg`
+switches, `.seg` choices, `.chart` graphs with title and read-out):
+
+- *filter*: the response, 10 Hz to 20 kHz, with an L and an H point to drag
+  (left / right = frequency, up / down or the wheel = resonance, double-click
+  = that cut on / off); a card per cut.
+- *glue*, *compressor* (and any effect with a threshold and a ratio): the
+  static curve in → out (below 100 % mix with the dry signal mixed in, the
+  compressed path dashed), the attack / release shape, then the settings.
+- *limiter*: the curve against its ceiling (a `--critical` dashed line), the
+  release shape (auto: the two stages), the settings.
+- *multiband*: the three bands over frequency (their split points drag
+  sideways, a band drags up and down for its gain), a row of knobs per band.
+- anything else: its settings as knobs, switches and choices in cards.
+
+Graphs are drawn from the settings. The only measured thing is the strip's
+level over the last ten seconds (a track's input before the inserts in
+`--text-muted`, the output after the fader in `--level`), from the meter
+frames: the daemon sends no gain-reduction meter, so none is drawn.
+
+The learn bar and the toasts move up above the editor. In TAKE the inserts
+stay editable: they belong to the mixer, live and in every take alike.

@@ -127,6 +127,7 @@ export class Controls {
     node.setAttribute("aria-valuemin", 0);
     node.setAttribute("aria-valuemax", 100);
     const put = (v) => { view.n = s.norm(v); this.gliding.delete(view); view.value(v); view.show(v, view.n); this.set(key, v, view); };
+    const midi = CHOICES.learnable.includes(keyTarget(key).p) ? "; right-click = MIDI" : "";
     let lastTap = -Infinity, tapX = 0, tapY = 0, active = null;
 
     node.addEventListener("pointerdown", (e) => {
@@ -194,7 +195,7 @@ export class Controls {
         // never get stuck where one step is less than the rounding
         const step = steps * (e.shiftKey && Math.abs(steps) === 1 ? 0.05 : 0.01), v = store.value(key);
         let to = n + step;
-        if (s.denorm(clamp01(to)) === v) to = s.norm(v + Math.sign(step) * 0.05);
+        if (s.denorm(clamp01(to)) === v) to = s.norm(s.bump ? s.bump(v, Math.sign(step)) : v + Math.sign(step) * 0.05);
         nudge(to);
       } else if (e.key === "Home") nudge(0);
       else if (e.key === "End") nudge(1);
@@ -212,7 +213,9 @@ export class Controls {
       node.setAttribute("aria-valuetext", t);
       node.setAttribute("aria-valuenow", Math.round(s.norm(v) * 100));
     };
-    setTitle(node, `${label}: drag up / down (Shift = fine), wheel, arrow keys; double-click = ${s.word}; right-click = MIDI`);
+    const help = `${label}: drag up / down (Shift = fine), wheel, arrow keys; double-click = ${s.word}${midi}`;
+    setTitle(node, help);
+    return help;
   }
 
   fader(key, label) {
@@ -246,8 +249,9 @@ export class Controls {
     return { node: f, view, stop: () => ro.disconnect() };
   }
 
+  // p: "pan", "send", "gain", or a spec of its own (fx.js fxSpec)
   knob(key, label, p) {
-    const A0 = -135, SWEEP = 270, R = 19, s = spec(p, this.store.taper);
+    const A0 = -135, SWEEP = 270, R = 19, s = typeof p === "string" ? spec(p, this.store.taper) : p;
     const svg = svgEl("svg", { viewBox: "0 0 48 48", class: "knob" });
     const pt = (a, r) => [24 + r * Math.sin((a * Math.PI) / 180), 24 - r * Math.cos((a * Math.PI) / 180)];
     const arc = (a, b) => {
@@ -269,15 +273,14 @@ export class Controls {
         ptr.setAttribute("transform", `rotate(${a.toFixed(1)} 24 24)`);
       },
     };
-    this.#gestures(svg, key, s, view, DRAG_PX.knob, label);
-    title.textContent = `${label}: drag up / down (Shift = fine), wheel, arrow keys; double-click = ${s.word}; right-click = MIDI`;
+    title.textContent = this.#gestures(svg, key, s, view, DRAG_PX.knob, label);
     this.bind(key, svg, view);
     return { node: svg, view };
   }
 
   // A number that can be typed.
   box(key, label, p) {
-    const s = spec(p, this.store.taper), input = el("input"), wrap = el("div", "vbox", input);
+    const s = typeof p === "string" ? spec(p, this.store.taper) : p, input = el("input"), wrap = el("div", "vbox", input);
     input.type = "text";
     input.autocomplete = "off";
     input.spellcheck = false;
