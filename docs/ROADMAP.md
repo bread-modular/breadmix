@@ -6,7 +6,7 @@ Each item is written so that it can be picked up without other context. Read
 (threads) and 10 (backends).
 
 Contents:
-[1. macOS](#1-macos-backend-next) ·
+[1. macOS](#1-macos-backend) ·
 [2. Windows](#2-windows-backend-later) ·
 [3. Effects](#3-effects-later) ·
 [4. Not verified, open questions](#4-not-verified-yet-and-open-questions) ·
@@ -14,125 +14,49 @@ Contents:
 [6. Known problems](#6-known-problems) ·
 [7. Out of scope by decision](#7-out-of-scope-by-decision)
 
-## 1. macOS backend (next)
+## 1. macOS backend
 
-**It has to be built and tested on a Mac.** Nothing of it was compiled so far. The
-`__APPLE__` branches in `src/os/posix/platform_posix.c` were written but never built.
+See [Mac setup](MACOS.md) for launch, microphone permission, device selection
+and MIDI. The macOS build uses native system frameworks with the same C11 core,
+`breadmixd` command and web UI.
 
-**Libraries.** CoreAudio and CoreMIDI are system frameworks. They are the allowed
-exception to "no third-party libraries". Nothing else is.
+### 1.1 Native backends
 
-### 1.1 Interfaces to implement
-
-| Interface | Header | Functions |
-|---|---|---|
-| Audio | `include/breadmix/bm_audio_backend.h` | `bm_audio_backend_vtbl`: `name` ("coreaudio"), `enumerate`, `open`, `start`, `stop`, `close`, `get_stats`, `destroy` |
-| MIDI (input only) | `include/breadmix/bm_midi_backend.h` | `bm_midi_backend_vtbl`: `name` ("coremidi"), `enumerate`, `start`, `stop`, `destroy` |
-| Platform | `include/breadmix/bm_platform.h` | already in `src/os/posix/platform_posix.c`, for Linux and macOS; to be compiled and checked |
-
-What the rest of the program relies on (from the headers,
-[a-alsa.md](notes/a-alsa.md) and [integration.md](notes/integration.md)):
-
-- The callback gets exactly `block_frames` frames every time. If the device does not
-  deliver that, the backend has a FIFO of its own.
-- The callback thread takes no lock, allocates nothing and does not block. It never
-  takes `bm_app`'s lock: `bm_app` holds it while `stop` waits for the stream to end.
-- `bm_audio_block.frame` is continuous, also after a lost block
-  (`BM_BLOCK_XRUN` is set once).
-- When a card is lost the engine's clock runs on, with silence, and
-  `bm_audio_stats.dev[].present` is false until it is back.
-- `get_stats` can be called from any thread.
-- Device and port ids are stable over a replug and a reboot (`bm_audio_device_info.id`,
-  `bm_midi_port_info.id`). Sessions and MIDI bindings store them.
-- A MIDI backend delivers raw bytes, and opens every input by itself, also one that
-  appears later. The parser is portable (`src/midi/parser.c`).
-- Buffers that the audio thread uses are in memory before the stream starts
-  (`bm_mem_touch`, `include/breadmix/bm_util.h`).
-
-### 1.2 Files to add or change
-
-| File | What |
+| Part | Implementation |
 |---|---|
-| `src/os/macos/audio/coreaudio.c` | new: the audio backend, with `bm_audio_backend *bm_audio_coreaudio_create(void)` |
-| `src/os/macos/midi/coremidi.c` | new: the MIDI backend, with `bm_midi_backend *bm_midi_coremidi_create(void)` |
-| `include/breadmix/bm_audio_backend.h`, `bm_midi_backend.h` | declare the two functions (next to `bm_audio_alsa_create` and `bm_midi_rawmidi_create`) |
-| `src/backend/backends.c` | an `__APPLE__` branch in both `..._create` functions. The daemon asks for the MIDI backend by the *audio* backend's native name (`src/daemon/main.c`), so `bm_midi_backend_create` has to accept "coreaudio" as well as "coremidi", as it accepts "alsa" today |
-| `tests/os/macos/test_coreaudio*.c`, `test_coremidi*.c` | new. They skip, and say so, when there is no device |
-| `docs/ARCHITECTURE.md` section 10, `docs/HOST.md`, `README.md` | what was built and on which machine |
+| Audio | `bm_audio_backend_vtbl`; CoreAudio in `src/os/macos/audio/` |
+| MIDI input | `bm_midi_backend_vtbl`; CoreMIDI in `src/os/macos/midi/`, selected with `--backend coreaudio` |
+| Platform | Shared `bm_platform.h` implementation in `src/os/posix/` |
+| Microphone consent | Objective-C adapter in `src/os/macos/privacy/`; Darwin build embeds its usage plist in the daemon |
 
-Keep the OS calls in as few files as possible, and put a table between them and the rest,
-so that tests can use simulated devices. `src/os/linux/audio/alsa_io.h` is the example.
+The audio backend assembles fixed engine blocks from HAL callbacks. With
+separate non-aggregate input and output defaults it creates a private aggregate
+with the output clock and drift correction for the mic. For multiple cards,
+select a manual aggregate as the only clock master and omit `--extra`. The
+engine must match the devices' current nominal rate; BreadMix does not retune
+shared hardware. CoreAudio's aggregate drift is not reported as a BreadMix
+resampler measurement.
 
-### 1.3 Build
+### macOS validation
 
-`Makefile` already chooses `src/os/posix` and `src/os/macos` when `uname -s` is
-`Darwin`, and finds `*.c` files by itself. To add:
+**Tested without physical devices.** On a Mac, a native CoreMIDI virtual
+source delivered MIDI 1 bytes and exercised source removal and reappearance,
+stable IDs, and stop/restart. Prompt-free tests exercised the consent policy
+and its error paths; the executable's embedded microphone usage string was
+checked. These checks do not validate a real consent prompt or audio capture.
 
-- The frameworks: `-framework CoreAudio -framework CoreMIDI -framework CoreFoundation`
-  in `ALL_LDLIBS`, for Darwin only.
-- `-Wl,-bind_at_load` in `ALL_LDFLAGS`, the counterpart of the Linux `-Wl,-z,now`.
-- `RUN_BACKEND`: it is `dummy` on every system but Linux. Set it to `coreaudio`.
-- Only `*.c` files are compiled. If a part needs Objective-C (`*.m`), the Makefile
-  needs a rule for it.
-- `make lint` already refuses `<CoreAudio/...>`, `<CoreMIDI/...>`,
-  `<CoreFoundation/...>` and `<AudioToolbox/...>` outside `src/os/` and `tests/os/`.
+**Still untested on physical devices.** With permission to use the mic and
+headphones at low volume (or speakers down), check the actual consent prompt,
+deny/allow and retry, input meters, live monitoring, short recording and
+playback on the default pair and a duplex interface. Check the output and
+channel mapping on a manual aggregate with drift correction. Still to test:
+long takes with USB and aggregate devices, audio unplug/replug and sleep/wake,
+and MIDI learn and reconnect with a physical controller. Record the Mac, OS,
+devices and observations; do not carry over ALSA results.
 
-Not known: whether the GNU Make that comes with macOS runs this Makefile.
-
-### 1.4 Several input cards: use the Aggregate Device
-
-Decided: on macOS the system combines the cards into an Aggregate Device and
-corrects their drift. Our resampler (`src/resample/`) is not used there.
-
-- The engine sees one device. All its inputs are on one clock.
-- The user makes the Aggregate Device in the system's "Audio MIDI Setup", with drift
-  correction on for all cards but the clock master, and chooses it in BreadMix as the
-  clock master. That is the smallest version, and it needs no code beyond `n_extra` = 0.
-- `open` with `n_extra` > 0 (a session from Linux, `--extra`): either refuse with
-  `BM_ERR_UNSUPPORTED` and a sentence, or build a private Aggregate Device in the
-  backend. Decide that first. The Audio tab of the page offers "Input" for further cards
-  on every system.
-- `drift_ppm`, `resyncs` and `buffer_frames` are not known then
-  (`bm_audio_device_stats`). The header has no value for "unknown", so `0` would look
-  like a measured figure.
-- [hardware.md, section 10, item 8](notes/hardware.md#10-what-the-macos-backend-will-need-that-the-interface-does-not-have)
-  names another way: one callback per device with `bm_drift`. It was not chosen.
-
-### 1.5 What the interface lacks
-
-[hardware.md, section 10](notes/hardware.md#10-what-the-macos-backend-will-need-that-the-interface-does-not-have)
-has ten points with the CoreAudio names. The most important:
-
-1. A reason why a device cannot be used. Without the microphone permission macOS
-   delivers silence, not an error.
-2. Words for an error from `open`.
-3. A notification that the device list changed.
-4. The device's own latency.
-5. The audio thread's timing in `bm_audio_stats`.
-6. Sample rate and block size belong to the device and are shared with other programs.
-
-The shared headers are frozen by the rules in ARCHITECTURE.md section 14. This phase has
-to unfreeze `bm_audio_backend.h` and say so there.
-
-### 1.6 Tests
-
-| Tests | On a Mac |
-|---|---|
-| `tests/test_*.c` (portable; dummy backend) | should carry over. `tests/test_integration_long.c`, `test_playback_long.c` and `test_arrange_long.c` read memory figures from `/proc/self`, which are 0 on a Mac, so those checks say nothing there |
-| `tests/os/posix/test_*.c` (`kill -9`, sessions, the daemon from outside) | should carry over; the parts that read `/proc/<pid>` are for Linux only |
-| `make test-long`, the small-disk step | Linux only (`unshare`, tmpfs). It is skipped with a message. A RAM disk from `hdiutil` could replace it |
-| `tests/os/linux/*` | not built on a Mac |
-| `bm_thread_self_usage` | returns `BM_ERR_UNSUPPORTED` where there is no `RUSAGE_THREAD`; tests then report all blocks together |
-| `tests/web/*` | need Node 22 and Firefox |
-
-**These need a Mac and cannot be replaced by tests:** a run with a real interface, an
-Aggregate Device of two interfaces for an hour, unplug and replug, sleep and wake, the
-microphone permission, a real MIDI controller, and the file system (`F_FULLFSYNC` is used
-in `bm_file_sync`; how long it takes while 16 tracks are recorded has to be measured).
-
-**Done when:** `make test` passes on a Mac, `make run` opens the page with the default
-device, two interfaces record an hour through an Aggregate Device with no gap, a real
-controller is learned, and the README and SOUND_CARDS.md say how it works there.
+For automated coverage of a combined change, run its `make check-plan` and
+the selected checks on Darwin. Dummy or simulated audio, device enumeration,
+and virtual MIDI do not establish physical routing, timing or permissions.
 
 ## 2. Windows backend (later)
 
@@ -143,7 +67,7 @@ API are parts of the system and so allowed.
 
 | Part | Interface | File to add |
 |---|---|---|
-| Audio: WASAPI | `bm_audio_backend_vtbl` (as in 1.1), name "wasapi" | `src/os/windows/audio/wasapi.c` |
+| Audio: WASAPI | `bm_audio_backend_vtbl`, name "wasapi" | `src/os/windows/audio/wasapi.c` |
 | MIDI: the system MIDI API | `bm_midi_backend_vtbl`, name "winmm" in the header's list | `src/os/windows/midi/winmm.c` |
 | Platform | all of `bm_platform.h` | `src/os/windows/platform_windows.c` |
 

@@ -1,5 +1,7 @@
 # Sound cards on Linux
 
+For CoreAudio and Aggregate Devices, see [Running BreadMix on macOS](MACOS.md).
+
 Where a number was measured, it comes from
 [notes/hardware.md](notes/hardware.md): one laptop (an Intel HDA codec with 2 inputs
 and 2 outputs, and HDMI outputs), without realtime priority. Your figures will

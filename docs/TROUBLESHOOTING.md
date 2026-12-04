@@ -27,8 +27,8 @@ The page opens, but ENGINE says "Stopped". The page and the terminal say why:
 
 | Message | What to do |
 |---|---|
-| another program is using the sound card | [SOUND_CARDS.md, section 5](SOUND_CARDS.md#5-when-pipewire-or-pulseaudio-holds-the-card), then click **Start** |
-| no permission to open the sound card | [SOUND_CARDS.md, section 6](SOUND_CARDS.md#6-permission-to-open-the-card) |
+| another program is using the sound card (Linux) | [SOUND_CARDS.md, section 5](SOUND_CARDS.md#5-when-pipewire-or-pulseaudio-holds-the-card), then click **Start** |
+| no permission to open the sound card (Linux) | [SOUND_CARDS.md, section 6](SOUND_CARDS.md#6-permission-to-open-the-card) |
 | a sound card of the settings is not there | plug it in, or choose another card on the Audio tab and click Apply |
 | the sound card cannot do this sample rate, block size or number of channels | choose other values on the Audio tab. The terminal says what the card has. |
 
@@ -46,8 +46,13 @@ program". The name is right: it is a missing permission.
 5. Is the master up and not muted?
 6. Are "Master out L" and "Master out R" the outputs you listen to?
 7. Is the top bar on TAKE? Then the inputs are not heard. Stop and go to LIVE.
-8. Was BreadMix started without `--backend alsa`? Then it uses test signals and
-   throws the output away. The Audio tab shows the backend.
+8. Check the backend in the **Audio** tab. The dummy backend uses test signals
+   and discards the output. For real devices, use ALSA on Linux or see the
+   [CoreAudio setup](MACOS.md) on macOS. For a silent Mac mic, check
+   [mic permission](MACOS.md#microphone-permission-and-privacy). Check the
+   [selected device and sample rate](MACOS.md#choose-input-and-output):
+   BreadMix must match the device's current rate (both rates for a default
+   pair) and will not change it.
 
 ## Feedback (howling)
 
@@ -110,6 +115,8 @@ In TAKE with the transport stopped the tracks are silent: changes to the take ar
 when it plays.
 
 ## No MIDI device is listed
+
+On macOS, see [CoreMIDI inputs](MACOS.md#midi-inputs). On Linux:
 
 1. Is the controller on and connected? The list updates by itself.
 2. Does the kernel see it? `ls /dev/snd/midi*` should show a file. If there is none, the

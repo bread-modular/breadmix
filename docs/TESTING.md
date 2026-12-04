@@ -239,9 +239,11 @@ sends, never by clicking in a browser.
   sends the wrong message or a broken layout is found by `make test-ui` (or by
   `make check` when a file of the page changed and Firefox is installed), not
   by `make smoke`.
-- **No sound card.** The dummy backend stands in. Timing, xruns and drivers of
-  real cards are not tested by any `make` target, only by the runs of
-  `docs/notes/hardware.md`.
+- **No sound card in smoke.** The dummy backend stands in. Passing the suite
+  does not validate real-device timing, drivers, routing, or permissions.
+  See [Linux hardware runs](notes/hardware.md) and the
+  [macOS validation](ROADMAP.md#macos-validation). Mac device listing,
+  prompt-free consent tests and virtual MIDI are not physical-device tests.
 - **Short.** Ten minutes of audio, takes of seconds. Hours, 4 GiB files,
   `kill -9` and full disks are in `make test` (short forms) and
   `make test-long`.

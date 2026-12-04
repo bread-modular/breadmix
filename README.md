@@ -10,7 +10,8 @@ It has two parts:
 - A web page that `breadmixd` serves to your own browser. This is where you
   work. With `make run`, other computers on your network can open it too.
 
-BreadMix is written in C11 and uses no third-party libraries.
+The BreadMix core is C11. macOS uses a small Objective-C adapter for
+microphone consent. There are no third-party libraries.
 
 ## What it does today
 
@@ -28,8 +29,9 @@ BreadMix is written in C11 and uses no third-party libraries.
   live inputs and the take, which you can mute, solo and level afterwards.
 - **MIDI learn.** Faders, sends, pans, mutes and solos can follow a MIDI
   controller.
-- **Several input cards.** Further cards are matched to the clock of the
-  first one while you record.
+- **Several input cards.** On Linux, further cards are matched to the clock
+  of the first while you record. On macOS, select a manual Aggregate Device
+  to combine cards.
 - **Crash recovery.** A take that was cut short is repaired when you open its
   session.
 - **Two views.** A mixer, and an arrangement view that shows one take on a
@@ -53,7 +55,7 @@ Planned work, open questions and known problems are in
 | System | State |
 |---|---|
 | Linux | Works. Uses the kernel's ALSA interface directly, without alsa-lib. |
-| macOS | Planned next. There is no sound card or MIDI support yet, and it has never been built there. |
+| macOS | Native CoreAudio and CoreMIDI. [Mac setup](docs/MACOS.md); virtual MIDI tested, physical audio and MIDI checks pending. |
 | Windows | Planned later. |
 
 On Linux, the sound card support has been run on one laptop with a built-in
@@ -63,9 +65,10 @@ controllers have not been tried yet. The list is in
 
 ## What you need
 
-- Linux with the kernel headers for sound (`/usr/include/sound/asound.h`).
-- A C11 compiler: GCC or Clang.
-- GNU Make.
+- Linux: GCC or Clang, GNU Make, and the kernel sound headers
+  (`/usr/include/sound/asound.h`).
+- macOS: Apple Command Line Tools (Clang and `make`); see
+  [Mac setup](docs/MACOS.md).
 - A web browser. Only Firefox has been tested.
 - A sound card. Without one you can use built-in test signals.
 - Disk space: about 0.52 GB per mono track and hour at 48 kHz / 24 bit.
@@ -88,8 +91,10 @@ where the page is with `--web DIR`.)
 make run
 ```
 
-This builds `breadmixd` if needed, starts it on the sound card and opens
-<http://localhost:8686/> in your browser. Ctrl-C in the terminal ends it.
+This builds `breadmixd` if needed and opens <http://localhost:8686/> in your
+browser. It selects ALSA on Linux and CoreAudio on macOS. Ctrl-C in the
+terminal ends it. See [Mac setup](docs/MACOS.md) for `--backend coreaudio`,
+microphone permission, and choosing devices.
 
 Other computers on the network can open the page at the addresses the terminal
 prints (`from other machines: http://192.168.1.20:8686/`). **There is no
@@ -122,12 +127,11 @@ build/breadmixd --backend alsa --device alsa:PCH:0
 build/breadmixd --help                          # every option
 ```
 
-Note that `build/breadmixd` without `--backend alsa` uses the test signals, not
-your sound card, and without `--bind 0.0.0.0` only this computer can open its
-page.
+Running `build/breadmixd` directly with no `--backend` uses test signals,
+not your sound card. By default it listens on this computer only.
 
-If another program holds the sound card, the page opens all the same. See
-[docs/SOUND_CARDS.md](docs/SOUND_CARDS.md).
+On Linux, if another program holds the sound card, the page opens all the same.
+See [docs/SOUND_CARDS.md](docs/SOUND_CARDS.md).
 
 ## Your first session, in five minutes
 
@@ -157,6 +161,8 @@ For users:
 
 - [docs/USER_GUIDE.md](docs/USER_GUIDE.md): the two views, the mixer, MIDI
   learn, recording, playback, files on disk, crash recovery.
+- [docs/MACOS.md](docs/MACOS.md): Mac launch, mic permissions, safe
+  monitoring, Aggregate Devices and MIDI inputs.
 - [docs/SOUND_CARDS.md](docs/SOUND_CARDS.md): choosing sound cards on Linux,
   several cards, PipeWire, permissions, realtime priority, latency.
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): what to do when something
@@ -213,7 +219,9 @@ make test-long  # very long takes, kill -9, a full disk; see below
 make clean      # removes build/, build-san/ and build-tsan/
 ```
 
-- `make test` opens the sound card for a few seconds if it is free.
+- On Linux, `make test` can open the sound card for a few seconds if it is free.
+  For what Mac automated tests do and do not establish, see
+  [macOS validation](docs/ROADMAP.md#macos-validation).
 - `make test-long` records, kills, repairs and plays takes of hours through the
   recorder, the automation log, the playback reader, the arrangement view and
   the whole daemon. It needs about 80 GB free under `build/`. Its takes shorten

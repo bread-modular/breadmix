@@ -19,6 +19,10 @@ Contents:
 
 ## 1. The page
 
+For Mac audio setup, microphone permission and safe monitoring, see
+[Running BreadMix on macOS](MACOS.md). It explains the private pair for
+separate system defaults and how to choose a duplex or manual aggregate.
+
 Open <http://localhost:8686/> while `breadmixd` runs. Started with
 `make run` (or `--bind 0.0.0.0`), other computers on the network can open it
 too, at the addresses the terminal prints. There is no password: anyone on the
@@ -242,8 +246,9 @@ be undone.** Stop first. A take that is unfinished cannot be deleted.
 
 ## 5. MIDI learn
 
-Every MIDI input is opened by itself, also one that you plug in later. The MIDI tab
-lists them.
+On Linux, the ALSA backend opens raw MIDI inputs, including ones you plug in
+later. The Mac native setup uses CoreMIDI **inputs**, not browser MIDI; see
+[Mac MIDI setup](MACOS.md#midi-inputs). The MIDI tab lists the inputs.
 
 **To bind a control:**
 
