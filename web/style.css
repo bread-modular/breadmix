@@ -439,6 +439,16 @@ dialog::backdrop { background: #0009; }
 .derr { color: var(--text-primary); font-size: 12px; border-left: 2px solid var(--critical); padding-left: 8px; }
 .derr:empty { display: none; }
 .dbtns { display: flex; justify-content: flex-end; gap: 8px; }
+.audio-export { max-height: calc(100dvh - 24px); overflow: auto; }
+.audio-export .dtitle { margin: 0; }
+.export-field { display: grid; gap: 4px; }
+.export-field .vsel { height: 30px; }
+.export-field p { font-size: 12px; overflow-wrap: anywhere; }
+.export-error { overflow-wrap: anywhere; }
+.export-error:not(:empty) { border-left: 2px solid var(--critical); padding-left: 8px; }
+.export-downloads { margin: 4px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+.export-downloads:empty { margin: 0; padding: 0; }
+.export-downloads a { color: var(--accent); }
 .sesslist { display: grid; gap: 4px; max-height: 40vh; overflow: auto; }
 .sesslist .slotrow { border-color: var(--line); background: var(--surface-0); }
 .sesslist .slotrow.sel { border-color: var(--accent); }

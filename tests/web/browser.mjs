@@ -426,7 +426,7 @@ try {
     await f.click("#sClone");
     ok(await f.eval(`!document.querySelector('dialog input[type=checkbox]').checked`), "takes are optional");
     await f.click('dialog input[type=checkbox]');
-    await f.eval(`document.querySelector("dialog input").focus(); document.querySelector("dialog input").select()`);
+    await f.eval(`(() => { const i = document.querySelector("dialog input"); i.focus(); i.select(); })()`);
     await f.type("Album sketches"); await f.key("Enter");
     await f.until(`document.querySelector("dialog .derr")?.textContent.includes("already")`, "clone collision");
     await f.eval(`document.querySelector("dialog input").select()`);
