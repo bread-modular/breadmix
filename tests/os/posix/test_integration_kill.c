@@ -269,6 +269,26 @@ static bm_json *wait_for(tc_ws *w, const char *op, int timeout_ms, unsigned *rep
     return NULL;
 }
 
+/* Check the source and target, not just that the mapping count grew. */
+static void check_kill_mapping(const bm_json *midi, unsigned k, uint32_t id)
+{
+    const bm_json *mappings = bm_json_get(midi, "mappings");
+    const bm_json *m = NULL;
+    for (size_t i = 0; i < bm_json_len(mappings); i++) {
+        const bm_json *candidate = bm_json_at(mappings, i);
+        if (tc_num(candidate, "cc") == 10 + k) {
+            m = candidate;
+            break;
+        }
+    }
+    BM_CHECK_STR(tc_str(m, "port"), "dummy-midi:0");
+    BM_CHECK_EQ_I(tc_num(m, "channel"), 0);
+    BM_CHECK_STR(tc_str(m, "t"), k == 3 ? "master" : "track");
+    BM_CHECK_STR(tc_str(m, "p"), k == 2 ? "send" : "gain");
+    if (k != 3) BM_CHECK_EQ_U(tc_num(m, "id"), id);
+    if (k == 2) BM_CHECK_EQ_U(tc_num(m, "bus"), 1);
+}
+
 BM_TEST(kill_9_of_the_daemon_while_it_records)
 {
     enum { TRACKS = 16 };
@@ -279,7 +299,9 @@ BM_TEST(kill_9_of_the_daemon_while_it_records)
     BM_REQUIRE(bm_path_join(sessions, sizeof sessions, dir, "sessions") &&
                bm_path_join(session, sizeof session, sessions, "kill") &&
                bm_path_join(cable, sizeof cable, dir, "midi-cable"));
-    BM_REQUIRE(cc(cable, 0, 0));
+    int fd = open(cable, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    BM_REQUIRE(fd >= 0);
+    BM_REQUIRE(close(fd) == 0);
 
     uint32_t ids[TRACKS] = { 0 };
     unsigned takes_checked = 0, recovered_takes = 0, clean_takes = 0, empty_takes = 0, gone_takes = 0, repaired_said = 0;
@@ -333,20 +355,29 @@ BM_TEST(kill_9_of_the_daemon_while_it_records)
                 snprintf(t, sizeof t, target[k], (unsigned)ids[k]);
                 snprintf(msg, sizeof msg, "{\"op\":\"midi.learn\",%s", t);
                 BM_CHECK_STR(tc_result(w, msg), "ack");
-                bool bound = false;
-                for (int i = 0; i < 100 && !bound; i++) {
-                    BM_REQUIRE(cc(cable, (uint8_t)(10 + k), 64));
-                    v = wait_for(w, "midi", 200, NULL);
-                    bound = v && bm_json_len(tc_path(v, "mappings")) == k + 1;
-                    bm_json_free(v);
-                }
-                BM_CHECK(bound);
+                v = tc_wait(w, "midi", 5000);
+                BM_REQUIRE(v != NULL);
+                BM_CHECK(bm_json_typeof(tc_path(v, "learn")) == BM_JSON_OBJECT);
+                BM_CHECK_EQ_U(bm_json_len(tc_path(v, "mappings")), k);
+                bm_json_free(v);
+
+                /* Append once: the armed snapshot is not completion, and
+                 * a retry left on the cable can bind the next target. */
+                BM_REQUIRE(cc(cable, (uint8_t)(10 + k), 64));
+                v = tc_wait(w, "midi", 5000);
+                BM_REQUIRE(v != NULL);
+                BM_CHECK(bm_json_typeof(tc_path(v, "learn")) == BM_JSON_NULL);
+                BM_CHECK_EQ_U(bm_json_len(tc_path(v, "mappings")), k + 1);
+                check_kill_mapping(v, k, ids[k]);
+                bm_json_free(v);
             }
         } else {
             /* the mappings came back with the session, although no daemon ever ended properly */
             bm_json_free(tc_ask(w, "{\"op\":\"state.get\""));
             v = tc_wait(w, "midi", 5000);
-            BM_CHECK(v != NULL && bm_json_len(tc_path(v, "mappings")) == 4);
+            BM_REQUIRE(v != NULL);
+            BM_CHECK_EQ_U(bm_json_len(tc_path(v, "mappings")), 4);
+            for (unsigned k = 0; k < 4; k++) check_kill_mapping(v, k, ids[k]);
             bm_json_free(v);
         }
 
