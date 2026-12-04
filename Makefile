@@ -1,5 +1,5 @@
 # BreadMix build.  No configure step, no third-party dependencies:
-# C11, libc, libm, pthreads and OS headers only.
+# C11, libc, libm, pthreads and system libraries; a Darwin-only Objective-C adapter.
 #
 #   make            build build/libbreadmix.a, build/breadmixd and the tests
 #   make check      after a fix: lint, the smoke suite (seconds) and the tests
@@ -71,7 +71,16 @@ endif
 ALL_LDLIBS  := -lm $(LDLIBS)
 ifeq ($(UNAME_S),Darwin)
   ALL_LDLIBS += -framework CoreAudio -framework CoreMIDI -framework CoreFoundation \
-                -framework AudioUnit -framework AudioToolbox
+                -framework AudioUnit -framework AudioToolbox \
+                -framework AVFoundation -framework Foundation -framework Security
+  ALL_OBJCFLAGS := $(ALL_CFLAGS) -fobjc-arc -fblocks $(OBJCFLAGS)
+  DARWIN_OBJC_SRCS := $(wildcard src/os/macos/privacy/*.m)
+  DARWIN_OBJC_TEST_SRCS := $(sort $(wildcard tests/os/macos/test_*.m))
+  # TCC reads the microphone usage description from the bare executable.
+  DAEMON_INFO_PLIST := $(wildcard src/os/macos/privacy/Info.plist)
+  ifneq ($(DAEMON_INFO_PLIST),)
+    DAEMON_LDFLAGS := -Wl,-sectcreate,__TEXT,__info_plist,$(DAEMON_INFO_PLIST)
+  endif
 endif
 
 # Everything under src/ goes into the library, except OS directories that do
@@ -83,9 +92,9 @@ DAEMON_SRCS   := $(shell find src/daemon -name '*.c' | sort)
 TEST_SRCS     := $(sort $(wildcard tests/test_*.c)) \
                  $(foreach d,$(OS_DIRS),$(sort $(wildcard tests/os/$(d)/test_*.c)))
 
-LIB_OBJS    := $(LIB_SRCS:%.c=$(BUILD)/obj/%.o)
+LIB_OBJS    := $(LIB_SRCS:%.c=$(BUILD)/obj/%.o) $(DARWIN_OBJC_SRCS:%.m=$(BUILD)/obj/%.o)
 DAEMON_OBJS := $(DAEMON_SRCS:%.c=$(BUILD)/obj/%.o)
-TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%)
+TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%) $(DARWIN_OBJC_TEST_SRCS:%.m=$(BUILD)/%)
 LIB         := $(BUILD)/libbreadmix.a
 DAEMON      := $(BUILD)/breadmixd
 
@@ -135,13 +144,23 @@ $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) $(BACKEND_FLAGS) -c $< -o $@
 
+ifeq ($(UNAME_S),Darwin)
+$(BUILD)/obj/src/os/macos/privacy/%.o: src/os/macos/privacy/%.m
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_OBJCFLAGS) -c $< -o $@
+
+$(BUILD)/tests/os/macos/%: tests/os/macos/%.m tests/bm_test.h $(LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_OBJCFLAGS) -MF $@.d -Itests $< $(ALL_LDFLAGS) $(LIB) $(ALL_LDLIBS) -o $@
+endif
+
 $(LIB): $(LIB_OBJS)
 	@mkdir -p $(dir $@)
 	@rm -f $@
 	$(AR) rcs $@ $^
 
-$(DAEMON): $(DAEMON_OBJS) $(LIB)
-	$(CC) $(ALL_LDFLAGS) $(DAEMON_OBJS) $(LIB) $(ALL_LDLIBS) -o $@
+$(DAEMON): $(DAEMON_OBJS) $(LIB) $(DAEMON_INFO_PLIST)
+	$(CC) $(ALL_LDFLAGS) $(DAEMON_LDFLAGS) $(DAEMON_OBJS) $(LIB) $(ALL_LDLIBS) -o $@
 
 $(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB)
 	@mkdir -p $(dir $@)
@@ -149,7 +168,7 @@ $(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB)
 
 # The portable code must not reach the OS except through bm_platform.h and
 # the backend interfaces.  This catches the usual ways of doing so.
-LINT_RE := ^[[:space:]]*\#[[:space:]]*include[[:space:]]*<((unistd|pthread|fcntl|dirent|poll|signal|sched|time|termios|semaphore)\.h|(sys|linux|sound|arpa|netinet|net|mach|CoreAudio|CoreMIDI|CoreFoundation|AudioUnit|AudioToolbox|alsa|windows)[/.])
+LINT_RE := ^[[:space:]]*\#[[:space:]]*include[[:space:]]*<((unistd|pthread|fcntl|dirent|poll|signal|sched|time|termios|semaphore)\.h|(sys|linux|sound|arpa|netinet|net|mach|CoreAudio|CoreMIDI|CoreFoundation|AudioUnit|AudioToolbox|AVFoundation|Foundation|Security|alsa|windows)[/.])
 lint:
 	@bad=$$(grep -rnE --include='*.c' --include='*.h' '$(LINT_RE)' include src tests \
 	        | grep -v -e '^src/os/' -e '^tests/os/'); \

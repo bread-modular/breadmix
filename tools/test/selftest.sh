@@ -85,6 +85,7 @@ Linux)
     expect tests/test_recorder_util.h "os/linux/test_alsa_kernel"
     expect src/os/macos/audio/coreaudio.c "another OS: not built here"
     expect src/os/macos/midi/coremidi.c "another OS: not built here"
+    expect src/os/macos/privacy/capture_auth.m "another OS: not built here"
     ;;
 Darwin)
     expect src/os/linux/audio/pcm_convert.c "another OS: not built here"
@@ -92,6 +93,8 @@ Darwin)
     expect src/os/macos/unknown.c     "ALL TESTS"
     expect src/os/macos/audio/coreaudio.c "module macOS audio"
     expect src/os/macos/midi/coremidi.c "module macOS MIDI"
+    expect src/os/macos/privacy/capture_auth.m "module macOS capture authorization"
+    expect src/os/macos/privacy/Info.plist "module macOS capture authorization"
     ;;
 esac
 expect docs/USER_GUIDE.md         "document: smoke only"
