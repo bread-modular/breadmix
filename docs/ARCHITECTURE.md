@@ -816,6 +816,14 @@ adding an effect later means writing a `bm_processor` and nothing else. The
 control messages (`BM_CTL_INSERT_SET`, `_BYPASS`, `_PARAM`) and the hand-over
 of retired processors already exist and are tested.
 
+The built-in effects (`bm_fx.h`, `src/fx/`) are such processors: a registry
+of five mastering devices (`filter`, `limiter`, `multiband`, `compressor`,
+`glue`) with a descriptor of every parameter, from which a host can build
+itself. Their parameters are numbered by their place in the descriptor;
+`set_param` clamps and smooths, the output does not depend on the block size,
+and the limiter's latency is constant (5 ms). Design notes and measurements:
+[notes/fx-effects.md](notes/fx-effects.md).
+
 ## 13. Orchestration
 
 What `bm_app` (`src/engine/app.c`) does for the operations that span modules.
@@ -883,6 +891,7 @@ wildcard, so nobody needs to edit it.
 | **i** arrangement view | `include/breadmix/bm_arrange.h`, `src/arrange/`, `src/server/arrange_routes.c`, `web/js/{arrange,raster,tiles,timeline,mock_arrange}.js`, `tests/test_arrange*`, `tests/web/{arrange.mjs,timeline.test.js}` | — |
 | **r** offline renderer | `include/breadmix/bm_render.h`, `src/render/`, `tests/test_render*` | — |
 | **x** export | `include/breadmix/bm_export.h`, `src/export/`, `src/server/export_routes.c`, `tests/test_export*` | — |
+| **fx** built-in effects | `include/breadmix/bm_fx.h`, `src/fx/`, `tests/test_fx*` | — |
 | **h** integration, soak | `src/engine/`, `src/daemon/`, `include/breadmix/bm_engine.h`, `bm_app.h`, `tests/test_engine.c`, `tests/test_app.c`, `tests/test_integration*.c`, `tests/test_soak*.c`, `tools/`, and from then on the Makefile and the shared headers | — |
 
 Every phase may also write `docs/notes/<phase>-*.md` (its own notes; see
@@ -938,6 +947,7 @@ src/transport/   transport states, source fades                           [g]
 src/arrange/     peak cache, automation queries, their threads            [i]
 src/render/      offline renderer: a take's mix, as playback plays it     [r]
 src/export/      WAV / MP3 files of takes, their thread                   [x]
+src/fx/          built-in effects, the insert processors                  [fx]
 src/engine/      realtime engine (engine.c), controller (app.c)           [1 → h]
 src/daemon/      breadmixd main()                                         [1 → h]
 web/             the UI page                                              [e]

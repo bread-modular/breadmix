@@ -112,6 +112,7 @@ compiler. Node 22 and Firefox are used when they are there.
    - The export (`src/export/`, `bm_export.h`, `src/server/export_routes.c`):
      `test_export*`. The offline renderer (`src/render/`, `bm_render.h`): its
      own `test_render*` and the export's tests, which render through it.
+   - The effects (`src/fx/`, `bm_fx.h`): `test_fx*`.
    - Documents (`*.md`, `docs/`), `tools/hw/`: nothing beyond the smoke suite.
    - `tools/test/`: the self-test of this machinery (`tools/test/selftest.sh`).
    - **Safe fallback**: the build (`Makefile`), the harness
