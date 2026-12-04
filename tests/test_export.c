@@ -607,7 +607,9 @@ BM_TEST(mp3_through_lame_when_it_is_installed)
     rq.kbps = 192;
     uint32_t id = 0;
     BM_REQUIRE(bm_export_submit(f.x, &rq, f.snap, &id) == BM_OK);
-    BM_REQUIRE(wait_end(&f, id, 20000) == BM_EXPORT_DONE);
+    const int st = wait_end(&f, id, 20000);
+    if (st != BM_EXPORT_DONE) fprintf(stderr, "    state %d: %s\n", st, f.info[0].error);
+    BM_REQUIRE(st == BM_EXPORT_DONE);
     BM_CHECK_STR(f.info[0].files[0].name, "take-0003-master.mp3");
     char path[BM_PATH_LEN];
     uint8_t format = 9;

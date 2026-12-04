@@ -597,7 +597,7 @@ static int open_all(run *r)
         rc = rq->format == BM_EXPORT_MP3
                  ? bm_export_mp3_open(&r->w[i], e->lame, path, rq->sample_rate, rq->kbps)
                  : bm_export_wav_open(&r->w[i], path, rq->sample_rate, rq->bits);
-        if (rc != BM_OK) return fail(r, rc, "cannot write %s", f->name);
+        if (rc != BM_OK) return fail(r, rc, "cannot write %s: %s", f->name, bm_strerror(rc));
     }
     return BM_OK;
 }
