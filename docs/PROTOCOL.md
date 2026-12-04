@@ -1032,8 +1032,9 @@ stem (ARCHITECTURE.md 19). Formats:
 | `mp3` | `kbps`: 128, 160, 192, 256 or 320 (default) | MPEG-1 layer III, constant bit rate, joint stereo, by LAME; 32, 44.1 or 48 kHz as the take (above that: 48000, or 44100 for 88.2 / 176.4 kHz); a LAME Info tag with the encoder delay and padding, so that gapless players give back exactly the frames asked for |
 
 Samples beyond full scale are clipped in the file; `peak` and `clipped`
-say whether that happened. MP3 needs LAME (libmp3lame) on the daemon's
-machine; `formats.mp3.available` says whether it is there.
+say whether that happened. MP3 uses bundled LAME. `formats.mp3.available`
+is always `true` (retained for protocol compatibility); `renderer` reports
+whether the build can render takes.
 
 ### 10.1 Commands
 
@@ -1047,8 +1048,8 @@ Errors of `export.start`: `bad_request` (a member missing or of the wrong
 type), `invalid` (`what`, `format`, `bits`, `kbps` unknown; a range that is
 empty or goes beyond the take), `not_found` (no such take; the take has no
 such track), `state` (no session open; the take is being recorded or not
-repaired), `format` (its length cannot be read), `unsupported` (MP3 without
-LAME; a daemon built without the renderer), `full` (8 exports are waiting
+repaired), `format` (its length cannot be read), `unsupported` (a daemon built without
+the renderer), `full` (8 exports are waiting
 already). `export.cancel`: `not_found`, `state` (it has ended). An export
 that fails later says so in `exports`, not as an error.
 

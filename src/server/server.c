@@ -58,8 +58,7 @@ bm_server *bm_server_create(const bm_server_config *cfg)
         s->lan = s->lan_name;
     }
     if (!bm_server_arrange_create(s)) bm_log(BM_LOG_WARN, "no arrangement view: out of memory");
-    if (!bm_server_export_create(s, cfg->mp3_lib, cfg->export_source)) bm_log(BM_LOG_WARN, "no exports: out of memory");
-    s->cfg.mp3_lib = NULL;
+    if (!bm_server_export_create(s, cfg->export_source)) bm_log(BM_LOG_WARN, "no exports: out of memory");
     return s;
 }
 

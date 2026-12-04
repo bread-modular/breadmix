@@ -288,7 +288,7 @@ SMOKE_LIST="$T/list" make --no-print-directory -s smoke > "$T/out" 2>&1; rc=$?
 [ $rc -ne 0 ] && ok || bad "make smoke hides a failure (exit $rc)"
 # browser tests the change needs, and no browser: never CHECK PASSED
 printf '%s\n' "## passes" "test_ring wrap" > "$T/list"
-SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=auto JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
 [ $rc -eq 3 ] && grep -q "CHECK INCOMPLETE" "$T/out" && ! grep -q "CHECK PASSED" "$T/out" && ok \
     || bad "browser tests skipped without a browser: exit $rc, $(tail -3 "$T/out")"
 SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=1 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?

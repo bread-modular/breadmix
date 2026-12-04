@@ -1,7 +1,8 @@
-# BreadMix build.  No configure step, no third-party dependencies:
-# C11, libc, libm, pthreads and system libraries; a Darwin-only Objective-C adapter.
+# BreadMix build. C11, system libraries and the bundled LAME encoder.
+# The upstream LAME configure step runs offline from the checked-in archive.
 #
 #   make            build build/libbreadmix.a, build/breadmixd and the tests
+#   make dist       build a relocatable tarball in build/dist/
 #   make check      after a fix: lint, the smoke suite (seconds) and the tests
 #                   of what changed in the working tree (docs/TESTING.md).
 #                   BASE=main: everything since main, commits too.
@@ -69,11 +70,6 @@ ifeq ($(UNAME_S),Linux)
   ALL_LDFLAGS += -Wl,-z,now
 endif
 ALL_LDLIBS  := -lm $(LDLIBS)
-# dlopen (bm_dl_open: the MP3 encoder is loaded when it is installed, never
-# linked).  In libc since glibc 2.34; older ones need libdl.
-ifeq ($(UNAME_S),Linux)
-  ALL_LDLIBS += -ldl
-endif
 ifeq ($(UNAME_S),Darwin)
   ALL_LDLIBS += -framework CoreAudio -framework CoreMIDI -framework CoreFoundation \
                 -framework AudioUnit -framework AudioToolbox \
@@ -104,10 +100,49 @@ TEST_BINS   := $(TEST_SRCS:%.c=$(BUILD)/%) $(DARWIN_OBJC_TEST_SRCS:%.m=$(BUILD)/
 LIB         := $(BUILD)/libbreadmix.a
 DAEMON      := $(BUILD)/breadmixd
 
-.PHONY: all test tests lint san tsan soak test-long run clean check smoke check-plan test-ui test-full
+LAME_VENDOR := third_party/lame
+LAME_WORK   := $(BUILD)/vendor/lame
+LAME_HEADER := $(LAME_WORK)/lame-3.100/include
+# The script starts its own upstream make, so do not mark this recipe recursive.
+LAME_MAKE   := $(MAKE)
+LAME_INPUTS := $(LAME_VENDOR)/lame-3.100.tar.gz $(LAME_VENDOR)/SHA256 tools/build/lame.sh
+ifeq ($(UNAME_S),Darwin)
+  LAME_NAME := libbreadmix-lame.0.dylib
+  DAEMON_RPATH := -Wl,-rpath,@loader_path/lib
+else ifeq ($(UNAME_S),Linux)
+  LAME_NAME := libbreadmix-lame.so.0
+  DAEMON_RPATH := -Wl,-rpath,'$$ORIGIN/lib'
+else
+  $(error BreadMix's bundled encoder builds on Linux and macOS)
+endif
+LAME_LIB := $(BUILD)/lib/$(LAME_NAME)
+TEST_RPATH := -Wl,-rpath,$(abspath $(BUILD)/lib)
+
+.PHONY: all test tests lint san tsan soak test-long run clean check smoke check-plan test-ui test-full dist
 .DEFAULT_GOAL := all
 
 all: $(LIB) $(DAEMON) tests
+
+$(LAME_LIB): $(LAME_INPUTS)
+	sh tools/build/lame.sh "$(abspath $(LAME_VENDOR))" "$(abspath $(LAME_WORK))" \
+	    "$(abspath $(BUILD)/lib)" "$(UNAME_S)" "$(CC)" "$(LAME_MAKE)"
+
+$(BUILD)/obj/src/export/export_mp3.o: $(LAME_LIB)
+$(BUILD)/obj/src/export/export_mp3.o: BACKEND_FLAGS += -I$(LAME_HEADER)
+
+DIST_NAME := breadmix-$(UNAME_S)-$(shell uname -m)
+dist: $(DAEMON) $(LAME_LIB)
+	@set -eu; mkdir -p "$(BUILD)/dist"; \
+	stage=$$(mktemp -d "$(BUILD)/dist/.stage.XXXXXX"); trap 'rm -rf "$$stage"' EXIT; \
+	root="$$stage/$(DIST_NAME)"; mkdir -p "$$root/lib" "$$root/third_party/lame"; \
+	cp "$(DAEMON)" "$$root/breadmixd"; cp "$(LAME_LIB)" "$$root/lib/"; \
+	cp -R web docs "$$root/"; cp README.md "$$root/"; \
+	cp $(LAME_VENDOR)/lame-3.100.tar.gz $(LAME_VENDOR)/SHA256 $(LAME_VENDOR)/NOTICE.md "$$root/third_party/lame/"; \
+	tar -xOzf "$(LAME_VENDOR)/lame-3.100.tar.gz" lame-3.100/COPYING > "$$root/third_party/lame/COPYING"; \
+	cp tools/build/lame.sh "$$root/third_party/lame/build.sh"; \
+	COPYFILE_DISABLE=1 tar -czf "$$stage/$(DIST_NAME).tar.gz" -C "$$stage" "$(DIST_NAME)"; \
+	mv -f "$$stage/$(DIST_NAME).tar.gz" "$(BUILD)/dist/"; \
+	echo "$(BUILD)/dist/$(DIST_NAME).tar.gz"
 
 ifeq ($(UNAME_S),Darwin)
 # The two providers can land independently; missing factories must not stop
@@ -169,9 +204,9 @@ $(BUILD)/obj/src/os/macos/privacy/%.o: src/os/macos/privacy/%.m
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_OBJCFLAGS) -c $< -o $@
 
-$(BUILD)/tests/os/macos/%: tests/os/macos/%.m tests/bm_test.h $(LIB)
+$(BUILD)/tests/os/macos/%: tests/os/macos/%.m tests/bm_test.h $(LIB) $(LAME_LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(ALL_OBJCFLAGS) -MF $@.d -Itests $< $(ALL_LDFLAGS) $(LIB) $(ALL_LDLIBS) -o $@
+	$(CC) $(ALL_OBJCFLAGS) -MF $@.d -Itests $< $(ALL_LDFLAGS) $(TEST_RPATH) $(LIB) $(LAME_LIB) $(ALL_LDLIBS) -o $@
 endif
 
 $(LIB): $(LIB_OBJS)
@@ -179,15 +214,15 @@ $(LIB): $(LIB_OBJS)
 	@rm -f $@
 	$(AR) rcs $@ $^
 
-$(DAEMON): $(DAEMON_OBJS) $(LIB) $(DAEMON_INFO_PLIST)
+$(DAEMON): $(DAEMON_OBJS) $(LIB) $(LAME_LIB) $(DAEMON_INFO_PLIST)
 ifneq ($(DAEMON_INFO_PLIST),)
 	@plutil -lint "$(DAEMON_INFO_PLIST)"
 endif
-	$(CC) $(ALL_LDFLAGS) $(DAEMON_LDFLAGS) $(DAEMON_OBJS) $(LIB) $(ALL_LDLIBS) -o $@
+	$(CC) $(ALL_LDFLAGS) $(DAEMON_LDFLAGS) $(DAEMON_RPATH) $(DAEMON_OBJS) $(LIB) $(LAME_LIB) $(ALL_LDLIBS) -o $@
 
-$(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB)
+$(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB) $(LAME_LIB)
 	@mkdir -p $(dir $@)
-	$(CC) $(ALL_CFLAGS) -MF $@.d -Itests $< $(ALL_LDFLAGS) $(LIB) $(ALL_LDLIBS) -o $@
+	$(CC) $(ALL_CFLAGS) -MF $@.d -Itests $< $(ALL_LDFLAGS) $(TEST_RPATH) $(LIB) $(LAME_LIB) $(ALL_LDLIBS) -o $@
 
 # The portable code must not reach the OS except through bm_platform.h and
 # the backend interfaces.  This catches the usual ways of doing so.

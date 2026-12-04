@@ -32,14 +32,13 @@ struct bm_export_hook {
     char                session[BM_PATH_LEN];   /* whose list the pages have */
 };
 
-bool bm_server_export_create(bm_server *s, const char *mp3_lib, const bm_export_source *source)
+bool bm_server_export_create(bm_server *s, const bm_export_source *source)
 {
     struct bm_export_hook *h = calloc(1, sizeof *h);
     s->export = h;
     if (!h) return false;
     bm_export_config cfg;
     memset(&cfg, 0, sizeof cfg);
-    cfg.mp3_lib = mp3_lib;
     cfg.source = source;
     h->snap = malloc(sizeof *h->snap);
     h->rq = malloc(sizeof *h->rq);
@@ -164,13 +163,9 @@ int bm_server_export_start(bm_server *s, const bm_export_start *in, uint32_t *id
         snprintf(why, why_len, "take %u has no track %u in the mixer", (unsigned)in->take,
                  (unsigned)in->track_id);
         break;
-    case BM_ERR_UNSUPPORTED: {
-        bm_export_caps caps;
-        bm_export_get_caps(h->x, &caps);
-        snprintf(why, why_len, "%s", !caps.renderer ? "this build cannot render takes (no src/render/)"
-                                                    : "MP3 needs LAME (libmp3lame), which is not installed");
+    case BM_ERR_UNSUPPORTED:
+        snprintf(why, why_len, "this build cannot render takes (no src/render/)");
         break;
-    }
     case BM_ERR_FULL:
         snprintf(why, why_len, "%u exports are waiting already", BM_EXPORT_MAX_QUEUED);
         break;
@@ -208,20 +203,16 @@ static void put_formats(bm_server *s, bm_json_out *o)
     bm_json_key(o, "mp3");
     bm_json_begin_object(o);
     bm_json_key(o, "available");
-    bm_json_put_bool(o, caps.mp3);
+    bm_json_put_bool(o, true);
     bm_json_key(o, "kbps");
     bm_json_begin_array(o);
     static const unsigned kbps[] = { 128, 160, 192, 256, 320 };
     for (size_t i = 0; i < BM_ARRAY_LEN(kbps); i++) bm_json_put_uint(o, kbps[i]);
     bm_json_end_array(o);
     bm_json_key(o, "encoder");
-    if (caps.mp3) {
-        char v[48];
-        snprintf(v, sizeof v, "LAME %s", caps.mp3_version);
-        bm_json_put_str(o, v);
-    } else {
-        bm_json_put_null(o);
-    }
+    char v[48];
+    snprintf(v, sizeof v, "LAME %s", caps.mp3_version);
+    bm_json_put_str(o, v);
     bm_json_end_object(o);
     bm_json_end_object(o);
 }

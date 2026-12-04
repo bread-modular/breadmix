@@ -196,7 +196,7 @@ The workflows it checks, as `make smoke` prints them:
 | 13 | A take cut short is repaired when its session is opened | `test_recover` |
 | 14 | 16 tracks for ten minutes of audio, nothing dropped | `breadmixd --mode fast` |
 | 15 | The page's own logic: levels and fader taper, meter frames, messages, the client, the timeline, dragging | `node --test tests/web/logic.test.js timeline.test.js drag.test.js` |
-| 16 | Export a take: the master, its stems or one track, a range, WAV or MP3; download it | `test_export_server` (over the WebSocket and HTTP; compared with the renderer when the build has it), `test_export` (WAV to the sample, MP3 frames and LAME tag when LAME is installed) |
+| 16 | Export a take: the master, its stems or one track, a range, WAV or MP3; download it | `test_export_server` (over the WebSocket and HTTP; compared with the renderer when the build has it), `test_export` (WAV to the sample, MP3 frames and the bundled encoder's LAME tag) |
 
 ### How much of what users do
 
@@ -232,7 +232,7 @@ README's first session and the sections of the [user guide](USER_GUIDE.md):
 | 25 | Disk nearly full, slow disk | no: `make test`, `make test-long` |
 | 26 | Work in the page: mouse, touch, keys | no: `make test-ui` |
 | 27 | A real MIDI controller | no: `test_rawmidi` in `make test` (named pipes), hardware by hand |
-| 28 | Export a take as WAV or MP3 and download it, also from another computer | yes (16); MP3 only where LAME is installed |
+| 28 | Export a take as WAV or MP3 and download it, also from another computer | yes (16) |
 
 **23 of 28, about 80 %**, counting 14 and 22 as partly. All 23 are checked
 below the page: through `bm_app` and through the WebSocket messages the page

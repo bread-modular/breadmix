@@ -45,7 +45,8 @@ development machine).
 
 ## 2. Hard rules
 
-1. **C11 core, no third-party libraries.** The OS adapters use system
+1. **C11 core, no external build dependencies beyond the system toolchain.**
+   The export module links the bundled LAME encoder. The OS adapters use system
    libraries and frameworks. The macOS microphone consent adapter is the
    small Objective-C exception. WAV/RF64, MIDI files, MIDI parsing, the
    resampler, HTTP, WebSocket (with SHA-1 and base64) and JSON are ours.
@@ -1189,11 +1190,11 @@ messages in PROTOCOL.md 10, files in SESSION_FORMAT.md 13.
   export from numbers and track names reduced to `[A-Za-z0-9._-]`; a
   download is found by export id and one of its file names, in the open
   session only.
-- **MP3** is LAME, loaded with `bm_dl_open` (the platform layer's dlopen)
-  when the daemon starts: libmp3lame 3.99.5 or newer, wherever the system
-  keeps it (`--mp3-lib` to name it). It is never a build dependency; without
-  it an MP3 export is `unsupported` and WAV works. macOS: `brew install lame`;
-  Linux: the distribution's `lame` / `libmp3lame0` package.
+- **MP3** uses the required, dynamically linked LAME 3.100 library. The build
+  checks the archive checksum and builds the shared library offline. The private
+  library name avoids system LAME; the daemon resolves `lib/` relative to its
+  executable (`@loader_path` on macOS, `$ORIGIN` on Linux). `make dist` ships
+  the library, complete upstream source archive, and LGPL notices.
 - **The renderer** (`bm_render.h`, phase r) is a separate module; the export
   uses it through `export_render.c`, which the Makefile builds against it only
   when `src/render/` is in the tree (`-DBM_HAVE_RENDER`). Tests of the export

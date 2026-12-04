@@ -1,7 +1,7 @@
 /*
  * bm_export.h - audio files made from a take: the master, every track's
  * stem, or one track, over the whole take or an exact range of frames, as
- * WAV (16 or 24 bit; RF64 past 4 GiB) or MP3 (LAME, when it is installed).
+ * WAV (16 or 24 bit; RF64 past 4 GiB) or MP3 (bundled LAME).
  *
  * OWNER: the export (src/export/, tests/test_export*.c).  The server
  * (src/server/export_routes.c) turns its commands and routes into these
@@ -119,9 +119,6 @@ typedef struct bm_export bm_export;
 
 typedef struct bm_export_config {
     const bm_export_source *source;   /* NULL: bm_export_render_source() */
-    /* The LAME library: NULL looks in the usual places (libmp3lame.so.0,
-     * libmp3lame.0.dylib, Homebrew and MacPorts), "" means no MP3. */
-    const char *mp3_lib;
     uint64_t    reserve_bytes;        /* 0: BM_EXPORT_RESERVE */
     /* Writing speed while a take is being recorded (bytes a second, 0:
      * 16 MiB/s), so that the recorder keeps the disk. */
@@ -135,8 +132,7 @@ void bm_export_destroy(bm_export *e);
 
 typedef struct bm_export_caps {
     bool renderer;                /* the build has the offline renderer */
-    bool mp3;                     /* LAME was found */
-    char mp3_version[32];         /* its version, "" without */
+    char mp3_version[32];         /* bundled encoder version */
 } bm_export_caps;
 void bm_export_get_caps(bm_export *e, bm_export_caps *out);
 
@@ -144,7 +140,7 @@ void bm_export_get_caps(bm_export *e, bm_export_caps *out);
  * Queues an export; the request and the snapshot are copied.  `id` (never
  * 0, never reused while the process lives) names it from then on.
  * BM_ERR_INVALID: a request that makes no sense (range, bits, kbps, what);
- * BM_ERR_UNSUPPORTED: MP3 without LAME, or no renderer; BM_ERR_FULL: too
+ * BM_ERR_UNSUPPORTED: no renderer; BM_ERR_FULL: too
  * many waiting; BM_ERR_NOMEM.
  */
 int bm_export_submit(bm_export *e, const bm_export_request *rq, const bm_export_snapshot *snap,
