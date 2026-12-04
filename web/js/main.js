@@ -194,6 +194,7 @@ function showLink(link) {
   setText($("banner"), link === "incompatible"
     ? `The daemon speaks protocol ${app.store.hello?.proto}, this page another one. Reload the page.`
     : `Connection to the daemon lost: trying again…${rec ? " It was recording and goes on recording as long as it runs." : ""}`);
+  app.arrange?.exportAudio.linkChanged(link);
   if (link !== "synced") closePopover();
   if (app.transport && app.store.state) app.transport.update();
   app.panel?.log(text, usable ? "info" : "warning");
@@ -231,6 +232,7 @@ function onMessage(r, m) {
       modes.update();
       break;
     case "arrange": arrange.message(m); break;
+    case "exports": arrange.exportAudio.jobs.message(m); break;
     case "transport": transport.update(); modes.update(); mixer.solo(); arrange.lanes(); arrange.transport(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
     case "midi": controls.tagAll(); panel.midi(); learn.show(); break;
     case "devices": if (store.state) { panel.audio(); mixer.update(store.state); } panel.midi(); controls.tagAll(); break;

@@ -12,6 +12,7 @@ import { PEAK_STATE, TileStore } from "./tiles.js";
 import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, clipsOf, levelFor, loopDragged, loopHit, sampleLine, snapTo, ticks, waveColumns } from "./timeline.js";
 import { Raster, mix, pixel } from "./raster.js";
 import { Selection } from "./selection.js";
+import { AudioExport } from "./export_audio.js";
 import { $, btn, el, menu, setText, setTitle, toast } from "./ui.js";
 
 const LANE = { def: 66, min: 28, max: 260, plain: 32 };   // height of a strip's own lane
@@ -187,9 +188,12 @@ export class Arrange {
     this.saved = this.#load();
     this.store = new TileStore({
       get: async (path, signal) => {
-        const r = await (app.fetch ?? fetch)(path, { signal });
+        const dir = this.dir, r = await (app.fetch ?? fetch)(path, { signal });
         if (!r.ok) throw new Error(`${path.split("?")[0]}: ${r.status}`);
-        return path.includes("?") ? r.arrayBuffer() : r.json();
+        if (path.includes("?")) return r.arrayBuffer();
+        const layout = await r.json();
+        this.layoutDir = dir;
+        return layout;
       },
       changed: () => { this.dirty = true; },
       log: (text) => app.panel?.log(text, "warning"),
@@ -198,6 +202,7 @@ export class Arrange {
     this.autoH = AUTO_H;
     this.#dom();
     this.sel = new Selection(this);
+    this.exportAudio = new AudioExport(this);
     this.#tools();
     this.#wheel();
     this.#pointer();
