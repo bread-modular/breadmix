@@ -4,7 +4,7 @@
  * WAV contents to the sample, 16-bit dither, exact ranges, stems, the
  * finished directory and its manifest, cancel, failures of the source and
  * of the disk (nothing half written is left), the free space rule, the
- * queue's limits, and MP3 through LAME when it is installed.
+ * queue's limits, and MP3 through the bundled LAME library.
  */
 #include "bm_test.h"
 #include "bm_test_util.h"
@@ -98,7 +98,7 @@ typedef struct fixture {
     bm_export_info     *info;     /* scratch for get() */
 } fixture;
 
-static bool setup_with(fixture *f, const char *mp3_lib, uint64_t reserve)
+static bool setup(fixture *f)
 {
     memset(f, 0, sizeof *f);
     bm_platform_init();
@@ -112,17 +112,11 @@ static bool setup_with(fixture *f, const char *mp3_lib, uint64_t reserve)
     bm_export_config cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.source = &f->src;
-    cfg.mp3_lib = mp3_lib;
-    cfg.reserve_bytes = reserve ? reserve : 1u << 20;
+    cfg.reserve_bytes = 1u << 20;
     f->x = bm_export_create(&cfg);
     f->snap = calloc(1, sizeof *f->snap);
     f->info = calloc(BM_EXPORT_MAX_JOBS, sizeof *f->info);
     return f->x && f->snap && f->info;
-}
-
-static bool setup(fixture *f)
-{
-    return setup_with(f, "", 0);
 }
 
 static void teardown(fixture *f)
@@ -378,12 +372,6 @@ BM_TEST(bad_requests_are_refused)
     rq.format = BM_EXPORT_MP3;
     rq.kbps = 100;
     BM_CHECK_EQ_I(bm_export_submit(f.x, &rq, f.snap, &id), BM_ERR_INVALID);
-    rq.kbps = 192;   /* "" was given for the library: no MP3 */
-    BM_CHECK_EQ_I(bm_export_submit(f.x, &rq, f.snap, &id), BM_ERR_UNSUPPORTED);
-    bm_export_caps caps;
-    bm_export_get_caps(f.x, &caps);
-    BM_CHECK(!caps.mp3);
-    BM_CHECK(caps.renderer);   /* a source was given */
     BM_CHECK_EQ_I(bm_export_list(f.x, NULL, f.info, 4), 0);
     BM_CHECK_EQ_I(bm_export_cancel(f.x, 1), BM_ERR_NOT_FOUND);
     BM_CHECK_EQ_I(bm_export_delete(f.x, 1), BM_ERR_NOT_FOUND);
@@ -563,7 +551,6 @@ BM_TEST(writing_slows_down_while_a_take_is_recorded)
     bm_export_config cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.source = &f.src;
-    cfg.mp3_lib = "";
     cfg.reserve_bytes = 1u << 20;
     cfg.recording_rate = 2u << 20;   /* 2 MiB/s */
     f.x = bm_export_create(&cfg);
@@ -590,18 +577,13 @@ BM_TEST(writing_slows_down_while_a_take_is_recorded)
 static const int mp3_kbps[16] = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0 };
 static const int mp3_rates[4] = { 44100, 48000, 32000, 0 };
 
-BM_TEST(mp3_through_lame_when_it_is_installed)
+BM_TEST(mp3_through_bundled_lame)
 {
     fixture f;
-    BM_REQUIRE(setup_with(&f, NULL, 0));
+    BM_REQUIRE(setup(&f));
     bm_export_caps caps;
     bm_export_get_caps(f.x, &caps);
-    if (!caps.mp3) {
-        printf("    SKIP: no LAME (libmp3lame) on this machine: MP3 not tested\n");
-        teardown(&f);
-        return;
-    }
-    BM_CHECK(caps.mp3_version[0] != '\0');
+    BM_CHECK_STR(caps.mp3_version, "3.100");
     bm_export_request rq = request(&f, BM_EXPORT_MASTER, 0, 10 * RATE);
     rq.format = BM_EXPORT_MP3;
     rq.kbps = 192;
@@ -645,7 +627,7 @@ BM_TEST(mp3_through_lame_when_it_is_installed)
     const uint32_t counted = (uint32_t)info[8] << 24 | (uint32_t)info[9] << 16 | (uint32_t)info[10] << 8 | info[11];
     BM_CHECK_EQ_U(counted, frames - 1);
     const unsigned char *lame = info + 120;   /* the LAME extension: after flags, frames, bytes, TOC, quality */
-    BM_CHECK(memcmp(lame, "LAME", 4) == 0 || memcmp(lame, "Lavc", 4) == 0 || memcmp(lame, "L3.9", 4) == 0);
+    BM_CHECK(memcmp(lame, "LAME3.100", 9) == 0);
     const unsigned delay = (unsigned)lame[21] << 4 | lame[22] >> 4;
     const unsigned padding = ((unsigned)lame[22] & 15u) << 8 | lame[23];
     /* frames x 1152 = delay + the samples + padding: exactly the range */
@@ -664,4 +646,4 @@ BM_TEST_MAIN("export",
              BM_CASE(a_full_disk_fails_the_export_cleanly),
              BM_CASE(a_crash_leftover_is_removed_and_the_queue_is_bounded),
              BM_CASE(writing_slows_down_while_a_take_is_recorded),
-             BM_CASE(mp3_through_lame_when_it_is_installed))
+             BM_CASE(mp3_through_bundled_lame))

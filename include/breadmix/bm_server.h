@@ -49,9 +49,6 @@ typedef struct bm_server_config {
                                 /* one that takes nothing of what is sent  */
     uint32_t       request_ms;  /* 10000: to send a whole HTTP request */
 
-    /* Exports (PROTOCOL.md 10): the LAME library for MP3; NULL = look in
-     * the usual places, "" = no MP3. */
-    const char    *mp3_lib;
     /* Tests: where exports get their audio; NULL = the offline renderer. */
     const struct bm_export_source *export_source;
 } bm_server_config;

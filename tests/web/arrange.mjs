@@ -331,7 +331,7 @@ try {
         await f.eval(`(() => {
           const app = breadmix, get = app.fetch, call = app.client.call;
           window.restoreExport = () => { app.fetch = get; app.client.call = call; };
-          window.exportBackend = { renderer: { available: false }, formats: { mp3: { available: false } }, exports: [] };
+          window.exportBackend = { renderer: { available: false }, formats: { mp3: { available: true, encoder: 'test encoder' } }, exports: [] };
           app.fetch = (path, init) => path === '/api/exports' ? Promise.resolve(Response.json(window.exportBackend)) : (get ?? fetch)(path, init);
           app.client.call = (op, members) => {
             if (op !== 'export.start') return call.call(app.client, op, members);
@@ -357,7 +357,7 @@ try {
         })()`), [true, "Export Audio", "exportFormat"], "named modal and first field focused");
         await f.until("document.querySelector('#exportAudio').textContent.includes('Audio rendering is not available')", "renderer unavailable");
         is(await choices(), [
-          ["wav", [["WAV", false], ["MP3", true]]],
+          ["wav", [["WAV", false], ["MP3", false]]],
           ["entire", [["Entire take", false], ["Selected time range", true]]],
           ["master", [["Master only", false], ["All stems", false], ["Selected track only", true]]],
         ], "defaults without a selection");
@@ -371,7 +371,7 @@ try {
         is((await sel()).rows, [1], "one actual lane selected");
         const expected = await arr(`({ take: a.take.take, format: 'mp3', what: 'track', track: a.rows[1].head.id,
           from: Math.floor(a.sel.from / a.take.scale), to: Math.ceil(a.sel.to / a.take.scale) })`);
-        await f.eval(`Object.assign(window.exportBackend, { renderer: { available: true }, formats: { mp3: { available: true, encoder: 'test encoder' } } })`);
+        await f.eval(`window.exportBackend.renderer = { available: true }`);
         await openExport();
         await f.until("!document.querySelector('#exportAudio button[type=submit]').disabled && document.getElementById('exportFormatHint').textContent.includes('test encoder')", "renderer and encoder available");
         const one = await choices();

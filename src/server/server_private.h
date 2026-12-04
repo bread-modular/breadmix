@@ -214,8 +214,7 @@ typedef struct bm_export_start {
     uint16_t    kbps;
 } bm_export_start;
 
-bool bm_server_export_create(bm_server *s, const char *mp3_lib,
-                             const struct bm_export_source *source);   /* false: no exports */
+bool bm_server_export_create(bm_server *s, const struct bm_export_source *source);
 void bm_server_export_destroy(bm_server *s);
 struct bm_export *bm_server_exporter(bm_server *s);              /* NULL without */
 /* Checks the request against the open session and queues it: BM_OK and

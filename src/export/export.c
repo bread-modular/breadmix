@@ -36,8 +36,6 @@ typedef struct job {
 struct bm_export {
     bm_export_config        cfg;
     const bm_export_source *src;
-    bm_lame                *lame;
-    char                    lame_version[32];
 
     bm_mutex  *mu;
     bm_cond   *cv;
@@ -165,11 +163,9 @@ bm_export *bm_export_create(const bm_export_config *cfg)
     bm_export *e = calloc(1, sizeof *e);
     if (!e) return NULL;
     if (cfg) e->cfg = *cfg;
-    e->cfg.mp3_lib = NULL;   /* not kept */
     if (!e->cfg.reserve_bytes) e->cfg.reserve_bytes = BM_EXPORT_RESERVE;
     if (!e->cfg.recording_rate) e->cfg.recording_rate = DEFAULT_RECORDING_RATE;
     e->src = cfg && cfg->source ? cfg->source : bm_export_render_source();
-    e->lame = bm_lame_load(cfg ? cfg->mp3_lib : NULL, e->lame_version, sizeof e->lame_version);
     e->next_id = 1;
     atomic_init(&e->rev, 1u);
     atomic_init(&e->recording, false);
@@ -207,7 +203,6 @@ void bm_export_destroy(bm_export *e)
         bm_thread_join(e->thread);
     }
     for (uint32_t i = 0; i < e->n_jobs; i++) free_job(e->jobs[i]);
-    bm_lame_unload(e->lame);
     bm_cond_destroy(e->cv);
     bm_mutex_destroy(e->mu);
     free(e->buf);
@@ -218,8 +213,7 @@ void bm_export_get_caps(bm_export *e, bm_export_caps *out)
 {
     memset(out, 0, sizeof *out);
     out->renderer = e->src != bm_export_render_source() || bm_export_have_renderer();
-    out->mp3 = e->lame != NULL;
-    bm_strlcpy(out->mp3_version, e->lame_version, sizeof out->mp3_version);
+    bm_strlcpy(out->mp3_version, bm_export_mp3_version(), sizeof out->mp3_version);
 }
 
 static bool ended(const job *j)
@@ -238,7 +232,6 @@ static int check_request(bm_export *e, const bm_export_request *rq)
         if (rq->kbps != 128 && rq->kbps != 160 && rq->kbps != 192 && rq->kbps != 256 &&
             rq->kbps != 320)
             return BM_ERR_INVALID;
-        if (!e->lame) return BM_ERR_UNSUPPORTED;
     } else {
         return BM_ERR_INVALID;
     }
@@ -595,7 +588,7 @@ static int open_all(run *r)
         if (!bm_path_join(path, sizeof path, r->part, f->name))
             return fail(r, BM_ERR_INVALID, "the session's path is too long");
         rc = rq->format == BM_EXPORT_MP3
-                 ? bm_export_mp3_open(&r->w[i], e->lame, path, rq->sample_rate, rq->kbps)
+                 ? bm_export_mp3_open(&r->w[i], path, rq->sample_rate, rq->kbps)
                  : bm_export_wav_open(&r->w[i], path, rq->sample_rate, rq->bits);
         if (rc != BM_OK) return fail(r, rc, "cannot write %s: %s", f->name, bm_strerror(rc));
     }

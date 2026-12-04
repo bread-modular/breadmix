@@ -3,7 +3,7 @@
  *
  *   export.c         the jobs, the thread, the directories
  *   export_wav.c     WAV / RF64 files (through bm_rf64.h), 16-bit dither
- *   export_mp3.c     MP3 files through LAME, loaded with bm_dl_open
+ *   export_mp3.c     MP3 files through LAME, linked to the bundled library
  *   export_render.c  bm_export_render_source: the offline renderer
  *
  * A writer takes interleaved stereo float, BM_EXPORT_CHUNK frames or fewer
@@ -28,14 +28,10 @@ int bm_export_wav_open(bm_export_writer **out, const char *path, uint32_t sample
 
 /* ---- export_mp3.c ---------------------------------------------------------- */
 
-typedef struct bm_lame bm_lame;
-
-/* NULL: not found (or "" was asked for).  `version` gets LAME's. */
-bm_lame *bm_lame_load(const char *path, char *version, size_t version_len);
-void bm_lame_unload(bm_lame *l);
+const char *bm_export_mp3_version(void);
 /* Constant bit rate, joint stereo.  Above 48 kHz the file is resampled to
  * 48000 (44100 for the 44.1 kHz family): MP3 has no higher rates. */
-int bm_export_mp3_open(bm_export_writer **out, bm_lame *l, const char *path,
+int bm_export_mp3_open(bm_export_writer **out, const char *path,
                        uint32_t sample_rate, uint16_t kbps);
 /* The sample rate an MP3 of this input gets. */
 uint32_t bm_export_mp3_rate(uint32_t sample_rate);

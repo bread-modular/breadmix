@@ -21,7 +21,7 @@ backends and simulated clocks.
 | Binutils | GNU ld / ar 2.47 |
 | Make | GNU Make 4.4.1 |
 | Kernel UAPI headers | `/usr/include/sound/asound.h`, `/usr/include/sound/asequencer.h` present (what the ALSA backend needs) |
-| alsa-lib headers | `/usr/include/alsa/` present; **not used** (no third-party libraries) |
+| alsa-lib headers | `/usr/include/alsa/` present; **not used** (kernel ALSA interface) |
 | Home file system | ext4 (`rw,noatime`) on NVMe, 200 GiB free of 251 GiB |
 
 BreadMix builds and passes its tests here with both compilers, with

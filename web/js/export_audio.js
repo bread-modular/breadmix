@@ -46,7 +46,7 @@ export class AudioExport {
     this.output = output;
     this.rangeHint = rangeHint;
     this.trackHint = trackHint;
-    fillSelect(format, [["wav", "WAV"], ["mp3", "MP3", true]], "wav");
+    fillSelect(format, [["wav", "WAV"], ["mp3", "MP3"]], "wav");
     format.autofocus = true;
     this.availability = el("p", "dtext");
     this.availability.setAttribute("role", "status");
@@ -103,10 +103,8 @@ export class AudioExport {
   }
 
   #syncSubmit() {
-    const mp3 = this.jobs.info?.formats?.mp3, available = mp3?.available === true;
-    fillSelect(this.format, [["wav", "WAV"], ["mp3", "MP3", !available]], this.format.value || "wav");
-    setText(this.formatHint, available ? (mp3.encoder ? `MP3 encoder: ${mp3.encoder}` : "") :
-      this.jobs.info ? "MP3 encoding is not available on this server." : "");
+    const encoder = this.jobs.info?.formats?.mp3?.encoder;
+    setText(this.formatHint, encoder ? `MP3 encoder: ${encoder}` : "");
     const blocked = this.#blocked();
     setText(this.availability, blocked);
     this.submit.disabled = !!blocked;
@@ -122,7 +120,6 @@ export class AudioExport {
     if (renderer === false || available === false || renderer?.available === false) {
       return renderer?.reason || "Audio rendering is not available on this server.";
     }
-    if (this.format.value === "mp3" && !info.formats?.mp3?.available) return "Choose WAV to export without an MP3 encoder.";
     const now = this.#context(), before = this.context;
     if (now.key !== before.key || now.length !== before.length ||
         (this.range.value === "selection" && String(now.range) !== String(before.range)) ||

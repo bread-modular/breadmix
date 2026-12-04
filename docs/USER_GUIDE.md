@@ -478,8 +478,7 @@ cannot be read) leaves no files behind and says why.
 
 - Levels above full scale are clipped in the file; the export says how many samples
   were, so that you can lower the master and export again.
-- **MP3** needs LAME on the computer that runs BreadMix (Linux: the `lame` package of
-  your distribution; macOS: `brew install lame`). Without it only WAV is offered.
+- **MP3** uses the LAME encoder included with BreadMix.
   MP3 players that read LAME's header (most do) play exactly the exported range;
   others add a few milliseconds of silence at the start.
 

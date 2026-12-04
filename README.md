@@ -11,9 +11,8 @@ It has two parts:
   work. With `make run`, other computers on your network can open it too.
 
 The BreadMix core is C11. macOS uses a small Objective-C adapter for
-microphone consent. There are no third-party libraries to build it; MP3
-export uses LAME (libmp3lame) when it is installed, and WAV export works
-without it.
+microphone consent. MP3 export uses LAME 3.100, built offline from the
+verified source archive in this repository. There is no system LAME to install.
 
 ## What it does today
 
@@ -67,7 +66,7 @@ controllers have not been tried yet. The list is in
 
 ## What you need
 
-- Linux: GCC or Clang, GNU Make, and the kernel sound headers
+- Linux: GCC or Clang, GNU Make, `sha256sum`, and the kernel sound headers
   (`/usr/include/sound/asound.h`).
 - macOS: Apple Command Line Tools (Clang and `make`); see
   [Mac setup](docs/MACOS.md).
@@ -83,9 +82,17 @@ Node and Python are needed only for some tests and measuring tools.
 make
 ```
 
-This builds `build/breadmixd` and the tests. There is no install step: run it
-from this directory, because it looks for the page in `web/`. (Or tell it
-where the page is with `--web DIR`.)
+This builds `build/breadmixd`, its required shared encoder under `build/lib/`,
+and the tests. Run the development build from this directory because it looks
+for the page in `web/`, or pass `--web DIR`.
+
+To package for the current OS and architecture, run `make dist`. Extract
+`build/dist/breadmix-<OS>-<arch>.tar.gz` anywhere and keep `breadmixd`, `lib/`,
+and `web/` together. From the extracted directory, run
+`./breadmixd --backend coreaudio` on macOS or `./breadmixd --backend alsa` on
+Linux. From another working directory, use `--web /path/to/extracted/web`.
+The tarball includes the LAME source, license, and rebuild instructions in
+[`third_party/lame`](third_party/lame/NOTICE.md).
 
 ## Start it
 

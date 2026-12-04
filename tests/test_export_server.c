@@ -75,7 +75,7 @@ typedef struct fixture {
     uint32_t          id[2];
 } fixture;
 
-static bool setup_bound(fixture *f, const bm_export_source *src, const char *mp3_lib, const char *bind)
+static bool setup_bound(fixture *f, const bm_export_source *src, const char *bind)
 {
     memset(f, 0, sizeof *f);
     bm_platform_init();
@@ -108,7 +108,6 @@ static bool setup_bound(fixture *f, const bm_export_source *src, const char *mp3
     memset(&sc, 0, sizeof sc);
     sc.app = f->app;
     sc.web_root = f->root;
-    sc.mp3_lib = mp3_lib;
     sc.export_source = src;
     sc.bind_ip = bind;
     f->server = bm_server_create(&sc);
@@ -117,9 +116,9 @@ static bool setup_bound(fixture *f, const bm_export_source *src, const char *mp3
     return f->port != 0;
 }
 
-static bool setup(fixture *f, const bm_export_source *src, const char *mp3_lib)
+static bool setup(fixture *f, const bm_export_source *src)
 {
-    return setup_bound(f, src, mp3_lib, NULL);
+    return setup_bound(f, src, NULL);
 }
 
 static void teardown(fixture *f)
@@ -198,7 +197,7 @@ static float s24_at(const tc_response *r, uint64_t frame, int ch)
 BM_TEST(a_page_exports_the_master_and_downloads_it)
 {
     fixture f;
-    BM_REQUIRE(setup(&f, &known_source, ""));
+    BM_REQUIRE(setup(&f, &known_source));
     tc_ws *a = tc_client(f.port), *b = tc_client(f.port);
     BM_REQUIRE(a && b);
 
@@ -210,7 +209,8 @@ BM_TEST(a_page_exports_the_master_and_downloads_it)
     BM_CHECK_STR(tc_str(v, "op"), "exports");
     BM_CHECK(bm_json_bool(tc_path(v, "renderer"), false));
     BM_CHECK(bm_json_bool(tc_path(v, "formats.wav.available"), false));
-    BM_CHECK(!bm_json_bool(tc_path(v, "formats.mp3.available"), true));   /* "" given */
+    BM_CHECK(bm_json_bool(tc_path(v, "formats.mp3.available"), false));
+    BM_CHECK_STR(tc_str(v, "formats.mp3.encoder"), "LAME 3.100");
     BM_CHECK_EQ_U(bm_json_len(bm_json_get(v, "exports")), 0);
     bm_json_free(v);
     tc_response_free(&r);
@@ -268,10 +268,41 @@ BM_TEST(a_page_exports_the_master_and_downloads_it)
     teardown(&f);
 }
 
+BM_TEST(a_page_exports_and_downloads_an_mp3)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f, &known_source));
+    tc_ws *a = tc_client(f.port);
+    BM_REQUIRE(a);
+    const uint32_t id = start(a, "\"take\":1,\"what\":\"master\",\"format\":\"mp3\","
+                                 "\"kbps\":192,\"from\":1000,\"to\":49000");
+    BM_REQUIRE(id != 0);
+    bm_json *m = wait_ended(a, id);
+    BM_REQUIRE(m);
+    const bm_json *x = find_export(m, id);
+    BM_CHECK_STR(tc_str(x, "state"), "done");
+    BM_CHECK_STR(tc_str(x, "format"), "mp3");
+    BM_CHECK_NEAR(tc_num(x, "kbps"), 192, 0);
+    const char *url = tc_str(x, "files.0.url");
+    BM_REQUIRE(url && url[0]);
+    tc_response r = tc_http(f.port, "GET", url, NULL);
+    BM_CHECK_EQ_I(r.status, 200);
+    BM_CHECK(tc_has_line(&r, "Content-Type: audio/mpeg"));
+    BM_CHECK(tc_has_line(&r, "Content-Disposition: attachment; filename=\"take-0001-master.mp3\""));
+    BM_CHECK_EQ_U(r.body_len, (uint64_t)tc_num(x, "files.0.bytes"));
+    BM_REQUIRE(r.body && r.body_len >= 40);
+    BM_CHECK_EQ_U((unsigned char)r.body[0], 0xff);
+    BM_CHECK(memcmp(r.body + 36, "Info", 4) == 0);
+    tc_response_free(&r);
+    bm_json_free(m);
+    tc_ws_free(a);
+    teardown(&f);
+}
+
 BM_TEST(stems_and_one_track_in_16_bit)
 {
     fixture f;
-    BM_REQUIRE(setup(&f, &known_source, ""));
+    BM_REQUIRE(setup(&f, &known_source));
     tc_ws *a = tc_client(f.port);
     BM_REQUIRE(a);
     uint32_t id = start(a, "\"take\":1,\"what\":\"stems\",\"master\":true,\"bits\":16");
@@ -320,7 +351,7 @@ BM_TEST(stems_and_one_track_in_16_bit)
 BM_TEST(what_cannot_be_exported_is_refused)
 {
     fixture f;
-    BM_REQUIRE(setup(&f, &known_source, ""));
+    BM_REQUIRE(setup(&f, &known_source));
     tc_ws *a = tc_client(f.port);
     BM_REQUIRE(a);
     BM_CHECK_STR(refused(a, "\"what\":\"master\""), "bad_request");             /* no take */
@@ -336,7 +367,6 @@ BM_TEST(what_cannot_be_exported_is_refused)
     BM_CHECK_STR(refused(a, "\"take\":1,\"what\":\"master\",\"format\":\"flac\""), "invalid");
     BM_CHECK_STR(refused(a, "\"take\":1,\"what\":\"master\",\"bits\":32"), "invalid");
     BM_CHECK_STR(refused(a, "\"take\":1,\"what\":\"master\",\"format\":\"mp3\",\"kbps\":100"), "invalid");
-    BM_CHECK_STR(refused(a, "\"take\":1,\"what\":\"master\",\"format\":\"mp3\""), "unsupported");
     BM_CHECK_STR(refused(a, "\"take\":1,\"what\":\"stems\",\"master\":1"), "bad_request");
     BM_CHECK_STR(tc_result(a, "{\"op\":\"export.cancel\",\"id\":5"), "not_found");
     BM_CHECK_STR(tc_result(a, "{\"op\":\"export.delete\",\"id\":5"), "not_found");
@@ -359,7 +389,7 @@ BM_TEST(what_cannot_be_exported_is_refused)
 BM_TEST(cancel_delete_and_the_session_boundary)
 {
     fixture f;
-    BM_REQUIRE(setup(&f, &known_source, ""));
+    BM_REQUIRE(setup(&f, &known_source));
     tc_ws *a = tc_client(f.port);
     BM_REQUIRE(a);
     const uint32_t id = start(a, "\"take\":1,\"what\":\"stems\"");
@@ -407,7 +437,7 @@ BM_TEST(cancel_delete_and_the_session_boundary)
 BM_TEST(stems_leave_out_a_track_no_longer_in_the_mixer)
 {
     fixture f;
-    BM_REQUIRE(setup(&f, &known_source, ""));
+    BM_REQUIRE(setup(&f, &known_source));
     tc_ws *a = tc_client(f.port);
     BM_REQUIRE(a);
     BM_REQUIRE(bm_app_track_remove(f.app, f.id[1]) == BM_OK);
@@ -430,7 +460,7 @@ BM_TEST(stems_leave_out_a_track_no_longer_in_the_mixer)
 BM_TEST(a_page_on_another_computer_downloads_the_file)
 {
     fixture f;
-    BM_REQUIRE(setup_bound(&f, &known_source, "", "0.0.0.0"));
+    BM_REQUIRE(setup_bound(&f, &known_source, "0.0.0.0"));
     char host[64], req[512];
     snprintf(host, sizeof host, "192.168.1.20:%u", (unsigned)f.port);
     tc_ws *a = tc_client(f.port);
@@ -536,7 +566,7 @@ BM_TEST(the_download_is_what_the_renderer_renders)
         return;
     }
     fixture f;
-    BM_REQUIRE(setup(&f, NULL, ""));
+    BM_REQUIRE(setup(&f, NULL));
     tc_ws *a = tc_client(f.port);
     BM_REQUIRE(a);
     compare_with_renderer(&f, a, "\"take\":1,\"what\":\"master\"", BM_EXPORT_MASTER, 0, 0, TAKE_FRAMES);
@@ -555,7 +585,7 @@ BM_TEST(a_damaged_take_fails_and_says_why)
         return;
     }
     fixture f;
-    BM_REQUIRE(setup(&f, NULL, ""));
+    BM_REQUIRE(setup(&f, NULL));
     char path[BM_PATH_LEN];
     BM_REQUIRE(bm_path_join(path, sizeof path, f.session, "takes/0001/edits.json"));
     BM_REQUIRE(bm_fs_write_atomic(path, "{not json", 9) == BM_OK);
@@ -587,7 +617,7 @@ BM_TEST(without_a_renderer_an_export_is_unsupported)
         return;
     }
     fixture f;
-    BM_REQUIRE(setup(&f, NULL, ""));
+    BM_REQUIRE(setup(&f, NULL));
     tc_ws *a = tc_client(f.port);
     BM_REQUIRE(a);
     BM_CHECK_STR(refused(a, "\"take\":1,\"what\":\"master\""), "unsupported");
@@ -603,6 +633,7 @@ BM_TEST(without_a_renderer_an_export_is_unsupported)
 
 BM_TEST_MAIN("export_server",
              BM_CASE(a_page_exports_the_master_and_downloads_it),
+             BM_CASE(a_page_exports_and_downloads_an_mp3),
              BM_CASE(stems_and_one_track_in_16_bit),
              BM_CASE(what_cannot_be_exported_is_refused),
              BM_CASE(cancel_delete_and_the_session_boundary),
