@@ -68,11 +68,15 @@ struct bm_midi_backend {
     const bm_midi_backend_vtbl *vt;
 };
 
-/* "dummy" or the native one of this OS; NULL when not available (yet). */
+/* "dummy" or native ("alsa-rawmidi"/"alsa", "coremidi"/"coreaudio");
+ * NULL when not available in this build. */
 bm_midi_backend *bm_midi_backend_create(const char *name);
 
 /* Linux, phase f (src/os/linux/midi/).  NULL until it is implemented. */
 bm_midi_backend *bm_midi_rawmidi_create(void);
+
+/* macOS (src/os/macos/midi/), when built. */
+bm_midi_backend *bm_midi_coremidi_create(void);
 
 /* ---- the dummy MIDI backend (phase 1, src/backend/dummy_midi.c) ---------
  *

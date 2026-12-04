@@ -72,7 +72,8 @@ safe_path "$BUILD" || die "BUILD=$(shown "$BUILD"): use a path of [A-Za-z0-9._/@
 case $JOBS in ""|*[!0-9]*|0) die "JOBS must be a number above 0" ;; esac
 case $KEEP in ""|*[!0-9]*|0) die "CHECK_KEEP must be a number above 0" ;; esac
 case $UI in auto|0|1) ;; *) die "UI must be auto, 0 or 1" ;; esac
-case $(uname -s) in Linux) OS_DIRS="posix linux" ;; Darwin) OS_DIRS="posix macos" ;; *) OS_DIRS="" ;; esac
+HOST_OS=$(uname -s)
+case $HOST_OS in Linux) OS_DIRS="posix linux" ;; Darwin) OS_DIRS="posix macos" ;; *) OS_DIRS="" ;; esac
 abs() { case $1 in /*) echo "$1" ;; *) echo "$TOP/$1" ;; esac; }
 
 # ---- the directory of this run ------------------------------------------------
@@ -218,17 +219,25 @@ route_path() {
         module "$p" server bm_server.h http.h ws.h sha1.h base64.h meter_frame.h server_private.h -- \
             'test_server*' 'test_http*' 'test_ws*' 'test_sha1*' 'test_base64*' os/posix/test_breadmixd ;;
     src/midi/*|include/breadmix/bm_midi.h)
-        module "$p" midi bm_midi.h -- 'test_midi*' 'os/*/test_rawmidi*' ;;
+        module "$p" midi bm_midi.h -- 'test_midi*' 'os/linux/test_rawmidi*' 'os/macos/test_coremidi*' ;;
     src/automation/*|include/breadmix/bm_automation.h)
         module "$p" automation bm_automation.h autolog_format.h -- 'test_automation*' 'os/posix/test_automation*' ;;
     src/playback/*|include/breadmix/bm_playback.h)
         module "$p" playback bm_playback.h -- 'test_playback*' ;;
     src/transport/*|include/breadmix/bm_transport.h|include/breadmix/bm_source_fade.h)
         module "$p" transport bm_transport.h bm_source_fade.h -- 'test_transport*' 'test_source_fade*' ;;
-    src/os/linux/audio/*)
-        module "$p" "Linux audio" alsa_io.h pcm_convert.h -- 'os/linux/test_alsa*' ;;
-    src/os/linux/midi/*)
-        module "$p" "Linux MIDI" rawmidi.h -- 'os/linux/test_rawmidi*' ;;
+    src/os/linux/audio/*|src/os/linux/midi/*|src/os/macos/audio/*|src/os/macos/midi/*)
+        case "$HOST_OS:$p" in
+        Linux:src/os/linux/audio/*)
+            module "$p" "Linux audio" alsa_io.h pcm_convert.h -- 'os/linux/test_alsa*' ;;
+        Linux:src/os/linux/midi/*)
+            module "$p" "Linux MIDI" rawmidi.h -- 'os/linux/test_rawmidi*' ;;
+        Darwin:src/os/macos/audio/*)
+            module "$p" "macOS audio" -- 'os/macos/test_coreaudio*' ;;
+        Darwin:src/os/macos/midi/*)
+            module "$p" "macOS MIDI" -- 'os/macos/test_coremidi*' ;;
+        *)  route "$p" "code of another OS: not built here" ;;
+        esac ;;
     src/os/*/*)
         d=${p#src/os/}; d=${d%%/*}
         case " $OS_DIRS " in

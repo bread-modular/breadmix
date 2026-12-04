@@ -276,7 +276,8 @@ int main(int argc, char **argv)
         bm_log(BM_LOG_ERROR, "audio backend \"%s\" is not available in this build", o.backend);
         return 1;
     }
-    bm_midi_backend *midi = bm_midi_backend_create(dummy ? "dummy" : bm_audio_backend_native_name());
+    /* The registry pairs each audio backend name with its MIDI backend. */
+    bm_midi_backend *midi = bm_midi_backend_create(o.backend);
     if (o.midi_file && (!dummy || bm_midi_dummy_follow(midi, o.midi_file) != BM_OK)) {
         bm_log(BM_LOG_ERROR, "--midi-file needs --backend dummy and a file that can be read");
         return 1;

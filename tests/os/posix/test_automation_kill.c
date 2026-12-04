@@ -15,6 +15,9 @@
  * BM_TEST_TMPDIR.  POSIX only.
  */
 #define _DEFAULT_SOURCE
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE  /* MAP_ANONYMOUS with _POSIX_C_SOURCE */
+#endif
 #define _POSIX_C_SOURCE 200809L
 
 #include "bm_test.h"

@@ -9,6 +9,7 @@
 
 #include "breadmix/bm_session.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -30,11 +31,14 @@ BM_TEST(kill_during_save)
     bm_model_init(m);
     BM_REQUIRE(bm_session_create(dir, m) == BM_OK);
 
-    int interrupted = 0, saved_any = 0;
+    int interrupted = 0;
     for (int round = 0; round < ROUNDS; round++) {
+        int ready[2];
+        BM_REQUIRE(pipe(ready) == 0);
         pid_t pid = fork();
         BM_REQUIRE(pid >= 0);
         if (pid == 0) {
+            close(ready[0]);
             for (unsigned gen = 1;; gen++) {
                 char name[32];
                 snprintf(name, sizeof name, "gen %u", gen);
@@ -42,9 +46,23 @@ BM_TEST(kill_during_save)
                 for (unsigned i = 0; i < 1 + gen % 60; i++) bm_model_add_track(m, name, 1, NULL);
                 m->master.gain_db = -(float)(gen % 60);
                 if (bm_session_save(dir, m) != BM_OK) _exit(1);
+                if (gen == 1) {
+                    ssize_t n;
+                    do { n = write(ready[1], "x", 1); } while (n < 0 && errno == EINTR);
+                    if (n != 1) _exit(1);
+                    close(ready[1]);
+                }
             }
         }
-        usleep((useconds_t)(1000 + (round * 7919) % 9000));
+        /* Wait until the writer is running and has published a baseline.
+         * Full disk syncs can take longer than the whole kill window. */
+        close(ready[1]);
+        char byte;
+        ssize_t n;
+        do { n = read(ready[0], &byte, 1); } while (n < 0 && errno == EINTR);
+        close(ready[0]);
+        BM_CHECK_EQ_I(n, 1);
+        if (n == 1) usleep((useconds_t)(1000 + (round * 7919) % 9000));
         kill(pid, SIGKILL);
         int status = 0;
         BM_CHECK_EQ_I(waitpid(pid, &status, 0), pid);
@@ -54,13 +72,11 @@ BM_TEST(kill_during_save)
         int rc = bm_session_load(dir, m);
         BM_CHECK_EQ_I(rc, BM_OK);
         if (rc != BM_OK) break;
-        if (m->n_tracks == 0) continue;   /* killed before its first save */
-        saved_any++;
+        BM_CHECK(m->n_tracks > 0);
         BM_CHECK_EQ_I(m->n_tracks, 1 + (int)-m->master.gain_db);
         for (uint32_t i = 1; i < m->n_tracks; i++)
             BM_CHECK_STR(m->tracks[i].name, m->tracks[0].name);
     }
-    BM_CHECK(saved_any > 0);
     printf("   (%d of %d kills hit a half-written temporary file)\n", interrupted, ROUNDS);
     bm_test_rmtree(root);
     free(m);

@@ -41,10 +41,13 @@ SAN     ?=
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Linux)
   OS_DIRS := posix linux
+  NATIVE_RUN_BACKEND := alsa
 else ifeq ($(UNAME_S),Darwin)
   OS_DIRS := posix macos
+  NATIVE_RUN_BACKEND := coreaudio
 else
   OS_DIRS :=
+  NATIVE_RUN_BACKEND := dummy
 endif
 
 WARN := -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes \
@@ -60,11 +63,16 @@ ALL_CFLAGS  := -std=c11 $(OPT) -g $(WARN) -ffp-contract=off -pthread \
 ALL_LDFLAGS := -pthread $(SAN) $(LDFLAGS)
 # Every function is bound when the program starts, not at its first call:
 # the first call of sin() or powf() would otherwise be resolved on the
-# audio thread.  (ELF linkers; Apple's binds eagerly when asked otherwise.)
+# audio thread. Modern Darwin toolchains use chained fixups (eager binding);
+# their linker deprecates -bind_at_load.
 ifeq ($(UNAME_S),Linux)
   ALL_LDFLAGS += -Wl,-z,now
 endif
 ALL_LDLIBS  := -lm $(LDLIBS)
+ifeq ($(UNAME_S),Darwin)
+  ALL_LDLIBS += -framework CoreAudio -framework CoreMIDI -framework CoreFoundation \
+                -framework AudioUnit -framework AudioToolbox
+endif
 
 # Everything under src/ goes into the library, except OS directories that do
 # not belong to this OS and the daemon's main().
@@ -86,6 +94,21 @@ DAEMON      := $(BUILD)/breadmixd
 
 all: $(LIB) $(DAEMON) tests
 
+ifeq ($(UNAME_S),Darwin)
+# The two providers can land independently; missing factories must not stop
+# a dummy-only build. Track presence changes so a reused build is relinked.
+  DARWIN_BACKENDS := $(if $(filter src/os/macos/audio/coreaudio.c,$(OS_SRCS)),-DBM_HAVE_COREAUDIO) \
+                     $(if $(filter src/os/macos/midi/coremidi.c,$(OS_SRCS)),-DBM_HAVE_COREMIDI)
+  BACKENDS_CONFIG := $(BUILD)/obj/src/backend/.darwin-backends
+  $(BUILD)/obj/src/backend/backends.o: BACKEND_FLAGS := $(DARWIN_BACKENDS)
+  $(BUILD)/obj/src/backend/backends.o: $(BACKENDS_CONFIG)
+.PHONY: darwin-backends-force
+$(BACKENDS_CONFIG): darwin-backends-force
+	@mkdir -p $(dir $@)
+	@printf '%s\n' '$(strip $(DARWIN_BACKENDS))' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+endif
+
 # `make run`: the daemon on this machine's sound card, and its page in the
 # browser.  The page comes up also when the card cannot be opened (another
 # program holds it): the card is then chosen in the page's side panel.
@@ -95,7 +118,7 @@ all: $(LIB) $(DAEMON) tests
 #   make run OPEN=                  do not start a browser
 # Other machines on the network can open the page too (BIND=0.0.0.0); there
 # is no password.  breadmixd by itself listens on 127.0.0.1 only.
-RUN_BACKEND ?= $(if $(filter Linux,$(UNAME_S)),alsa,dummy)
+RUN_BACKEND ?= $(NATIVE_RUN_BACKEND)
 PORT        ?= 8686
 BIND        ?= 0.0.0.0
 RUN_HOST    := $(if $(filter 0.0.0.0 127.0.0.1,$(BIND)),localhost,$(BIND))
@@ -110,7 +133,7 @@ tests: $(TEST_BINS)
 
 $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(ALL_CFLAGS) -c $< -o $@
+	$(CC) $(ALL_CFLAGS) $(BACKEND_FLAGS) -c $< -o $@
 
 $(LIB): $(LIB_OBJS)
 	@mkdir -p $(dir $@)
@@ -126,9 +149,9 @@ $(BUILD)/tests/%: tests/%.c tests/bm_test.h $(LIB)
 
 # The portable code must not reach the OS except through bm_platform.h and
 # the backend interfaces.  This catches the usual ways of doing so.
-LINT_RE := ^[[:space:]]*\#[[:space:]]*include[[:space:]]*<((unistd|pthread|fcntl|dirent|poll|signal|sched|time|termios|semaphore)\.h|(sys|linux|sound|arpa|netinet|net|mach|CoreAudio|CoreMIDI|CoreFoundation|AudioToolbox|alsa|windows)[/.])
+LINT_RE := ^[[:space:]]*\#[[:space:]]*include[[:space:]]*<((unistd|pthread|fcntl|dirent|poll|signal|sched|time|termios|semaphore)\.h|(sys|linux|sound|arpa|netinet|net|mach|CoreAudio|CoreMIDI|CoreFoundation|AudioUnit|AudioToolbox|alsa|windows)[/.])
 lint:
-	@bad=$$(grep -rnE '$(LINT_RE)' include src tests --include='*.c' --include='*.h' \
+	@bad=$$(grep -rnE --include='*.c' --include='*.h' '$(LINT_RE)' include src tests \
 	        | grep -v -e '^src/os/' -e '^tests/os/'); \
 	if [ -n "$$bad" ]; then \
 	  echo "lint: OS headers outside src/os/ and tests/os/:"; echo "$$bad"; exit 1; \
