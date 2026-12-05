@@ -79,7 +79,11 @@ BM_TEST(merging_keeps_the_peaks)
     b->track_in[3][1] = 0.2f;
     b->bus_out[7][0] = 0.4f;
     b->master_out[1] = 0.3f;
+    a->insert[0].stream = b->insert[0].stream = 5;
+    a->insert[0].meter.band_gr_db[0] = 7;
+    b->insert[0].meter.band_gr_db[1] = 10;
     bm_meter_merge(a, b);
+    BM_CHECK(a->insert[0].meter.band_gr_db[0] == 7 && a->insert[0].meter.band_gr_db[1] == 10);
     BM_CHECK_EQ_U(a->frame, 200);
     BM_CHECK_EQ_U(a->transport_frame, 7);
     BM_CHECK(a->track_in[3][1] == 0.9f && a->bus_out[7][0] == 0.4f && a->master_out[1] == 0.3f);

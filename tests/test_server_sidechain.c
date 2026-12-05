@@ -6,6 +6,8 @@
  * track goes and through a save and an open, and session files with
  * side-chains that are wrong.
  */
+#include <math.h>
+
 #include "bm_test.h"
 #include "bm_test_util.h"
 #include "bm_test_ws.h"
@@ -123,7 +125,8 @@ BM_TEST(hello_says_which_effects_have_one)
         BM_CHECK(sc == bm_fx_sidechain(bm_fx_at(i)));
         with += sc;
     }
-    BM_CHECK_EQ_U(with, 2);       /* the Compressor and the Glue compressor */
+    BM_CHECK_EQ_U(with, 3);
+    BM_CHECK(bm_fx_sidechain(bm_fx_find("multiband")));
     BM_CHECK(bm_fx_sidechain(bm_fx_find("compressor")) && bm_fx_sidechain(bm_fx_find("glue")));
     bm_json_free(hello);
     tc_ws_free(w);
@@ -239,6 +242,13 @@ BM_TEST(session_files_with_side_chains)
     bm_log_set_level(BM_LOG_ERROR);
     bm_model *m = calloc(1, sizeof *m), *back = calloc(1, sizeof *back);
     BM_REQUIRE(m && back);
+
+    /* Last pre-key layout: solo and the last band gain keep their indexes. */
+    BM_CHECK_EQ_I(load(dir, "[{\"type\":\"multiband\",\"params\":[150,3000,1,0,80,2,2,"
+                            "1,-24,3,1,120,0,1,-24,1.5,3,100,0,1,-24,1,5,80,-7]}]", m), BM_OK);
+    BM_CHECK(!m->master.inserts[0].sidechain && !m->master.inserts[0].key_track);
+    BM_CHECK(m->master.inserts[0].params[6] == 2 && m->master.inserts[0].params[24] == -7);
+    BM_CHECK(m->master.inserts[0].params[25] == 0);
 
     BM_CHECK_EQ_I(load(dir, "[{\"type\":\"glue\",\"sidechain\":{\"on\":true,\"track\":1}},"
                             "{\"type\":\"compressor\",\"sidechain\":{\"track\":9}},"
@@ -364,7 +374,38 @@ BM_TEST(dynamics_watch_follows_key_and_insert_lifecycle)
     teardown(&f);
 }
 
+BM_TEST(master_filter_and_multiband_meter_wire)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *w = tc_client(f.port);
+    BM_REQUIRE(w);
+    BM_REQUIRE(bm_app_set_param(f.app, BM_STRIP_TRACK, f.kick, BM_PARAM_MUTE, 0, 1, BM_ORIGIN_UI, 0) == BM_OK);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 1, "multiband") == BM_OK);
+    BM_REQUIRE(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 1, true, f.kick) == BM_OK);
+    BM_CHECK_STR(tc_result(w, "{\"op\":\"insert.watch\",\"strip\":\"master\",\"slot\":1"), "ack");
+    bm_json *m = await_meter(w, w->seq, true);
+    BM_REQUIRE(m);
+    BM_CHECK_STR(tc_str(m, "type"), "multiband");
+    BM_CHECK(bm_json_get(m, "gr_mid") && bm_json_get(m, "gr_hi") && bm_json_get(m, "gr_lo"));
+    double max_gr = fmax(tc_num(m, "gr_lo"), tc_num(m, "gr_mid")); /* high ratio defaults to 1 */
+    BM_CHECK(max_gr > 1 && tc_num(m, "gr_hi") == 0);
+    BM_CHECK_NEAR(tc_num(m, "gr_db"), max_gr, 0.01);
+    bm_json_free(m);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 0, "filter") == BM_OK);
+    BM_CHECK_STR(tc_result(w, "{\"op\":\"insert.watch\",\"strip\":\"master\",\"slot\":0"), "ack");
+    m = await_meter(w, w->seq, true);
+    BM_REQUIRE(m);
+    BM_CHECK_STR(tc_str(m, "type"), "filter");
+    BM_CHECK(tc_num(m, "input_db") > -25 && bm_json_get(m, "output_db"));
+    BM_CHECK(!bm_json_get(m, "gr_db") && !bm_json_get(m, "detector_db") && !bm_json_get(m, "gr_lo"));
+    bm_json_free(m);
+    tc_ws_free(w);
+    teardown(&f);
+}
+
 BM_TEST_MAIN("server_sidechain",
+             BM_CASE(master_filter_and_multiband_meter_wire),
              BM_CASE(hello_says_which_effects_have_one),
              BM_CASE(insert_sidechain_keys_and_every_client_sees_it),
              BM_CASE(session_files_with_side_chains),

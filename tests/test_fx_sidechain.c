@@ -76,7 +76,7 @@ BM_TEST(which_devices_take_a_key)
         const bm_fx_desc *d = bm_fx_at(i);
         bm_processor *p = bm_fx_create(d->type);
         BM_REQUIRE(p);
-        const bool keyed = strcmp(d->type, "glue") == 0 || strcmp(d->type, "compressor") == 0;
+        const bool keyed = strcmp(d->type, "multiband") == 0 || strcmp(d->type, "glue") == 0 || strcmp(d->type, "compressor") == 0;
         BM_CHECK(bm_fx_sidechain(d) == keyed);
         BM_CHECK((p->vt->process_keyed != NULL) == keyed);
         fxt_free(p);

@@ -42,10 +42,7 @@ void bm_meter_merge(bm_meter_snapshot *into, const bm_meter_snapshot *from)
         bm_insert_meter_sample *dst = &s.insert[i];
         const bm_insert_meter_sample *src = &into->insert[i];
         if (!dst->stream || dst->stream != src->stream) continue;
-        if (src->meter.input > dst->meter.input) dst->meter.input = src->meter.input;
-        if (src->meter.output > dst->meter.output) dst->meter.output = src->meter.output;
-        if (src->meter.detector > dst->meter.detector) dst->meter.detector = src->meter.detector;
-        if (src->meter.min_gain < dst->meter.min_gain) dst->meter.min_gain = src->meter.min_gain;
+        bm_dynamics_meter_merge(&dst->meter, &src->meter);
     }
     *into = s;
 }

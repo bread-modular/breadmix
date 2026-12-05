@@ -13,7 +13,7 @@ static const struct {
 } fx_registry[] = {
     { &bm_fx_filter_desc,     bm_fx_filter_create,     false },
     { &bm_fx_limiter_desc,    bm_fx_limiter_create,    false },
-    { &bm_fx_multiband_desc,  bm_fx_multiband_create,  false },
+    { &bm_fx_multiband_desc,  bm_fx_multiband_create,  true },
     { &bm_fx_compressor_desc, bm_fx_compressor_create, true },
     { &bm_fx_glue_desc,       bm_fx_glue_create,       true },
     { &bm_fx_delayverb_desc,  bm_fx_delayverb_create,  false },

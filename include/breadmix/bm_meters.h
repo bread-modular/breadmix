@@ -20,6 +20,17 @@ extern "C" {
 #define BM_METER_RATE_HZ 30u
 #define BM_INSERT_METER_WATCHES 8u
 
+/* Combine windows of the same insert stream, preserving independent extrema. */
+static inline void bm_dynamics_meter_merge(bm_dynamics_meter *d, const bm_dynamics_meter *s)
+{
+    if (s->input > d->input) d->input = s->input;
+    if (s->output > d->output) d->output = s->output;
+    if (s->detector > d->detector) d->detector = s->detector;
+    if (s->min_gain < d->min_gain) d->min_gain = s->min_gain;
+    for (unsigned k = 0; k < 3; k++)
+        if (s->band_gr_db[k] > d->band_gr_db[k]) d->band_gr_db[k] = s->band_gr_db[k];
+}
+
 typedef struct bm_insert_meter_sample {
     uint64_t stream;                /* 0 when no samples were measured */
     bm_dynamics_meter meter;

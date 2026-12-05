@@ -501,12 +501,7 @@ static void run_insert(bm_mixer *m, const bm_insert_chain *chain, uint32_t slot,
         insert_watch *w = &m->watch[i];
         bm_dynamics_meter *d = &w->sample.meter;
         if (!w->sample.stream) *d = sample;
-        else {
-            if (sample.input > d->input) d->input = sample.input;
-            if (sample.output > d->output) d->output = sample.output;
-            if (sample.detector > d->detector) d->detector = sample.detector;
-            if (sample.min_gain < d->min_gain) d->min_gain = sample.min_gain;
-        }
+        else bm_dynamics_meter_merge(d, &sample);
         w->sample.stream = w->stream;
     }
 }

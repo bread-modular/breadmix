@@ -81,7 +81,8 @@ forwards the message to the mixer like `_BYPASS` and `_PARAM`.
   `BM_CTL_INSERT_SET` it sends for a keyed slot, and again whenever a track
   is added, removed or restored (undo / redo, session open, engine restart).
 - **Effects with a side-chain input**: `compressor` (the Compressor) and
-  `glue` (the Glue compressor). `multiband` is self-keyed by definition,
+  `glue` (the Glue compressor), and `multiband` (separate low/mid/high key
+  bands at the program split frequencies; see PROTOCOL.md §5.9).
   `limiter` and `filter` have none. `bm_fx.h` has
   `bool bm_fx_sidechain(const bm_fx_desc *)`; the devices use
   `FX_VTBL_KEYED` and read their detector through `fx_det` (`fx_private.h`).

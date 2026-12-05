@@ -189,7 +189,7 @@ BM_TEST(the_offline_key_is_the_frame_being_mixed)
 
 /* The real compressor, offline: keyed by the kick the music comes down and
  * none of the kick is in the mix. */
-BM_TEST(the_real_compressor_ducks_offline)
+static void real_keyed_render(const char *type)
 {
     static rt_fixture f;
     BM_REQUIRE(rt_fixture_make(&f, "render-sc-real", 3, LEN));
@@ -200,9 +200,11 @@ BM_TEST(the_real_compressor_ducks_offline)
     bm_render_info info;
     int rc;
     bm_fx_slot_model *s = &f.model->master.inserts[0];
-    bm_model_insert_init(s, bm_fx_find("compressor"));
-    const bm_fx_desc *d = bm_fx_find("compressor");
+    const bm_fx_desc *d = bm_fx_find(type);
+    bm_model_insert_init(s, d);
     for (uint32_t i = 0; i < d->n_params; i++) {
+        if (strstr(d->params[i].id, "_thr")) s->params[i] = -44.0f;
+        if (strstr(d->params[i].id, "_ratio")) s->params[i] = 10.0f;
         if (!strcmp(d->params[i].id, "threshold")) s->params[i] = -40.0f;
         if (!strcmp(d->params[i].id, "ratio")) s->params[i] = 10.0f;
         if (!strcmp(d->params[i].id, "makeup")) s->params[i] = 0.0f;
@@ -223,7 +225,7 @@ BM_TEST(the_real_compressor_ducks_offline)
     }
     for (size_t i = 0; i < 2u * LEN; i++) peak = fmaxf(peak, fabsf(silent[i]));
     const double db = 10.0 * log10(ek / es);
-    fprintf(stderr, "    offline: keyed by the kick %.2f dB against itself\n", db);
+    fprintf(stderr, "    offline %s: keyed by the kick %.2f dB against itself\n", type, db);
     BM_CHECK(db < -6.0);
     BM_CHECK(peak == 0.0f);
     free(self);
@@ -232,6 +234,10 @@ BM_TEST(the_real_compressor_ducks_offline)
     rt_fixture_free(&f);
 }
 
+BM_TEST(the_real_compressor_ducks_offline) { real_keyed_render("compressor"); }
+BM_TEST(the_real_multiband_ducks_offline) { real_keyed_render("multiband"); }
+
 BM_TEST_MAIN("render_sidechain",
+             BM_CASE(the_real_multiband_ducks_offline),
              BM_CASE(the_offline_key_is_the_frame_being_mixed),
              BM_CASE(the_real_compressor_ducks_offline))
