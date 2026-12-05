@@ -314,7 +314,6 @@ export class Arrange {
   // Called when the view is switched to.
   shown() {
     this.visible = !this.root.hidden;
-    this.fxFocus = false;
     if (!this.visible) return;
     this.resize();
     this.refresh();
@@ -497,19 +496,13 @@ export class Arrange {
   }
   // After a state: a change of the inserts alone comes here only (main.js).
   inserts() { this.fxOn = this.#fxShown(); for (const h of this.heads.values()) h.fxShow(this.fxOn === h.key); }
-  // Every frame: the editor opens and closes, and shows another strip, from either view.  Closed from inside
-  // it, the focus comes back to FX (inserts.js gives it to the slot in the mixer, hidden here).
+  // Closing from inside the editor returns focus to the visible view's FX button.
+  focusFx(t, id) {
+    [...this.heads.values()].find((h) => h.fx && h.key === `${t}:${id}`)?.fx.focus({ preventScroll: true });
+  }
+  // Every frame: reflect editor changes made from either view.
   #fxMark() {
-    const on = this.#fxShown(), before = this.fxOn;
-    if (on) this.fxFocus = this.app.fx.root.contains(document.activeElement);
-    if (on === before) return;
-    this.fxOn = on;
-    for (const h of this.heads.values()) if (h.fx) h.fxShow(on === h.key);
-    const a = document.activeElement;
-    if (!on && this.fxFocus && (!a || a === document.body || !a.getClientRects().length)) {
-      [...this.heads.values()].find((h) => h.fx && h.key === before)?.fx.focus({ preventScroll: true });
-    }
-    this.fxFocus = false;
+    if (this.#fxShown() !== this.fxOn) this.inserts();
   }
 
   // buses and the master have no clips: a low lane is enough until somebody wants more

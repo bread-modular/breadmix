@@ -164,7 +164,7 @@ try {
     await shows(`document.querySelector("#tracks .strip:nth-of-type(9) .ssub").textContent`, "5+6 UMC1820", "subtitle");
     await f.drag("#tracks .strip:nth-of-type(9) .shead", -300, 0, { steps: 20 });
     await f.until(`breadmix.mock.state.tracks.findIndex((t) => t.name === "Cowbell") === 5`);
-    is(await f.eval(`[...document.querySelectorAll("#tracks .sname")].map((n) => n.textContent).indexOf("Cowbell")`), 5, "on screen");
+    await shows(`[...document.querySelectorAll("#tracks .sname")].map((n) => n.textContent).indexOf("Cowbell")`, 5, "on screen");
     ok(await f.eval(`!document.querySelector(".popover")`), "the drag must not open the menu");
     await f.click("#tracks .strip:nth-of-type(6) .shead");
     await f.click(".popover .mitem.danger");

@@ -265,7 +265,10 @@ export class Inserts {
     this.built = "";
     for (const s of this.strips) s.mark();
     this.app.mixer.layout();
-    if (inside) slot?.querySelector(".fxopen")?.focus({ preventScroll: true });
+    if (inside) {
+      if (this.app.views.current === "arrange") this.app.arrange.focusFx(this.sel.t, this.sel.id);
+      else slot?.querySelector(".fxopen")?.focus({ preventScroll: true });
+    }
   }
 
   #slotNode() {
