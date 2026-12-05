@@ -410,7 +410,7 @@ try {
     // the key frame: every automatable parameter of every strip at frame 0
     const keys = log.records.filter((r) => r.key && r.frame === 0);
     ok(keys.length === 4 * (4 + 3) + 3 * 4 + 2, `${keys.length} values in the key frame`);
-    // the .mid over HTTP, as the take list's link fetches it
+    // the .mid remains available over HTTP
     const mid = await fetch(`${url}/api/takes/1/automation.mid`);
     ok(mid.ok && mid.headers.get("content-type") === "audio/midi", `automation.mid: ${mid.status}`);
     const bytes = Buffer.from(await mid.arrayBuffer());
@@ -422,6 +422,26 @@ try {
     const s = JSON.parse(await readFile(join(sessionDir, "session.json"), "utf8"));
     ok(s.midi.mappings.length === 4 && s.buses.length === 3 && s.tracks.length === 4 && s.tracks[2].arm === false, JSON.stringify(s.midi));
     ok(s.settings.extra.length === 1 && s.settings.extra[0].device === "dummy:1", "the second card is not in the settings");
+  });
+
+  await step("double-click a take name to rename it without opening the arrangement; MIDI has no row button", async () => {
+    await tab("session");
+    const name = "#takeList .take .slotname", field = "#takeList .take-rename";
+    ok(await S('!document.querySelector("#takeList .take a")'), "there is no take MIDI download link");
+    await f.click(name, { count: 2 });
+    await f.until(`document.activeElement === document.querySelector("${field}")`, "the inline name field");
+    ok(await S('document.getElementById("arrange").hidden'), "renaming did not open the arrangement");
+    await f.type("Discard this");
+    await f.key("Escape");
+    ok(await S(`document.querySelector("${name}").textContent === "Take 1"`), "Escape kept the original name");
+    await f.click(name, { count: 2 });
+    await f.type("  Verse / alt  ");
+    await f.key("Enter");
+    await f.until(`document.querySelector("${name}")?.textContent === "Verse / alt"`, "the renamed take");
+    ok(await S('document.getElementById("take").selectedOptions[0].textContent.startsWith("Verse / alt ·")'), "the transport shows the same name");
+    ok((await tp()).take === 1, "the selection did not change");
+    ok((await w.call("take.rename", { take: 1, name: "   " })).code === "invalid", "empty name was accepted");
+    ok((await w.call("take.rename", { take: 99, name: "Not a take" })).code === "not_found", "missing take was accepted");
   });
 
   // ---------------------------------------------------------------- 6: the arrangement view
@@ -557,6 +577,7 @@ try {
     await clickOn(`document.querySelector("dialog[open] .sesslist .slotrow")`, "the session");
     await f.until("breadmix.store.state.session.open && breadmix.store.state.tracks.length === 4", "the session to be open", 10000);
     await f.until("breadmix.store.takes.length === 1 && breadmix.store.transport.take === 0", "its take, not selected");
+    ok(await S('document.querySelector("#takeList .slotname").textContent === "Verse / alt"'), "the saved take name survived reopening");
     const s = await S("breadmix.store.state"), m = await S("breadmix.store.midi.mappings");
     ok(s.buses.length === 3 && s.tracks[2].channels === 2 && s.tracks[2].arm === false && s.tracks[3].input.device === "dummy:1", "the tracks are not as they were");
     ok(s.engine.running && s.engine.extra.length === 1 && s.engine.inputs.length === 2, "the second card is not open");

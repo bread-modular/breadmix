@@ -366,6 +366,9 @@ int bm_app_take_export_mid(bm_app *app, uint32_t take_number);
  */
 int bm_app_take_delete(bm_app *app, uint32_t take_number);
 
+/* Names a finished take while the transport is stopped; does not select it. */
+int bm_app_take_rename(bm_app *app, uint32_t take_number, const char *name);
+
 /*
  * Deletes the frames from .. to - 1 of `n` of a take's tracks (n 0: of all
  * of them), by writing it down (bm_edits.h): the track files stay as they

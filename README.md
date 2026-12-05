@@ -37,6 +37,7 @@ verified source archive in this repository. There is no system LAME to install.
   session.
 - **Two views.** A mixer, and an arrangement view that shows one take on a
   timeline, with waveforms and automation lanes.
+- **Naming.** Double-click a take’s name in the Session side panel to rename it.
 - **Deleting.** A whole take, or inside a take a clip, a track or a range over
   several tracks, with undo.
 
@@ -46,7 +47,6 @@ verified source archive in this repository. There is no system LAME to install.
 - It does not record the master or the buses. Only tracks are recorded.
 - No effects. The mixer shows empty insert slots for them.
 - No other editing: clips cannot be moved, copied or trimmed.
-- Takes cannot be renamed.
 
 Planned work, open questions and known problems are in
 [docs/ROADMAP.md](docs/ROADMAP.md).

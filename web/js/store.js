@@ -40,6 +40,7 @@ export class Store {
   }
 
   get rev() { return this.state ? this.state.rev : -1; }
+  takeName(number) { return this.takes.find((t) => t.take === number)?.name || `Take ${number}`; }
   // Whether the control of a key is the take's: else it is the live mixer's.
   fromTake(key) { return this.mode === "take" && isTakeKey(key) && this.transport.automation && !this.muted.has(key); }
   // "off", "on", or "some": on with lanes muted.

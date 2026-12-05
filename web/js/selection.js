@@ -102,7 +102,7 @@ export class Selection {
     const t = this.view.take, ids = this.ids();
     if (!t) return;
     menu(at, [
-      ids.length ? `${ids.length} track${ids.length === 1 ? "" : "s"}` : `Take ${t.take}`,
+      ids.length ? `${ids.length} track${ids.length === 1 ? "" : "s"}` : this.app.store.takeName(t.take),
       ["Delete", () => this.remove(), { danger: true, disabled: $("arrDel").disabled }],
       ["Undo", () => this.step("take.undo"), { disabled: $("arrUndo").disabled }],
       ["Redo", () => this.step("take.redo"), { disabled: $("arrRedo").disabled }],

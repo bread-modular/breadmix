@@ -62,6 +62,7 @@ int bm_session_list(const char *root, bm_session_entry *out, int max);
 
 typedef struct bm_take_entry {
     uint32_t    number;           /* takes/0001 -> 1 */
+    char        name[BM_NAME_LEN]; /* optional display name, not a path */
     char        dir[BM_PATH_LEN];
     int64_t     start_unix_ms;
     bm_frames_t length;           /* frames; 0 if unknown */
@@ -83,6 +84,9 @@ typedef struct bm_take_entry {
  * module's own tests must accept 0 until then.
  */
 int bm_session_list_takes(const char *session_dir, bm_take_entry *out, int max);
+
+/* Saves the display name of a finished take without changing its recording. */
+int bm_session_take_rename(const char *take_dir, const char *name);
 
 /* The ids of the tracks a take recorded, as its take.json has them.
  * Returns the number found (which may exceed max) or BM_ERR_FORMAT. */

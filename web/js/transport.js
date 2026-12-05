@@ -5,7 +5,7 @@ import { drag } from "./drag.js";
 import { clamp01, fmtLeft, fmtTime, parseTime } from "./levels.js";
 import { $, fillSelect, setText, setTitle } from "./ui.js";
 
-export const takeLabel = (t) => `Take ${t.take} · ${fmtTime(t.length, t.sample_rate, false)}${t.recovered ? " · repaired" : ""}`;
+export const takeLabel = (t) => `${t.name || `Take ${t.take}`} · ${fmtTime(t.length, t.sample_rate, false)}${t.recovered ? " · repaired" : ""}`;
 
 const FAVICON = (c) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#1a1a19"/><circle cx="8" cy="8" r="5" fill="${c}"/></svg>`)}`;
 

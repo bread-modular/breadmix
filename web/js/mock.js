@@ -762,6 +762,17 @@ export class MockServer {
       this.#broadcast({ op: "take_param", ...this.#takeValue(paramKey(m)) });
     },
     "take.export_midi": () => {},
+    "take.rename": (m) => {
+      this.#stopped();
+      const t = this.takes.find((x) => x.take === m.take);
+      if (!t) throw new Fail("not_found", `there is no take ${m.take}`);
+      if (t.recording) throw new Fail("state", "stop the transport before renaming a finished take");
+      if (typeof m.name !== "string") throw new Fail("bad_request", "give a name string");
+      if (!m.name.trim() || /[\x00-\x1f\x7f]/.test(m.name) || new TextEncoder().encode(m.name).length > 47)
+        throw new Fail("invalid", "give a nonblank, single-line name of at most 47 bytes");
+      t.name = m.name;
+      this.#broadcast({ op: "takes", takes: this.takes });
+    },
     "take.delete": (m) => {
       this.#stopped();
       const i = this.takes.findIndex((x) => x.take === m.take);
