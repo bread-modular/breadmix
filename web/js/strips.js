@@ -12,7 +12,7 @@ export class Mixer {
     this.strips = new Map();                     // "track:3" -> Strip
     this.order = { tracks: [], buses: [], groups: [], meters: [] };
     this.lastFrame = 0;
-    this.insertsOpen = true;
+    this.insertsOpen = innerHeight >= 860;
     this.root = $("mixer");
     this.tracks = $("tracks");
     this.buses = $("buses");
@@ -74,16 +74,32 @@ export class Mixer {
     this.app.controls.tagAll();
   }
 
-  // Subgrid aligns rows even when only a chain changes.
+  // A state that changed the insert slots and nothing else.
   inserts() {
-    for (const s of this.strips.values()) s.inserts.update();
+    let resize = false;
+    for (const s of this.strips.values()) {
+      const rows = s.inserts.rows;
+      s.inserts.update();
+      resize ||= rows !== s.inserts.rows;
+    }
+    if (resize) this.layout();
   }
 
   // Buses stay beside the master at the right edge while there is room for both.
   layout() {
+    // Line up the faders with the tallest *occupied* track chain, not a
+    // fixed bank of empty position buttons. Longer chains scroll in place.
+    const rows = Math.max(1, ...this.order.tracks.filter((s) => !s.root.hidden).map((s) => s.inserts.rows));
+    const h = `calc(${rows} * var(--fx-row, 22px) + ${3 * (rows - 1) + 6}px)`;
+    if (this.tracks.style.getPropertyValue("--track-fx-height") !== h)
+      this.tracks.style.setProperty("--track-fx-height", h);
+    // buses and the master have fewer sections: their faders get the height of the tracks', so all scales line up
+    const fad = this.order.tracks.find((s) => !s.root.hidden)?.root.querySelector(".sec.fad").offsetHeight;
+    if (fad) this.root.style.setProperty("--fad-h", `${fad}px`); else this.root.style.removeProperty("--fad-h");
     const pinned = this.buses.offsetWidth + this.masterBox.offsetWidth;
     this.root.style.setProperty("--master-w", `${this.masterBox.offsetWidth}px`);
     this.root.style.setProperty("--pinned-w", `${pinned}px`);
+    this.root.classList.toggle("overflowing", this.root.scrollWidth > this.root.clientWidth);
     document.body.classList.toggle("pinbuses", pinned < this.root.clientWidth * 0.48);
   }
 
@@ -189,49 +205,33 @@ class Strip {
     if (kind === "track") {
       this.inputBtn = btn("sinput", "", () => this.#inputMenu());
       this.inputBtn.append(this.subNode);
-
+      this.root.append(this.inputBtn);
       this.#headerDrag();
     } else if (kind === "bus") { this.head.append(this.subNode); } else { this.subNode.textContent = "out"; this.head.append(this.subNode); }
 
     // switches
     const row = el("div", "mbtns");
-    row.append(this.#keep(controls.toggle(this.key("mute"), "mb off", "OFF", "Mute")));
+    row.append(this.#keep(controls.toggle(this.key("mute"), "mb off", "M", "Mute")));
     if (kind !== "master") row.append(this.#keep(controls.toggle(this.key("solo"), "mb solo", "S", "Solo")));
     if (kind === "track") {
       row.append(this.#keep(controls.toggle(this.key("arm"), "mb arm", "R", "Record arm: the next take records this track")));
-    }
-    top.append(row);
-
-    // Master buildStrip: input trim and send columns, then devices, then level.
-    // BreadMix can have many sends; keep their native pre/post switch and routing.
-    const input = el("div", "sec input"), io = el("div", "io");
-    if (kind === "track") {
-      const k = this.key("trim"), title = `${label()} input trim`;
-      const trim = el("div", "col trim", el("div", "cap", "Trim"), el("div", "knobrow",
-        this.#keep(controls.knob(k, title, "trim")), this.#keep(controls.box(k, title, "trim"))));
-      this.inputMeter = el("div", "inputmeter");
-      trim.append(this.inputMeter);
+      this.root.append(row);
+      // sends: one small knob per bus, lettered A, B, C… as in Ableton; a new bus lands here by itself
       this.sends = el("div", "sends");
-      trim.hidden = !Number.isFinite(this.model.trim); // an older daemon has no input gain
-      io.append(trim, el("div", "col sendsec", el("div", "cap", "Sends"), this.sends));
-      input.append(this.inputBtn, io);
-    } else {
-      this.feed = el("div", "info");
-      input.append(el("div", "cap", "Fed by"), this.feed);
-    }
-    if (kind !== "master") {
-      const p = this.key("pan"), cap = el("span", "cap", kind === "track" ? "Pan" : "Balance");
-      cap.dataset.tag = p;
-      const kr = el("div", "knobrow pansec", cap, this.#keep(controls.knob(p, `${label()} ${cap.textContent}`, "pan")));
-      if (kind === "track") {
-        this.mst = this.#keep(controls.toggle(this.key("to_master"), "mb mst", "MST", MST_HELP));
-        kr.append(this.mst);
-      }
-      input.append(kr);
-    }
-    this.root.append(input);
+      this.root.append(el("div", "sec sendsec", el("div", "cap", el("span", "", "Sends")), this.sends));
+    } else this.root.append(row);
 
-    // inserts: four slots; a click opens the editor at the bottom (inserts.js)
+    // pan
+    if (kind !== "master") {
+      const p = this.key("pan"), cap = el("div", "cap", el("span", "", kind === "bus" ? "Balance" : "Pan"));
+      cap.firstChild.dataset.tag = p;
+      // just the knob, as in Ableton (its value is in the tooltip); a track's MST sits beside it
+      const kr = el("div", "knobrow", this.#keep(controls.knob(p, `${label()} ${kind === "bus" ? "balance" : "pan"}`, "pan")));
+      if (kind === "track") { const mst = controls.toggle(this.key("to_master"), "mb mst", "MST", MST_HELP); this.mst = mst.node; kr.append(this.#keep(mst)); }
+      this.root.append(el("div", "sec pansec", cap, kr));
+    }
+
+    // inserts: occupied slots and Add; a click opens the editor at the bottom (inserts.js)
     this.inserts = this.app.fx.strip(this);
     this.root.append(this.inserts.node);
 
@@ -259,13 +259,12 @@ class Strip {
   #meters(channels) {
     this.channels = channels;
     const track = this.kind === "track";
-    const input = track ? new Meter(channels, { input: true }) : null;
-    const out = new Meter(channels, { width: 8, gap: 2 });
+    const input = track ? new Meter(channels, { width: channels === 2 ? 3 : 5, gap: 1, input: true }) : null;
+    const out = new Meter(channels, { width: track ? (channels === 2 ? 5 : 8) : 8, gap: 2 });
     this.meters = new StripMeters({ out, input, peak: this.peak, clip: this.clip });
     if (input) input.node.title = "Input level: what is recorded";
     out.node.title = "Output level, after the fader";
-    if (input) this.inputMeter.replaceChildren(input.node);
-    this.fadrow.replaceChildren(this.fader, out.node);
+    this.fadrow.replaceChildren(...(input ? [input.node] : []), this.fader, out.node);
     if (this.fadrow.isConnected) this.meters.resize();
   }
 
@@ -273,14 +272,6 @@ class Strip {
     this.model = m;
     setText(this.nameNode, m.name);
     this.inserts.update();
-    if (this.feed) {
-      // Describe the wiring, not the instantaneous switch or level of a send.
-      const names = this.group ? state.tracks.filter((t) => t.group_id === this.id).map((t) => t.name).join(", ") || "No members"
-        : this.kind === "bus" ? `Track sends ${busLetter(sendBuses(state).indexOf(m))} → Master`
-        : "Direct tracks, groups and bus returns";
-      setText(this.feed, names);
-      setTitle(this.feed, names);
-    }
     const rec = this.kind === "track" ? "drag to move, " : "";
     setTitle(this.head, this.kind === "master" ? "Master" : `${m.name}: click to rename, remove${this.kind === "track" ? " or move" : ""}${rec && " (mouse: drag sideways)"}`);
     if (this.kind === "track") {
@@ -339,17 +330,14 @@ class Strip {
         const pre = controls.toggle(this.key("send_pre", b.id), "sletter", "", "");
         const tagNode = el("span", "stag");
         tagNode.dataset.tag = k;
-        const box = controls.box(k, label, "send");
-        const dest = el("span", "ssub");
-        const node = el("div", "send", el("div", "knobrow", knob.node, box.node), el("div", "sendroute", pre.node, dest), tagNode);
+        const node = el("div", "send", knob.node, pre.node, tagNode);
         const dim = { plain: true, show: (v) => node.classList.toggle("off", v <= this.app.store.taper.min) };
         controls.bind(k, null, dim);
-        row = { node, dest, name: pre.node, parts: [knob, box, pre, { view: dim }] };
+        row = { node, name: pre.node, parts: [knob, pre, { view: dim }] };
         this.sendRows.set(b.id, row);
       }
       const letter = busLetter(buses.indexOf(b)), help = `Send ${letter} to ${b.name}: click to switch post- / pre-fader (amber = pre)`;
       setText(row.name, letter);
-      setText(row.dest, b.name);
       setTitle(row.name, help);
       row.name.dataset.help = help;
       rows.push(row.node);
@@ -377,6 +365,12 @@ class Strip {
       rec ? "Strips cannot be changed while recording" : null,
       ["Rename…", () => this.rename(), { disabled: rec }],
       track && ["Input…", () => this.#inputMenu(), { disabled: rec }],
+      track && Number.isFinite(this.model.trim) && ["Input trim…", () => {
+        const key = this.key("trim"), title = `${this.model.name} input trim`;
+        this.trimBox ??= this.#keep(this.app.controls.box(key, title, "trim"));
+        popover(this.head, (box) => box.append(el("label", "fld", "Input trim (dB)", this.trimBox)), "form");
+        this.trimBox.querySelector("input").select();
+      }, { disabled: !store.canSet(this.key("trim")) }],
       track && ["Move left", () => this.#move(left), { disabled: rec || left < 0 }],
       track && ["Move right", () => this.#move(right), { disabled: rec || right < 0 }],
       ...(track ? this.app.groups.trackItems(this.id) : []),

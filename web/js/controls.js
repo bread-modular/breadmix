@@ -31,7 +31,7 @@ export function spec(p, taper) {
   }
   const off = p === "send" ? "off" : undefined;
   return {
-    def: p === "send" ? taper.min : 0, origin: p === "send" ? taper.toPos(0) : 0, norm: (v) => taper.toPos(v),
+    def: p === "send" ? taper.min : 0, origin: 0, norm: (v) => taper.toPos(v),
     denorm: (n) => { const r = Math.round(taper.toDb(n) * 100) / 100; return r < taper.min + 0.05 ? taper.min : r; },
     text: (v) => fmtDb(v, taper.min, off), parse: (s) => parseDb(s, taper.min, taper.max), word: p === "send" ? "off" : "0.0 dB", step: 0.5,
   };

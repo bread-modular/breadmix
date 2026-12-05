@@ -120,13 +120,19 @@ body.takemode .strip { border-color: color-mix(in srgb, var(--accent-dim) 60%, v
 #master { position: sticky; right: 0; z-index: 4; background: var(--surface-0); padding: 0 12px 0 4px; box-shadow: -8px 0 10px -8px #000a; }
 body.pinbuses #buses { position: sticky; right: var(--master-w); z-index: 4; background: var(--surface-0); box-shadow: -8px 0 10px -8px #000a; }
 body.pinbuses #master { box-shadow: none; }
+#trackAdders { display: flex; gap: 4px; }
+#trackAdders .adder { width: 34px; }
+/* When the session overflows, keep creation controls out from under sticky returns. */
+#mixer.overflowing :is(#trackAdders, #addBus) { order: -1; }
+#mixer { scroll-padding-right: var(--master-w); }
+body.pinbuses #mixer { scroll-padding-right: var(--pinned-w); }
 .empty { color: var(--text-muted); align-self: center; padding: 0 24px; line-height: 1.6; }
 .adder { flex: 0 0 34px; border: 1px dashed var(--line); background: none; border-radius: 8px; color: var(--text-muted); font-size: 18px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
 .adder span { font-size: 10px; letter-spacing: 0.09em; text-transform: uppercase; writing-mode: vertical-rl; }
 .adder:hover:enabled { border-color: var(--text-muted); color: var(--text-secondary); }
 
 .strip { flex: 0 0 auto; width: 206px; display: flex; flex-direction: column; background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; min-height: 330px; min-width: 0; position: relative; user-select: none; }
-
+.strip.track { width: 92px; }
 .strip.dragging { z-index: 5; box-shadow: 0 6px 16px #000a; border-color: var(--accent); }
 #mixer.sorting .strip:not(.dragging) { transition: transform 0.12s; }
 .strip > * { flex: 0 0 auto; }
@@ -188,17 +194,21 @@ svg.knob { width: 34px; height: 34px; flex: 0 0 34px; cursor: ns-resize; touch-a
 body.fx-open .cap.fold::after { content: "\25be"; }
 
 /* Occupied insert positions and one Add button. Folded, the effects are marks. */
-.slots { display: flex; gap: 3px; padding: 3px 0 1px; }
-body.fx-open .slots { align-items: flex-start; padding: 3px 0; }
-
+.slots { display: flex; justify-content: center; gap: 3px; padding: 3px 0 1px; }
+body.fx-open .slots { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; padding: 3px 0; }
+body.fx-open #tracks .slots { min-height: var(--track-fx-height, 0); }
 .fxused { display: flex; flex: 1 1 auto; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
-body.fx-open .fxused { display: grid; grid-auto-rows: var(--fx-row, 36px); max-height: calc(4 * var(--fx-row, 36px) + 9px); overflow-x: hidden; overflow-y: auto; }
+body.fx-open .fxused { display: grid; grid-auto-rows: var(--fx-row, 22px); max-height: calc(4 * var(--fx-row, 22px) + 9px); overflow-x: hidden; overflow-y: auto; }
 .fxslot { position: relative; display: flex; align-items: center; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); }
-body.fx-open .fxslot { height: var(--fx-row, 36px); padding-left: 4px; }
+body.fx-open .fxslot { height: 22px; padding-left: 4px; }
 .fxopen { flex: 1 1 auto; align-self: stretch; min-width: 0; display: flex; align-items: center; border: 0; background: none; padding: 0 5px; cursor: pointer; text-align: left; border-radius: 5px; }
 .fxname { font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .fxslot:hover { border-color: var(--text-muted); }
 .fxslot.free { border-style: dashed; background: none; }
+.fxused .fxopen { touch-action: pan-x; }
+body.fx-open .fxused .fxopen { touch-action: none; }
+.fxslot.dragging { z-index: 2; border-color: var(--accent); }
+body.fx-open .fxslot.free { justify-self: center; width: 100%; padding-left: 0; }
 .fxslot.free .fxopen { justify-content: center; color: var(--text-muted); padding: 0; }
 .fxslot.free .fxname { font-weight: 400; font-size: 13px; line-height: 1; }
 .fxslot.byp .fxname { opacity: 0.45; }
@@ -238,93 +248,41 @@ body.fxed-open #mixer { overflow-y: auto; }
 .fadfoot { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .fadfoot .unit { color: var(--text-muted); font-size: 12px; }
 
-/* Master buildStrip: shared header, input, devices and fader rows. Subgrid
-   keeps returns, folded groups and sparse chains aligned without measuring them. */
-#mixer { display: grid; grid-template: auto auto auto minmax(100px, 1fr) / minmax(max-content, 1fr) max-content max-content; overflow: auto; }
-#tracks, #buses, #master { display: grid; grid-row: span 4; grid-template-rows: subgrid; grid-auto-flow: column; row-gap: 0; column-gap: 10px; }
-#tracks > *, #buses > *, #master > * { grid-row: span 4; }
-#tracks { justify-content: start; }
-/* Keep the creation controls on the leading edge of each bank, not under
-   sticky returns when the session is wider than the mixer. */
-#trackAdders { display: flex; flex-direction: column; gap: 4px; grid-column: 1; }
-#trackAdders .adder { flex: 1; }
-#buses > .adder { grid-column: 1; }
-#mixer { scroll-padding-right: var(--master-w); }
-body.pinbuses #mixer { scroll-padding-right: var(--pinned-w); }
-.adder { width: 34px; }
-.strip { display: grid; grid-template-rows: subgrid; row-gap: 0; }
-.strip.bus > .sec.fad, .strip.master > .sec.fad { margin-top: 0; }
-.stop { align-items: center; }
-.stop .mbtns { padding: 3px 6px 3px 0; }
-.stop .mb { flex: auto; height: 22px; }
-.strip .input .sinput { max-width: 100%; padding: 0 0 4px; }
-.io { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.io .col { min-width: 0; }
-.io .knobrow { gap: 4px; }
-.io .vbox input { width: 46px; max-width: 100%; }
-.strip .info { color: var(--text-secondary); font-size: 11px; max-height: 3em; overflow: auto; }
-.input .pansec { gap: 4px; margin-top: 3px; }
-.input .pansec .cap { margin: 0; }
-.input .pansec svg { width: 24px; height: 24px; flex-basis: 24px; }
-.input .mst { margin-left: auto; }
-.io .sends { grid-template-columns: 1fr; justify-items: stretch; max-height: 54px; overflow-y: auto; }
-.io .send { align-items: flex-start; }
-.sendroute { display: flex; gap: 2px; min-width: 0; max-width: 100%; align-items: center; }
-.sendroute .ssub { font-size: 10px; }
-.sletter { margin: 0; height: 18px; }
-.hmeter { display: grid; gap: 1px; }
-.hmeter .hold, .hmeter .clip { display: none; }
-.hmeter .fill { transform-origin: left; transform: scaleX(0); }
-.slots { justify-content: center; }
-.slots > .fxslot.free { flex: 0 0 22px; height: 22px; padding: 0; align-self: start; border-radius: 99px; }
-body.fx-open .fxused:not([hidden]) + .fxslot.free { margin-top: calc((var(--fx-row, 36px) - 22px) / 2); }
-.fxopen .fxbody { display: grid; text-align: left; min-width: 0; }
-.fxsummary { color: var(--text-muted); font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body:not(.fx-open) .fxsummary { display: none; }
-.fxused .fxopen { touch-action: none; }
-.fxslot.dragging { z-index: 2; box-shadow: 0 6px 16px #000a; border-color: var(--accent); }
-/* In the docked laptop layout leave the space recovered by resizing the
-   drawer to the fader, rather than overflowing the mixer with tall FX pills. */
-@media (min-width: 761px) and (min-height: 561px) and (max-height: 760px) {
-  body.fxed-open .slots { --fx-row: 25px; }
-  body.fxed-open .strip .fxsummary { display: none; }
-  body.fxed-open .strip .sec { padding-block: 4px; }
-}
-@media (min-width: 761px) and (min-height: 861px) { body.fx-open .sec.inserts { min-height: 174px; } }
-@media (max-width: 760px) {
-  #mixer { padding: 6px 0 4px 4px; grid-template-rows: auto auto auto minmax(100px,1fr) 28px; }
-  #tracks, #buses, #master { grid-row: span 5; }
-  #tracks > #trackAdders, #buses > .adder { grid-row: 5; grid-column: 1; }
-  #trackAdders { flex-direction: row; gap: 2px; width: clamp(92px, calc((100vw - 24px) / 4), 174px); }
-  #mixer .adder { flex: 1; width: auto; min-width: 0; padding: 0; flex-direction: row; gap: 1px; height: 24px; align-self: end; font-size: 11px; }
-  #mixer .adder span { font-size: 8px; writing-mode: horizontal-tb; }
-  #tracks, #buses, #master { column-gap: 4px; }
-  #master { padding-right: 4px; }
-  .strip { width: clamp(92px, calc((100vw - 24px) / 4), 174px); border-radius: 6px; }
-  .strip .stop { flex-wrap: wrap; align-content: start; }
-  .strip .shead { padding: 6px 5px 3px; }
-  .strip .ssub:not(.sinput .ssub) { display: none; }
-  .strip .sname { font-size: 11px; letter-spacing: .06em; }
-  .strip .mbtns { width: 100%; padding: 0 4px 5px; gap: 2px; }
-  .strip .mbtns .mb { height: 26px; padding: 0 2px; }
-  .strip .sec { padding: 5px 5px 6px; }
-  .strip .io { grid-template-columns: minmax(0,1fr); gap: 7px; }
-  .strip .io .knobrow { gap: 3px; }
-  .strip .knob { width: 30px; height: 30px; flex-basis: 30px; }
-  .strip .cap { font-size: 9px; letter-spacing: .04em; gap: 2px; }
-  .strip .fadrow { gap: 4px; }
-  .strip .fader { width: 48px; }
-  .strip .fader::before { left: 35px; }
-  .strip .fthumb { left: 24px; width: 24px; }
-  .strip .ftick { left: 16px; width: 5px; }
-  .strip .ftick.zero { left: 14px; width: 7px; }
-  .strip .ftick span { right: 7px; font-size: 8px; }
-  .strip .fadfoot .unit, .strip .fxsummary { display: none; }
-  .strip .fadfoot .vbox, .strip .fadfoot input { width: 100%; text-align: center; }
-  .strip .slots > .fxslot.free { flex-basis: 19px; }
-  .strip .fxopen { padding: 0 2px; }
-  .strip .fxslot.free .fxopen { padding: 0; }
-  .strip .fxused .fxslot { padding-left: 2px; }
+/* narrow strips: tracks always, buses and master when the window is not very wide */
+.strip.track .shead { padding: 7px 5px 2px; }
+.strip.track .sname { font-size: 11px; letter-spacing: 0.06em; }
+.strip.track .mbtns { padding: 2px 5px 5px; }
+.strip.track .sec { padding: 5px 5px 6px; }
+.strip.track .inserts { padding: 3px 5px; }
+.strip.track .cap { font-size: 9px; letter-spacing: 0.04em; gap: 2px; }
+.strip.track svg.knob { width: 30px; height: 30px; flex-basis: 30px; }
+.strip.track .knobrow { gap: 5px; }
+.strip.track .fadrow { gap: 3px; }
+.strip.track .fader { width: 48px; }
+.strip.track .fader::before { left: 35px; }
+.strip.track .fthumb { left: 24px; width: 24px; }
+.strip.track .ftick { left: 16px; width: 5px; }
+.strip.track .ftick.zero { left: 14px; width: 7px; }
+.strip.track .ftick span { right: 7px; font-size: 8px; }
+.strip.track .fadfoot .unit { display: none; }
+.strip.track .fadfoot .vbox, .strip.track .fadfoot .vbox input { width: 100%; flex: 1; }
+.strip.track .fadfoot .vbox input { text-align: center; }
+@media (max-width: 2300px) {
+  .strip.bus, .strip.master { width: 100px; }
+  .strip.bus .shead, .strip.master .shead { padding: 7px 7px 2px; flex-direction: column; gap: 0; align-items: stretch; }
+  .strip.bus .sname, .strip.master .sname { font-size: 11px; letter-spacing: 0.06em; }
+  .strip.bus .mbtns, .strip.master .mbtns { padding: 4px 7px 5px; }
+  .strip.bus .sec, .strip.master .sec { padding: 5px 7px 6px; }
+  .strip.bus .cap, .strip.master .cap { font-size: 9px; letter-spacing: 0.04em; }
+  .strip.bus svg.knob { width: 30px; height: 30px; flex-basis: 30px; }
+  .strip.bus .knobrow { gap: 5px; }
+  .strip.bus .fadrow, .strip.master .fadrow { gap: 8px; }
+  .strip.bus .fader, .strip.master .fader { width: 48px; }
+  .strip.bus .fader::before, .strip.master .fader::before { left: 35px; }
+  .strip.bus .fthumb, .strip.master .fthumb { left: 24px; width: 24px; }
+  .strip.bus .ftick, .strip.master .ftick { left: 16px; width: 5px; }
+  .strip.bus .ftick.zero, .strip.master .ftick.zero { left: 14px; width: 7px; }
+  .strip.bus .ftick span, .strip.master .ftick span { right: 7px; font-size: 8px; }
 }
 
 /* ---- groups (layout A): a group's strip stands before its tracks; one bracket over them, the tracks a step in.
@@ -432,8 +390,8 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .fxhead { display: flex; align-items: center; gap: 6px 12px; padding: 5px 8px 5px 12px; min-height: 38px; border-bottom: 1px solid var(--line); flex: 0 0 auto; min-width: 0; }
 .dback { display: none; }
 .dpath { font-size: 11px; letter-spacing: 0.12em; color: var(--text-muted); font-weight: 700; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; max-width: none; }
-.fxnav { flex: 0 0 auto; }
-.fxnav .fxposition { min-width: 0; max-width: 9rem; }
+.fxnav { flex: 1 1 50%; min-width: 0; border: 0; }
+.fxnav button { flex: none; border-radius: 4px; }
 .fxnav .fxnavadd { min-width: 28px; }
 .fxidentity { display: flex; flex-direction: column; min-width: 0; }
 .dname { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
@@ -559,11 +517,11 @@ body.fxed-open #toasts { bottom: calc(var(--fx-px) + 24px); }
 body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) + 76px); }
 /* Keep a stable two-row header on phones: effect identity and bypass, then slot/actions. */
 @media (max-width: 760px), (max-height: 560px) {
-  .fxhead { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "power title back" "nav nav actions"; gap: 4px 7px; padding: 5px 8px; }
+  .fxhead { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "power title actions back" "nav nav nav nav"; gap: 4px 7px; padding: 5px 8px; }
   .fxhead .fxpower { grid-area: power; }
   .fxhead .dback { grid-area: back; }
   .fxidentity { grid-area: title; }
-  .fxhead .fxnav { grid-area: nav; justify-self: start; }
+  .fxhead .fxnav { grid-area: nav; }
   .fxhead .fxacts { grid-area: actions; }
   .fxhead .dhint { display: none; }
   .fxhead .tg, .fxhead .mini, #fxEditor .dback, .fxhead .fxnav :is(select, button) { height: 40px; }
@@ -576,7 +534,7 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
   .fxpager { grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .fxpager .mini, .fxpager select { height: 40px; }
   #fxEditor .fxenum, #fxEditor .card .tg, #fxEditor .scsrc { min-height: 40px; font-size: 13px; }
-  .fxhead .dpath { max-width: none; }
+  .fxhead .dname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 @container (max-width: 795px) {
   .fxpicks { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
