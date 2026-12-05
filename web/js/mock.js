@@ -582,7 +582,6 @@ export class MockServer {
     // A compressor on a bus or the master keyed by a track (by id; 0 = none); "track" missing = the
     // one it has.  A track's id is kept when the track goes, as breadmixd keeps it.
     "insert_sidechain": (m) => {
-      if (m.strip === "track") throw new Fail("invalid", "only a bus or the master has side-chains");
       const x = this.#effect(m);
       if (!FX.find((d) => d.type === x.type)?.sidechain) throw new Fail("invalid", `"${x.type}" has no side-chain input`);
       if (typeof m.on !== "boolean") throw new Fail("bad_request", `"on" must be true or false`);

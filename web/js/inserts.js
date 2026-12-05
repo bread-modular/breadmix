@@ -194,7 +194,7 @@ class StripSlots {
       s.root.classList.remove("free");
       s.root.classList.toggle("byp", !!x?.bypass);
       s.root.classList.toggle("unknown", !!type && !desc);
-      const key = kind !== "track" && desc?.sidechain ? sideChainOf(x) : null;
+      const key = desc?.sidechain ? sideChainOf(x) : null;
       s.root.classList.toggle("keyed", !!key?.on);
       const sum = desc ? summary(desc, x.params) : "";
       const keyed = key?.on ? `, keyed by ${keyName(store, key.track)}` : "";
@@ -701,92 +701,51 @@ export class Inserts {
     layout();
   }
 
-  // The external side-chain of a compressor on a bus or the master: a switch (its detector listens
-  // to a track instead of to the slot's own input) and the track.  Picking a track switches it on;
-  // the switch off keeps the track for next time.  What the daemon has is shown after each `state`.
+  // One external key per slot. Picking a source engages it; Off keeps the source.
   sideChain() {
-    const { app } = this, { t, id, slot } = this.sel, who = `${app.store.stripName(this.sel)} insert ${slot + 1}`;
-    const sw = btn("tg sc", "EXTERNAL", () => send({ on: !cur().on }), "");
-    const pick = el("select", "vsel scsrc"), hint = el("div", "info schint");
-    pick.setAttribute("aria-label", `${who}: side-chain source`);
-    pick.title = "The track the detector listens to, after its own inserts and before its fader: it is not heard through here";
-    sw.setAttribute("aria-label", `${who}: external side-chain`);
+    const { app, sel: { t, id, slot } } = this;
     const cur = () => sideChainOf(app.store.insert(t, id, slot));
-    let busy = false, list = "";
-    const send = async (change) => {
-      if (busy) return;
-      busy = true;
-      const now = cur(), on = change.on ?? now.on, track = change.track ?? now.track;
-      await app.run("insert_sidechain", { strip: t, id, slot, on, track }, "Side-chain");
-      busy = false;
-      show(app.store.insert(t, id, slot));
-    };
-    pick.addEventListener("change", () => { const track = Number(pick.value); send({ track, on: track ? true : cur().on }); });
-    const show = (x) => {
-      if (!x || !sw.isConnected) return;
-      const k = sideChainOf(x), tracks = app.store.state?.tracks ?? [], gone = k.track && !tracks.some((tr) => tr.id === k.track);
-      const sig = `${tracks.map((tr) => `${tr.id}=${tr.name}`).join("|")}|${gone ? k.track : ""}`;
-      if (sig !== list) {
-        list = sig;
-        const opts = [new Option("Choose a track…", "0"), ...tracks.map((tr) => new Option(tr.name, String(tr.id)))];
-        if (gone) opts.push(new Option("A removed track", String(k.track)));
-        pick.replaceChildren(...opts);
-      }
-      if (pick.value !== String(k.track)) pick.value = String(k.track);
-      sw.classList.toggle("on", k.on);
-      setAttr(sw, "aria-pressed", k.on);
-      setText(sw, k.on ? "EXTERNAL" : "SELF");
-      setTitle(sw, k.on ? "The detector listens to the track below: click to let it listen to its own input" : "The detector listens to its own input: click to key it by the track below");
-      setText(hint, !k.on ? "Off: compresses by its own input." : !k.track ? "Choose the track that keys it." : gone ? "Its track was removed: it hears silence and does not compress." : `Ducks by ${keyName(app.store, k.track)}: heard only by the detector, before its fader.`);
-      hint.classList.toggle("warn", k.on && (!k.track || gone));
-    };
-    this.updaters.push(show);
-    const box = card("Side-chain", this.labelled("Key", sw), this.labelled("Source", pick), hint);
-    box.classList.add("sccard");
-    queueMicrotask(() => show(app.store.insert(t, id, slot)));
-    return box;
-  }
-
-  // The selected band's detector controls one slot-wide tap (§5.9). Track inserts
-  // have no external tap. Keep a removed key rather than silently substituting one.
-  bandSource() {
-    const { app, sel: { t, id, slot } } = this, box = el("div", "band-source"), seg = el("div", "seg");
-    const pick = el("select", "vsel band-key"), ext = btn("", "Kick", () => send(true)), self = btn("", "Self", () => send(false));
-    pick.setAttribute("aria-label", "External key track (all bands)");
-    box.title = "Detector source for all three bands";
-    seg.append(ext, self); box.append(seg);
-    const supported = t !== "track" && this.desc.sidechain;
-    const face = el("label", "vsel key-face"), name = el("span");
+    const sw = btn("tg sc", "Off", () => send(!cur().on, cur().track));
+    const pick = el("select", "scsrc"), face = el("label", "vsel key-face"), name = el("span");
+    sw.setAttribute("aria-label", "External sidechain");
+    pick.setAttribute("aria-label", "Sidechain source track");
     name.setAttribute("aria-hidden", "true");
     face.append(name, pick);
-    if (supported) box.append(face);
-    let busy = false, signature;
-    const current = () => sideChainOf(app.store.insert(t,id,slot));
+    let busy = false, list;
     const show = () => {
-      const k = current(), tracks = app.store.state?.tracks ?? [];
-      const options = JSON.stringify(tracks.map(tr => [tr.id,tr.name])) + ":" + k.track;
-      if (signature !== options) {
-        signature = options;
-        pick.replaceChildren(new Option("Key track…", "0"), ...tracks.map(tr => new Option(tr.name,String(tr.id))));
-        if (k.track && !app.store.track(k.track)) pick.add(new Option("Removed track", String(k.track)));
-        pick.value = String(k.track || tracks.find(tr => /^kick$/i.test(tr.name))?.id || 0);
+      const k = cur(), tracks = app.store.state?.tracks ?? [];
+      const gone = k.track && !tracks.some((tr) => tr.id === k.track);
+      const sig = JSON.stringify([tracks.map(tr => [tr.id, tr.name]), gone || 0]);
+      if (sig !== list) {
+        list = sig;
+        pick.replaceChildren(new Option("Choose a track…", "0"), ...tracks.map(tr => new Option(tr.name, String(tr.id))));
+        if (gone) pick.add(new Option("Removed track", String(k.track)));
       }
-      ext.disabled = !supported || busy || !Number(pick.value); self.disabled = !supported || busy;
+      pick.value = String(k.track);
       setText(name, pick.selectedOptions[0]?.text ?? "");
+      const tap = t === "track" ? "before its inserts and fader" : "after its inserts, before its fader";
+      setTitle(face, gone ? "Source removed: the detector hears silence when enabled." :
+        !k.track ? "Choose a track to enable sidechaining." : `${name.textContent} — the detector listens ${tap}.`);
+      setTitle(sw, k.on ? "Turn off: the detector returns to the effect's own input." :
+        "Turn on external sidechaining using the selected track.");
+      sw.disabled = busy || (!k.on && (!k.track || !!gone));
       pick.disabled = busy;
-      for (const [button, on] of [[ext,k.on],[self,!k.on]]) {
-        button.classList.toggle("sel", on); setAttr(button,"aria-pressed",on);
-      }
+      sw.classList.toggle("on", k.on);
+      setAttr(sw, "aria-pressed", k.on);
+      setText(sw, k.on ? "On" : "Off");
     };
-    const send = async on => {
-      if (busy || !supported) return;
-      const track = on ? Number(pick.value) : current().track;
+    const send = async (on, track) => {
+      if (busy) return;
       busy = true; show();
-      try { await app.run("insert_sidechain", { strip:t,id,slot,on,track }, "Detector source"); }
-      finally { busy = false; signature = null; show(); }
+      try { await app.run("insert_sidechain", { strip: t, id, slot, on, track }, "Sidechain"); }
+      finally { busy = false; show(); }
     };
-    pick.onchange = () => send(!!Number(pick.value));
-    this.updaters.push(show); show(); return box;
+    pick.onchange = () => { const track = Number(pick.value); send(!!track, track); };
+    const box = card("Sidechain", sw, face);
+    box.classList.add("sccard");
+    this.updaters.push(show);
+    show();
+    return box;
   }
 
   // A graph that fills its box and is drawn again when the box or a value changes.

@@ -154,8 +154,8 @@ BM_TEST(the_call_checks_its_arguments)
     put_glue(&f, BM_STRIP_MASTER, 0, 0);
     BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 1, "limiter"), BM_OK);
     BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_TRACK, f.music, 0, "glue"), BM_OK);
-    /* tracks cannot be keyed; a limiter has no side-chain input */
-    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_TRACK, f.music, 0, true, f.kick), BM_ERR_INVALID);
+    /* Tracks can be keyed; a limiter has no side-chain input. */
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_TRACK, f.music, 0, true, f.kick), BM_OK);
     BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 1, true, f.kick), BM_ERR_INVALID);
     BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, BM_MAX_INSERTS, true, f.kick), BM_ERR_INVALID);
     BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, (bm_strip_kind)9, 0, 0, true, f.kick), BM_ERR_INVALID);
@@ -237,7 +237,7 @@ BM_TEST(the_master_ducks_by_the_kick)
 /* The kick removed: its key is silence (no compression, rather than the
  * music compressing itself); undone, it keys again.  A new track never
  * takes its place.  The engine restarted: the key is sent again. */
-BM_TEST(a_removed_key_is_silence_and_undo_brings_it_back)
+static void removed_key_restored(bm_strip_kind kind)
 {
     fixture f;
     BM_REQUIRE(fixture_open(&f));
@@ -245,8 +245,11 @@ BM_TEST(a_removed_key_is_silence_and_undo_brings_it_back)
     BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "app_sidechain"));
     BM_REQUIRE(bm_path_join(sdir, sizeof sdir, dir, "sc"));
     BM_REQUIRE(bm_app_session_new(f.app, sdir, 0, 0) == BM_OK);
-    put_glue(&f, BM_STRIP_MASTER, 0, 2);
-    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 2, true, f.kick), BM_OK);
+    const uint32_t target = kind == BM_STRIP_TRACK ? f.music : 0;
+    if (kind == BM_STRIP_TRACK)
+        bm_app_set_param(f.app, kind, target, BM_PARAM_TRIM, 0, -24.0f, BM_ORIGIN_UI, 0);
+    put_glue(&f, kind, target, 2);
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, kind, target, 2, true, f.kick), BM_OK);
     BM_REQUIRE(start(&f));
     uint64_t at = run_ms(&f, 600);
     const double ducked = out_db(&f, at, 300);
@@ -255,12 +258,15 @@ BM_TEST(a_removed_key_is_silence_and_undo_brings_it_back)
     at = run_ms(&f, 800);
     const double gone = out_db(&f, at, 500);
     BM_CHECK(gone > ducked + 4.0);
-    const bm_fx_slot_model *s = slot(&f, BM_STRIP_MASTER, 0, 2);
+    bm_app_get_model(f.app, f.model);
+    const int index = kind == BM_STRIP_TRACK ? bm_model_find_track(f.model, target) : 0;
+    BM_REQUIRE(index >= 0);
+    const bm_fx_slot_model *s = slot(&f, kind, (uint32_t)index, 2);
     BM_CHECK(s->sidechain && s->key_track == f.kick);        /* kept */
     /* the switch still works with the track gone: off and on, by its id */
-    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 2, false, f.kick), BM_OK);
-    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 2, true, f.kick), BM_OK);
-    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 2, true, f.kick + 100), BM_ERR_NOT_FOUND);
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, kind, target, 2, false, f.kick), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, kind, target, 2, true, f.kick), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, kind, target, 2, true, f.kick + 100), BM_ERR_NOT_FOUND);
     for (int i = 0; i < 2; i++) BM_CHECK_EQ_I(bm_app_session_step(f.app, false), BM_OK);   /* those two */
 
     /* a new track in the kick's slot is not the kick */
@@ -288,7 +294,7 @@ BM_TEST(a_removed_key_is_silence_and_undo_brings_it_back)
     BM_CHECK(fabs(out_db(&f, at, 300) - ducked) < 0.3);
 
     /* undo of the switch itself, and redo */
-    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 2, false, f.kick), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, kind, target, 2, false, f.kick), BM_OK);
     at = run_ms(&f, 800);
     const double off = out_db(&f, at, 500);
     BM_CHECK(off > ducked + 4.0);
@@ -307,6 +313,31 @@ BM_TEST(a_removed_key_is_silence_and_undo_brings_it_back)
     BM_CHECK(fabs(out_db(&f, at, 300) - ducked) < 0.3);
     fixture_close(&f);
     bm_test_rmtree(dir);
+}
+
+BM_TEST(a_removed_key_is_silence_and_undo_brings_it_back) { removed_key_restored(BM_STRIP_MASTER); }
+BM_TEST(ungrouped_track_key_survives_removal_and_restart) { removed_key_restored(BM_STRIP_TRACK); }
+
+BM_TEST(track_compressor_keeps_its_key_when_channels_change)
+{
+    fixture f;
+    BM_REQUIRE(fixture_open(&f));
+    const bm_strip_kind kind = BM_STRIP_TRACK;
+    bm_app_set_param(f.app, kind, f.music, BM_PARAM_TRIM, 0, -30.0f, BM_ORIGIN_UI, 0);
+    BM_CHECK_EQ_I(bm_app_insert_set(f.app, kind, f.music, 0, "compressor"), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_param(f.app, kind, f.music, 0, (uint32_t)fx_param("compressor", "threshold"), -23.0f), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, kind, f.music, 0, true, f.kick), BM_OK);
+    BM_REQUIRE(start(&f));
+    for (uint8_t channels = 2; channels >= 1; channels--) {
+        BM_CHECK_EQ_I(bm_app_track_configure(f.app, f.music, NULL, channels, NULL), BM_OK);
+        uint64_t at = run_ms(&f, 800);
+        const double ducked = out_db(&f, at, 500);
+        BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, kind, f.music, 0, false, f.kick), BM_OK);
+        at = run_ms(&f, 800);
+        BM_CHECK(out_db(&f, at, 500) > ducked + 4.0);
+        BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, kind, f.music, 0, true, f.kick), BM_OK);
+    }
+    fixture_close(&f);
 }
 
 /*
@@ -421,5 +452,7 @@ BM_TEST_MAIN("app_sidechain",
              BM_CASE(the_call_checks_its_arguments),
              BM_CASE(the_master_ducks_by_the_kick),
              BM_CASE(a_removed_key_is_silence_and_undo_brings_it_back),
+             BM_CASE(ungrouped_track_key_survives_removal_and_restart),
+             BM_CASE(track_compressor_keeps_its_key_when_channels_change),
              BM_CASE(a_bus_ducks_by_the_kick_and_is_heard_once),
              BM_CASE(a_group_track_ducks_by_the_kick))

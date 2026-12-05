@@ -148,7 +148,7 @@ BM_TEST(insert_sidechain_keys_and_every_client_sees_it)
     BM_CHECK_STR(tc_result(a, body), "ack");
 
     /* what is refused, and why */
-    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"track\",\"id\":%u,\"slot\":0,\"on\":true,\"track\":%u", f.music, f.kick), "invalid");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"track\",\"id\":%u,\"slot\":0,\"on\":true,\"track\":%u", 4242, f.kick), "not_found");
     BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":2,\"on\":true,\"track\":%u%.0u", f.kick, 0), "invalid");
     BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":3,\"on\":true,\"track\":%u%.0u", f.kick, 0), "invalid");
     BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"on\":true,\"track\":%u%.0u", 4242, 0), "not_found");
@@ -165,6 +165,7 @@ BM_TEST(insert_sidechain_keys_and_every_client_sees_it)
     BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"on\":true,\"track\":%u%.0u", f.kick, 0), "ack");
     snprintf(body, sizeof body, "{\"op\":\"insert_sidechain\",\"strip\":\"bus\",\"id\":%u,\"slot\":0,\"on\":true,\"track\":%u", f.bus, f.kick);
     BM_CHECK_STR(tc_result(b, body), "ack");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"track\",\"id\":%u,\"slot\":0,\"on\":true,\"track\":%u", f.music, f.kick), "ack");
     for (int i = 0; i < 2; i++) {
         st = latest_state(i ? b : a);
         BM_REQUIRE(st);
@@ -172,6 +173,8 @@ BM_TEST(insert_sidechain_keys_and_every_client_sees_it)
         BM_CHECK_EQ_U((uint32_t)tc_num(st, "master.inserts.1.sidechain.track"), f.kick);
         BM_CHECK(bm_json_bool(tc_path(st, "buses.0.inserts.0.sidechain.on"), false));
         BM_CHECK_EQ_U((uint32_t)tc_num(st, "buses.0.inserts.0.sidechain.track"), f.kick);
+        BM_CHECK(bm_json_bool(tc_path(st, "tracks.1.inserts.0.sidechain.on"), false));
+        BM_CHECK_EQ_U((uint32_t)tc_num(st, "tracks.1.inserts.0.sidechain.track"), f.kick);
         bm_json_free(st);
     }
     /* off without a track: the track stays */
@@ -202,7 +205,8 @@ BM_TEST(insert_sidechain_keys_and_every_client_sees_it)
     BM_CHECK(bm_json_bool(tc_path(st, "master.inserts.1.sidechain.on"), false));
     BM_CHECK_EQ_U((uint32_t)tc_num(st, "master.inserts.1.sidechain.track"), f.kick);
     BM_CHECK_EQ_U((uint32_t)tc_num(st, "buses.0.inserts.0.sidechain.track"), f.kick);
-    BM_CHECK(tc_path(st, "tracks.1.inserts.0.sidechain") == NULL);
+    BM_CHECK(bm_json_bool(tc_path(st, "tracks.1.inserts.0.sidechain.on"), false));
+    BM_CHECK_EQ_U((uint32_t)tc_num(st, "tracks.1.inserts.0.sidechain.track"), f.kick);
     bm_json_free(st);
     bm_model *m = calloc(1, sizeof *m);
     BM_REQUIRE(m);
@@ -258,7 +262,7 @@ BM_TEST(session_files_with_side_chains)
     BM_CHECK(!m->master.inserts[1].sidechain && m->master.inserts[1].key_track == 9);
     BM_CHECK(!m->master.inserts[2].sidechain && m->master.inserts[2].key_track == 0);
     BM_CHECK(!m->master.inserts[3].sidechain && m->master.inserts[3].key_track == 0);
-    BM_CHECK(!m->tracks[0].inserts[0].sidechain && m->tracks[0].inserts[0].key_track == 0);
+    BM_CHECK(m->tracks[0].inserts[0].sidechain && m->tracks[0].inserts[0].key_track == 1);
     BM_CHECK(m->next_id > 9);                  /* 9 is never given to a new strip */
 
     /* written and read back: the same */

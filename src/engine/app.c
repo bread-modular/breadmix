@@ -857,7 +857,7 @@ static void fx_discard_locked(bm_app *a)
 
 /* ---- side-chains ----------------------------------------------------------
  *
- * The key of a keyable slot (a bus's or the master's) follows from the
+ * The key of a keyable slot follows from the
  * model: its effect has a side-chain input and the switch is on: the slot
  * of the track key_track (BM_KEY_SILENT when there is none); otherwise the
  * slot listens to itself.  The realtime side has it from BM_CTL_INSERT_KEY,
@@ -903,7 +903,7 @@ static void keys_push_v(bm_app *a, const bm_model *m)
      * source track went away). Include those keyable live entries as well. */
     const uint32_t planned = pl->n;
     uint32_t j = 0;
-    for (uint32_t i = fx_live_lower(a, FX_BUS0); i < a->fx_live_n; i++) {
+    for (uint32_t i = 0; i < a->fx_live_n; i++) {
         const uint32_t address = a->fx_live[i].address;
         while (j < planned && pl->entries[j].address < address) j++;
         if (j < planned && pl->entries[j].address == address) continue;
@@ -911,7 +911,7 @@ static void keys_push_v(bm_app *a, const bm_model *m)
     }
     for (uint32_t i = 0; i < pl->n; i++) {
         fx_change *c = &pl->entries[i];
-        if (c->address < FX_BUS0 || (c->sent && c->what == FX_CLEAR)) continue;
+        if (c->sent && c->what == FX_CLEAR) continue;
         const fx_live *l = fx_live_at(a, c->address);
         const bool replaced = c->sent && c->what == FX_REPLACE;
         if (!l && !replaced) continue;
@@ -2684,7 +2684,10 @@ int bm_app_track_configure(bm_app *a, uint32_t id, const char *name,
             if (input) t->input = *input;
             group_begin_v(a);
             if (a->running && (channels || input)) sync_track_v(a, t);
-            if (fx) fx_push_v(a, &a->model);      /* after the configuration */
+            if (fx) {
+                fx_push_v(a, &a->model);      /* after the configuration */
+                keys_push_v(a, &a->model);    /* replacements reset to self */
+            }
             group_end_v(a);
             if (fx) fx_commit_locked(a, &a->model);
             strips_changed_locked(a);
@@ -3183,8 +3186,6 @@ static int insert_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint
 int bm_app_insert_sidechain(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
                             bool on, uint32_t track_id)
 {
-    if (kind != BM_STRIP_BUS && kind != BM_STRIP_MASTER)
-        return BM_ERR_INVALID;          /* tracks cannot be keyed */
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     take_learned_locked(a);

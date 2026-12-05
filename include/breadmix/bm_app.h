@@ -252,14 +252,14 @@ int bm_app_insert_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint
                         uint32_t param, float value);
 
 /*
- * External side-chain of the effect in a slot of a bus or the master
+ * External side-chain of the effect in any strip's insert slot
  * (bm_fx_slot_model.sidechain, .key_track): `on` = its detector listens to
  * track `track_id` (0 = none chosen yet: silence) instead of to its own
  * input; off = to its own input, and track_id is remembered.  The track's
- * signal is taken after its inserts and before its mute and fader, and is
- * never heard through the slot.  A track that is removed later keys
+ * signal is taken before its mute and fader, pre-inserts for track targets
+ * and post-inserts for bus/master targets. It is never heard through the slot.  A track that is removed later keys
  * silence until it comes back (undo) or another is chosen.
- * Errors: BM_ERR_INVALID for a track strip (tracks cannot be keyed), a bad
+ * Errors: BM_ERR_INVALID for a bad strip kind or
  * slot, an empty slot or an effect without a side-chain input
  * (bm_fx_sidechain); BM_ERR_NOT_FOUND for an unknown strip or track (the
  * track the slot has already may be one that was removed).  Like

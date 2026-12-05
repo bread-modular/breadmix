@@ -164,7 +164,7 @@ Member by member (`bm_model.h` holds the same data):
 | `tracks[]`, `buses[]` | in display order; members as in PROTOCOL.md 4.2. Sends and mappings name a bus by its **id**. |
 | `buses[].role` | `"return"` (an ordinary bus, fed by sends) or `"group"` (ARCHITECTURE.md 5.3); absent = `"return"`, as in files written before groups. Anything else: the file is damaged. |
 | `tracks[].group_id` | id of the group the track's main output feeds; `0` or absent = the master. A track names its group, so membership does not depend on the order of `tracks`. |
-| `inserts` | of every track, bus (a group too) and the master: the effects in its insert slots, slot 0 first; `null` = empty. `type` names the effect (`bm_fx.h`, PROTOCOL.md 4.1 `fx`), `bypass` whether it is switched out, `params` its parameter values in the effect's order, `sidechain` its external side-chain (PROTOCOL.md 4.2, 5.9): `on` and the keying track's `track` id; written only for an effect that has one, on a bus or the master, when it is not off with no track. Written through the last occupied position, with a minimum of four entries. Earlier holes stay `null`. |
+| `inserts` | of every track, bus (a group too) and the master: the effects in its insert slots, slot 0 first; `null` = empty. `type` names the effect (`bm_fx.h`, PROTOCOL.md 4.1 `fx`), `bypass` whether it is switched out, `params` its parameter values in the effect's order, `sidechain` its external side-chain (PROTOCOL.md 4.2, 5.9): `on` and the keying track's `track` id; written only for an effect that has one, when it is not off with no track. Written through the last occupied position, with a minimum of four entries. Earlier holes stay `null`. |
 | `midi.mappings[]` | as in PROTOCOL.md 4.5 |
 
 Rules:
@@ -211,10 +211,9 @@ Rules:
   `track` that is not a whole number 0 .. 2147483647 is damage
   (`BM_ERR_FORMAT`). A `track` that names no track of the session is kept:
   the slot is keyed by silence, as after the track was removed, and
-  `next_id` is raised past it so that no new strip takes that id. On a
-  track's insert, or for an effect without a side-chain input, it is left
-  out with a warning. Side-chains did not change `format`: an older
-  BreadMix opens the session with every compressor keyed by itself.
+  `next_id` is raised past it so that no new strip takes that id. An effect without a
+  side-chain input ignores it with a warning. The session format is unchanged.
+  Older versions that only support bus and master sidechains ignore track sidechains.
 - On save, the existing `session.json` is first copied to
   `session.json.bak`, then the new one replaces it atomically.
 

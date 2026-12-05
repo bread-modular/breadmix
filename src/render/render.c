@@ -483,7 +483,7 @@ static int add_inserts(bm_render *r, const bm_render_spec *spec, bm_strip_kind k
         r->fx[r->n_fx++] = p;
         /* An external side-chain, as bm_app keys it: the track's slot, or
          * silence when the track is not in the model. */
-        if (kind != BM_STRIP_TRACK && s->sidechain && bm_fx_sidechain(desc)) {
+        if (s->sidechain && bm_fx_sidechain(desc)) {
             const int t = s->key_track ? bm_model_find_track(spec->model, s->key_track) : -1;
             m.type = BM_CTL_INSERT_KEY;
             m.data.ptr = NULL;
