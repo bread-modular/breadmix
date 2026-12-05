@@ -155,6 +155,12 @@ export class Client {
     });
   }
 
+  // No need to wait for the ack: meter frames echo the request sequence themselves.
+  watchInsert(target) {
+    const seq = (++this.seq - 1) % 0xffffffff + 1;
+    return this.#raw(encode("insert.watch", target, seq)) ? seq : 0;
+  }
+
   // ---- parameters
 
   // Keys in here are those of store.wire(): "@..." is a value of the take's mix.

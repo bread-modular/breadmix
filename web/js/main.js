@@ -200,6 +200,7 @@ function showLink(link) {
     ? `The daemon speaks protocol ${app.store.hello?.proto}, this page another one. Reload the page.`
     : `Connection to the daemon lost: trying again…${rec ? " It was recording and goes on recording as long as it runs." : ""}`);
   app.arrange?.exportAudio.linkChanged(link);
+  app.fx?.linkChanged(link);
   if (link !== "synced") closePopover();
   if (app.transport && app.store.state) app.transport.update();
   app.panel?.log(text, usable ? "info" : "warning");
@@ -248,6 +249,7 @@ function onMessage(r, m) {
       if (store.mode === "take" && (m.op === "take_mix" || m.p === "mute" || m.p === "solo")) { mixer.solo(); arrange.dirty = true; }
       modes.update();
       break;
+    case "insert.meter": app.fx.meter(m); break;
     case "arrange": arrange.message(m); break;
     case "exports": arrange.exportAudio.jobs.message(m); break;
     case "transport": transport.update(); modes.update(); mixer.solo(); arrange.lanes(); arrange.transport(); panel.takes(); if (store.state) { panel.session(); panel.audio(); } break;
@@ -284,7 +286,7 @@ async function boot() {
     connect, store: app.store,
     on: {
       message: onMessage, link: showLink,
-      meters: (f) => { app.mixer.frame(f); app.fx.frame(f); app.arrange.frame(f); app.transport.position(f); },
+      meters: (f) => { app.mixer.frame(f); app.arrange.frame(f); app.transport.position(f); },
       error: (e, op) => { toast(`${op === "param" ? "A control could not be set" : "The daemon reports"}: ${e.message}`, "error"); },
     },
   });

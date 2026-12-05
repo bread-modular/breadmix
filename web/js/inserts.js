@@ -5,19 +5,21 @@
 //
 // Every value is a key of the store (protocol.js fxKey), so the controls are the shared ones
 // (controls.js): a knob being turned is not pulled away by a `state`, the wire gets at most a value
-// every 30 ms, and two pages stay in step.  The graphs are drawn from the parameters, the level
-// history from the strip's meter frames.  The daemon sends no gain-reduction meter: none is drawn.
+// every 30 ms, and two pages stay in step. Static curves show settings; only the selected
+// insert telemetry can drive the live histories, working point and gain-reduction readout.
 
 import {
   BANDS, ROLES, blendDb, compGr, cutDb, envelope, fText, findBand, fmtValue, fxSpec, lr4, numberOf, shortLabel,
   ratioText, roles, secondsOf, slopeOf, snap, summary,
 } from "./fx.js";
 import { clamp, minus } from "./levels.js";
-import { SILENT, fxKey } from "./protocol.js";
+import { fxKey } from "./protocol.js";
 import { $, btn, confirmBox, el, setText, setTitle } from "./ui.js";
 
-const HISTORY = 300;                              // 10 s of meter frames
-const NO_FRAMES_MS = 1000;
+const HISTORY_MS = 10000;
+const NO_FRAMES_MS = 250;
+const MIN_EDITOR_PX = 235;
+const METERED = new Set(["limiter", "compressor", "glue"]);
 
 const SVG = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs, parent) {
@@ -141,12 +143,17 @@ export class Inserts {
     this.observers = [];
     this.sig = "";
     this.gen = 0;                                 // counts hello messages: the effects may be others
-    this.hist = { in: new Float32Array(HISTORY).fill(-120), out: new Float32Array(HISTORY).fill(-120), n: 0, at: 0, dirty: false, last: 0, drawn: 0 };
+    this.history = [];
+    this.lastFrame = null;
+    this.liveDirty = false;
+    this.watchKey = "";
+    this.watchSeq = 0;
 
     this.head = el("div", "dhead fxhead");
     this.back = btn("bbtn ico dback", "", () => this.close(), "Back to the mixer (Esc)");
     this.back.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1L3 6l5 5"/></svg>';
     this.back.setAttribute("aria-label", "Back to the mixer");
+    this.power = el("div", "fxpower");
     this.where = el("span", "dpath");
     this.nav = el("div", "seg fxnav");
     this.nav.setAttribute("role", "group");
@@ -158,18 +165,15 @@ export class Inserts {
     this.closer = btn("mini ico fxclose", "", () => this.close(), "Close the insert editor (Esc)");
     this.closer.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>';
     this.closer.setAttribute("aria-label", "Close the insert editor");
-    this.head.append(this.back, this.where, this.nav, this.name, this.hint, this.acts, this.closer);
+    const identity = el("div", "fxidentity");
+    identity.append(this.name, this.where);
+    this.head.append(this.power, this.back, identity, this.nav, this.hint, this.acts, this.closer);
     this.body = el("div", "dbody");
     this.grip = el("div", "fxgrip");
     this.root.append(this.grip, this.head, this.body);
     this.#grip();
     this.root.setAttribute("aria-labelledby", "fxName");
 
-    // a narrow editor puts its graphs above its controls and scrolls
-    new ResizeObserver(() => {
-      const narrow = this.root.clientWidth > 0 && this.root.clientWidth < 760;
-      if (narrow !== this.root.classList.contains("narrow")) { this.root.classList.toggle("narrow", narrow); this.refresh(); }
-    }).observe(this.root);
     // Esc closes it; Tab and Shift + Tab go round its controls (elsewhere in the mixer Tab switches the view)
     this.root.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || document.querySelector("dialog[open]") || e.target.closest(".popover")) return;
@@ -193,13 +197,13 @@ export class Inserts {
     const g = this.grip, root = document.documentElement, KEY = "bm-fx-h";
     const put = (px) => {
       if (px === null) { root.style.removeProperty("--fx-h"); localStorage.removeItem(KEY); return; }
-      const max = Math.max(160, this.root.parentElement.clientHeight - 160);
-      px = Math.round(clamp(px, 160, max));
+      const max = Math.max(MIN_EDITOR_PX, this.root.parentElement.clientHeight - 160);
+      px = Math.round(clamp(px, MIN_EDITOR_PX, max));
       root.style.setProperty("--fx-h", `${px}px`);
       localStorage.setItem(KEY, String(px));
     };
     const saved = Number(localStorage.getItem(KEY));
-    if (saved >= 160) root.style.setProperty("--fx-h", `${saved}px`);
+    if (saved > 0) root.style.setProperty("--fx-h", `${Math.max(saved, MIN_EDITOR_PX)}px`);
     g.tabIndex = 0;
     g.setAttribute("role", "separator");
     g.setAttribute("aria-orientation", "horizontal");
@@ -234,7 +238,6 @@ export class Inserts {
   open(sel, { focus = false } = {}) {
     const same = this.sel && this.sel.t === sel.t && this.sel.id === sel.id && this.sel.slot === sel.slot;
     if (!same) {
-      if (!this.sel || stripKey(this.sel.t, this.sel.id) !== stripKey(sel.t, sel.id)) this.#resetHistory();
       this.sel = { t: sel.t, id: sel.t === "master" ? 0 : sel.id, slot: sel.slot };
       this.choosing = false;
     }
@@ -255,6 +258,7 @@ export class Inserts {
     const inside = this.root.contains(document.activeElement), slot = this.#slotNode();
     this.isOpen = false;
     this.choosing = false;
+    this.#watch();
     this.root.hidden = true;
     document.body.classList.remove("fxed-open");
     this.#clear();
@@ -271,11 +275,45 @@ export class Inserts {
   }
 
   #focusInside() {
-    requestAnimationFrame(() => (this.body.querySelector(".fxpick:not(:disabled), [role=slider], button:not(:disabled)") || this.closer).focus({ preventScroll: true }));
+    requestAnimationFrame(() => (this.body.querySelector(".fxpick:not(:disabled), .fxpage:not([hidden]) [role=slider], .fxpage:not([hidden]) button:not(:disabled)") || this.closer).focus({ preventScroll: true }));
   }
 
   // A new `hello`: the effects may be others.
-  hello() { this.gen++; if (this.isOpen) this.refresh(); }
+  hello() { this.gen++; this.linkChanged("connecting"); if (this.isOpen) this.refresh(); }
+
+  linkChanged(link) {
+    if (link === "synced" || link === "quiet") return;
+    this.watchKey = "";
+    this.watchSeq = 0;
+    this.resetHistory();
+  }
+
+  #watch() {
+    const { client, store } = this.app;
+    if (!client || !["synced", "quiet"].includes(client.link) || store.hello?.insert_meter !== 1) return;
+    const { t, id, slot } = this.sel ?? {}, x = this.sel && store.insert(t, id, slot), session = store.state?.session;
+    const watch = this.isOpen && !this.choosing && METERED.has(x?.type) && !x.bypass && store.value(fxKey(t, id, slot, x.type, "on"));
+    const key = watch ? JSON.stringify([t, id, slot, x.type, session?.open, session?.dir]) : "";
+    if (key === this.watchKey) return;
+    this.watchKey = key;
+    this.resetHistory();
+    this.watchSeq = client.watchInsert(watch ? { strip: t, id, slot } : { strip: null });
+  }
+
+  meter(m) {
+    if (!this.watchKey || m.seq !== this.watchSeq || !this.isOpen) return;
+    const { t, id, slot } = this.sel, { store } = this.app, x = store.insert(t, id, slot);
+    if (m.strip !== t || m.id !== id || m.slot !== slot || !x || x.bypass || !store.value(fxKey(t, id, slot, x.type, "on"))) return;
+    if (m.active === false) { this.resetHistory(); return; }
+    if (m.active !== true || m.type !== x.type || !Number.isSafeInteger(m.frame) || m.frame < 0 ||
+        !Number.isInteger(m.rate) || m.rate <= 0 || !Number.isSafeInteger(m.stream) ||
+        ![m.input_db, m.output_db, m.detector_db, m.gr_db].every(Number.isFinite) || m.gr_db < 0) return;
+    const last = this.lastFrame, at = performance.now();
+    if (last?.stream === m.stream && last.rate === m.rate && m.frame <= last.frame) return;
+    if (last && (at - last.at > NO_FRAMES_MS || last.stream !== m.stream || last.rate !== m.rate)) this.resetHistory();
+    this.recordFrame({ at, frame: m.frame, rate: m.rate, stream: m.stream, ms: 1000 * m.frame / m.rate,
+      input: m.input_db, output: m.output_db, detector: m.detector_db, gr: m.gr_db });
+  }
 
   // A new `state` (the strips have updated their slots themselves): the editor.
   update() {
@@ -289,9 +327,10 @@ export class Inserts {
     if (!this.isOpen) return;
     const { store } = this.app, { t, id, slot } = this.sel, x = store.insert(t, id, slot), type = x?.type ?? "";
     if (!type) this.choosing = false;
-    const sig = `${t}:${id}:${slot}:${type}:${this.choosing}:${this.gen}:${this.root.classList.contains("narrow")}`;
+    const sig = `${t}:${id}:${slot}:${type}:${this.choosing}:${this.gen}`;
     if (sig !== this.built) { this.built = sig; this.#build(x); }
     this.#header(x);
+    this.#watch();
     for (const u of this.updaters) u(x);
   }
 
@@ -300,7 +339,7 @@ export class Inserts {
     setText(this.where, `${store.stripName({ t, id })} · insert ${slot + 1}`);
     setText(this.name, x ? desc?.label ?? x.type : this.choosing ? "" : "Empty slot");
     setText(this.hint, x ? (this.choosing ? `Replace ${desc?.label ?? x.type} with:` : `${x.bypass ? "Bypassed. " : ""}${ABOUT[x.type] ?? ""}`) : "Choose an effect for this slot");
-    this.root.classList.toggle("byp", !!x?.bypass);
+    this.root.classList.toggle("byp", !!x && this.bypassed());
     if (this.nav.children.length !== n) {
       this.nav.replaceChildren(...Array.from({ length: n }, (_, i) => btn("", String(i + 1), () => this.open({ t: this.sel.t, id: this.sel.id, slot: i }))));
     }
@@ -332,6 +371,7 @@ export class Inserts {
     const had = this.root.contains(document.activeElement);
     this.#clear();
     this.acts.replaceChildren();
+    this.power.replaceChildren();
     this.body.replaceChildren();
     const { store } = this.app, desc = x && store.fx.get(x.type);
     this.desc = desc;
@@ -339,10 +379,15 @@ export class Inserts {
     if (x) {
       const { t, id, slot } = this.sel;
       this.keys = [fxKey(t, id, slot, x.type, "on"), ...(desc?.params ?? []).map((p) => this.key(p))];
-      const pwr = this.app.controls.toggle(this.keys[0], "tg fxpow", "", "On, or bypassed: the signal passes the effect untouched", ["BYPASSED", "ON"]);
-      this.parts.push(pwr.view);
-      pwr.node.setAttribute("aria-label", "Effect on");
-      this.acts.append(pwr.node,
+      const { controls, store } = this.app, key = this.keys[0];
+      const bypass = btn("tg fxpow", "Bypass", () => controls.set(key, store.value(key) ? 0 : 1, null),
+        "Bypass this insert without removing it; press again to re-enable processing");
+      this.parts.push(controls.bind(key, bypass, {
+        lock: (off) => { bypass.disabled = off; },
+        show: (on) => { bypass.classList.toggle("on", !on); setAttr(bypass, "aria-pressed", !on); },
+      }));
+      this.power.append(bypass);
+      this.acts.append(
         btn(`mini${this.choosing ? " on" : ""}`, this.choosing ? "Cancel" : "Replace…", () => { this.choosing = !this.choosing; this.refresh(); this.#focusInside(); },
           this.choosing ? "Keep this effect" : "Put another effect in this slot: this one's settings are lost"),
         btn("mini danger", "Remove", () => this.#remove(), "Take the effect out of this slot"));
@@ -412,6 +457,7 @@ export class Inserts {
   key(p) { return fxKey(this.sel.t, this.sel.id, this.sel.slot, this.type, p.index); }
   value(p) { const v = p && this.app.store.value(this.key(p)); return v === undefined ? p?.def : v; }
   on(p) { return !p || this.value(p) >= 0.5; }
+  bypassed() { return !this.app.store.value(this.keys?.[0]); }
   set(p, v) { this.app.controls.set(this.key(p), snap(p, v), null); }
   #label(p) { return `${this.app.store.stripName(this.sel)} ${this.desc.label} ${p.label}`; }
 
@@ -461,19 +507,6 @@ export class Inserts {
     return t.node;
   }
 
-  // One of a few choices, side by side.
-  seg(p, names = p.options) {
-    const seg = el("div", "seg"), lo = Math.ceil(p.min);
-    seg.setAttribute("role", "group");
-    seg.setAttribute("aria-label", p.label);
-    seg.dataset.param = p.id;
-    const buttons = names.map((n, i) => btn("", n, () => this.set(p, lo + i), `${p.label}: ${p.options[i] ?? n}`));
-    seg.append(...buttons);
-    const view = this.app.controls.bind(this.key(p), null, { plain: true, show: (v) => buttons.forEach((b, i) => { b.classList.toggle("sel", i === Math.round(v) - lo); b.setAttribute("aria-pressed", i === Math.round(v) - lo); }) });
-    this.parts.push(view);
-    return seg;
-  }
-
   labelled(label, control, p) {
     const box = el("div", "ctl"), name = p ? btn("klabel", label, () => this.set(p, p.def), `${p.label}: click for ${fmtValue(p, p.def)}`) : el("div", "klabel", label);
     box.append(name, control);
@@ -484,16 +517,96 @@ export class Inserts {
   ctl(p, label = shortLabel(p.label)) {
     if (!p) return null;
     if (p.kind === "bool") return this.labelled(label, this.tg(p), p);
-    if (p.kind === "enum" && p.options.length > 1 && p.options.length <= 4 && p.options.join("").length <= 26) return this.labelled(label, this.seg(p), p);
+    if (p.kind === "enum" && p.options.length) {
+      const select = el("select", "vsel fxenum");
+      select.dataset.param = p.id;
+      select.setAttribute("aria-label", p.label);
+      const format = label === "Ratio" ? ratioText : fmtValue, min = Math.ceil(p.min);
+      select.append(...p.options.map((_, i) => new Option(format(p, min + i), min + i)));
+      select.addEventListener("change", () => this.set(p, Number(select.value)));
+      this.parts.push(this.app.controls.bind(this.key(p), select, {
+        show: (v) => { select.value = String(v); }, lock: (off) => { select.disabled = off; },
+      }));
+      return this.labelled(label, select, p);
+    }
     return this.knob(p, label);
   }
 
   dim(node, off) { if (node) this.dims.push([node, off]); return node; }
 
-  // The parameters a view did not place, as plain controls: nothing is out of reach.
-  rest(desc, used, title = "More") {
-    const left = desc.params.filter((p) => !used.has(p));
-    return left.length ? card(title, knobs(...left.map((p) => this.ctl(p)))) : null;
+  // Keep each settings page to one row of at most three controls, even at phone width.
+  controlPages(title, parameters) {
+    const list = parameters.filter(Boolean).map((item) => Array.isArray(item) ? item : [item]);
+    const pages = [];
+    for (let i = 0; i < list.length; i += 3) {
+      const label = list.length > 3 ? `${title} ${i / 3 + 1}` : title;
+      pages.push([label, card(label, knobs(...list.slice(i, i + 3).map(([p, name]) => this.ctl(p, name))))]);
+    }
+    return pages;
+  }
+
+  rest(desc, used, title = "More") { return this.controlPages(title, desc.params.filter((p) => !used.has(p))); }
+
+  // Wide/tall panels keep all plots in sight while settings are paged. Compact panels page
+  // through the plots and settings in the same navigator; hidden panels cannot receive focus.
+  mount(graphs, settings) {
+    const stage = el("div", "fxstage"), plots = el("div", "fxplots"), work = el("div", "fxwork"),
+      pager = el("div", "fxpager"), select = el("select", "vsel fxpagesel");
+    if (graphs.length) { stage.append(plots); plots.dataset.count = graphs.length; }
+    stage.append(work);
+    this.body.append(stage);
+    select.setAttribute("aria-label", "Effect page");
+    const prev = btn("mini fxprev", "‹", () => choose(select.selectedIndex - 1));
+    const next = btn("mini fxnext", "›", () => choose(select.selectedIndex + 1));
+    prev.setAttribute("aria-label", "Previous effect page");
+    next.setAttribute("aria-label", "Next effect page");
+    pager.append(prev, select, next);
+    work.append(pager);
+    const makePages = (entries, host) => entries.map(([name, node], i) => {
+      const panel = el("section", "fxpage");
+      panel.setAttribute("aria-label", name);
+      panel.dataset.page = name;
+      panel.append(node);
+      host.append(panel);
+      return { name, panel, i };
+    });
+    const views = makePages(graphs, plots), cards = makePages(settings, work);
+    let compact, cardIndex = 0, viewIndex = 0, selected = null, options = [];
+    const render = () => {
+      stage.classList.toggle("compact", compact);
+      for (const p of views) p.panel.hidden = compact && selected !== p;
+      for (const p of cards) p.panel.hidden = compact ? selected !== p : cardIndex !== p.i;
+      plots.hidden = compact && !views.includes(selected);
+      work.classList.toggle("charts", compact && views.includes(selected));
+      pager.hidden = options.length < 2;
+      select.selectedIndex = options.indexOf(selected);
+      setAttr(prev, "aria-disabled", select.selectedIndex <= 0);
+      setAttr(next, "aria-disabled", select.selectedIndex >= options.length - 1);
+    };
+    const choose = (index) => {
+      if (!options[index]) return;
+      selected = options[index];
+      if (cards.includes(selected)) cardIndex = selected.i;
+      else viewIndex = selected.i;
+      render();
+    };
+    select.addEventListener("change", () => choose(select.selectedIndex));
+    const layout = () => {
+      stage.classList.toggle("short", this.root.clientHeight < 250);
+      const small = this.root.clientWidth < 830 || this.root.clientHeight < 225;
+      if (small === compact) return;
+      const active = document.activeElement;
+      compact = small;
+      options = compact ? [...views, ...cards] : cards;
+      selected = compact ? (selected ?? views[viewIndex] ?? cards[cardIndex]) : cards[cardIndex];
+      select.replaceChildren(...options.map((p) => new Option(p.name)));
+      render();
+      if (stage.contains(active) && active.closest("[hidden]")) (pager.hidden ? this.closer : select).focus({ preventScroll: true });
+    };
+    const ro = new ResizeObserver(layout);
+    ro.observe(this.root);
+    this.observers.push(ro);
+    layout();
   }
 
   // The external side-chain of a compressor on a bus or the master: a switch (its detector listens
@@ -544,12 +657,12 @@ export class Inserts {
 
   // A graph that fills its box and is drawn again when the box or a value changes.
   chart(cls, title, draw, { live = false } = {}) {
-    const box = el("div", `chart ${cls}`), svg = svgEl("svg", {}, box), readout = el("div", "readout");
+    const box = el("div", `chart ${cls}`), svg = svgEl("svg", { role: "img", "aria-label": title }, box), readout = el("div", "readout");
     if (title) box.append(el("div", "ctitle", title));
     box.append(readout);
     const ch = { box, svg, readout, w: 0, h: 0, live };
     ch.render = () => {
-      if (!ch.w || !ch.h) return;
+      if (!ch.w || !ch.h || box.closest("[hidden]")) return;
       svg.replaceChildren();
       draw(ch);
     };
@@ -574,62 +687,78 @@ export class Inserts {
   tick(now) {
     if (!this.isOpen || this.root.offsetParent === null) return;
     const sig = this.keys?.map((k) => this.app.store.value(k)).join(",") ?? "";
+    if (this.lastFrame && now - this.lastFrame.at > NO_FRAMES_MS) this.resetHistory();
     if (sig !== this.sig) {
       this.sig = sig;
+      this.#watch();
+      this.root.classList.toggle("byp", !!this.type && this.bypassed());
       for (const ch of this.charts) ch.render();
       for (const [node, off] of this.dims) node.classList.toggle("off", !!off());
-    } else if (this.hist.dirty || (now - this.hist.last > NO_FRAMES_MS && this.hist.drawn !== this.hist.last)) {
-      this.hist.dirty = false;
-      this.hist.drawn = this.hist.last;
+    } else if (this.liveDirty) {
+      this.liveDirty = false;
       for (const ch of this.charts) if (ch.live) ch.render();
     }
   }
 
-  // ---- the strip's levels over the last ten seconds: what the meter frames say, nothing else
-
-  #resetHistory() { const h = this.hist; h.in.fill(-120); h.out.fill(-120); h.n = 0; h.at = 0; h.dirty = true; }
-
-  frame(f) {
-    if (!this.isOpen) return;
-    const { t, id } = this.sel, { tracks, buses } = this.app.mixer.order;
-    let at, input = false;
-    if (t === "track") { const i = tracks.findIndex((s) => s.id === id); if (i < 0) return; at = 4 * i; input = true; }
-    else if (t === "bus") { const i = buses.findIndex((s) => s.id === id); if (i < 0) return; at = 4 * f.nTracks + 2 * i; }
-    else at = 4 * f.nTracks + 2 * f.nBuses;
-    const db = (a, b) => { const v = Math.max(a, b); return a === SILENT && b === SILENT ? -120 : v === SILENT ? -120 : v / 100; };
-    const h = this.hist, L = f.levels;
-    h.in[h.at] = input ? db(L[at], L[at + 1]) : -120;
-    h.out[h.at] = input ? db(L[at + 2], L[at + 3]) : db(L[at], L[at + 1]);
-    h.at = (h.at + 1) % HISTORY;
-    h.n = Math.min(HISTORY, h.n + 1);
-    h.dirty = true;
-    h.last = performance.now();
+  currentFrame() {
+    return this.lastFrame && performance.now() - this.lastFrame.at <= NO_FRAMES_MS ? this.lastFrame : null;
   }
 
-  // Level history of the strip: its input (tracks: before the inserts) and output (after the fader).
-  levels(title = "Strip level, last 10 s") {
-    const track = this.sel.t === "track";
-    const ch = this.chart("grow", title, (c) => {
-      const L = 30, R = 8, T = 22, B = 8, lo = -48, hi = 3, h = this.hist;
-      const y = (d) => T + ((hi - clamp(d, lo, hi)) / (hi - lo)) * (c.h - T - B);
-      for (const d of [0, -12, -24, -36]) {
-        svgEl("line", { class: d === 0 ? "gl0" : "gl", x1: L, x2: c.w - R, y1: y(d), y2: y(d) }, c.svg);
-        svgEl("text", { class: "ax", x: L - 4, y: y(d) + 3, "text-anchor": "end" }, c.svg).textContent = minus(String(d));
+  resetHistory() {
+    this.history = [];
+    this.lastFrame = null;
+    this.liveDirty = true;
+  }
+
+  // Only called for a validated selected-slot frame; no strip levels or inferred GR.
+  recordFrame(sample) {
+    this.history.push(sample);
+    while (this.history[0].ms < sample.ms - HISTORY_MS || this.history.length > 1200) this.history.shift();
+    this.lastFrame = sample;
+    this.liveDirty = true;
+  }
+
+  historyChart({ ceiling = null } = {}) {
+    const isLimiter = !!ceiling;
+    return this.chart("grow fxhistory", isLimiter ? "Level & reduction · 10 s" : "Gain reduction · 10 s", (ch) => {
+      const L = 30, R = isLimiter ? 30 : 12, T = 31, B = 18;
+      const width = ch.w - L - R, height = ch.h - T - B;
+      const x = (ms) => L + (ms / HISTORY_MS + 1) * width;
+      const level = (db) => T + ((6 - clamp(db ?? -60, -60, 6)) / 66) * height;
+      const reduction = (db) => T + (clamp(db, 0, 36) / 36) * height;
+      for (const t of [-10, -5, 0]) {
+        const xx = x(t * 1000);
+        svgEl("line", { class: "gl", x1: xx, x2: xx, y1: T, y2: ch.h - B }, ch.svg);
+        svgEl("text", { class: "ax", x: xx, y: ch.h - 4, "text-anchor": "middle" }, ch.svg).textContent = t ? `${minus(String(t))} s` : "0";
       }
-      const x = (i) => L + ((i + HISTORY - h.n) / (HISTORY - 1)) * (c.w - L - R), at = (arr, i) => arr[(h.at - h.n + i + HISTORY) % HISTORY];
-      if (h.n > 1) {
-        const line = (arr) => Array.from({ length: h.n }, (_, i) => [x(i), y(at(arr, i))]);
-        const out = line(h.out);
-        svgEl("path", { d: `${path(out)}L${x(h.n - 1)} ${c.h - B}L${x(0)} ${c.h - B}Z`, class: "hfill" }, c.svg);
-        if (track) svgEl("path", { d: path(line(h.in)), class: "hin" }, c.svg);
-        svgEl("path", { d: path(out), class: "hout" }, c.svg);
+      const grid = (dbs, y, side) => dbs.forEach((d) => {
+        svgEl("line", { class: d === 0 ? "gl0" : "gl", x1: L, x2: ch.w - R, y1: y(d), y2: y(d) }, ch.svg);
+        svgEl("text", { class: "ax", x: side ? ch.w - R + 4 : L - 4, y: y(d) + 3, "text-anchor": side ? "start" : "end" }, ch.svg).textContent = minus(String(d));
+      });
+      if (isLimiter) {
+        grid([0, -18, -36, -54], level, false);
+        const y = level(ceiling());
+        svgEl("line", { class: "ceil", x1: L, x2: ch.w - R, y1: y, y2: y }, ch.svg);
       }
-      const stale = performance.now() - h.last > NO_FRAMES_MS;
-      c.readout.textContent = !h.n || stale ? "no meter frames" : `${track ? `in ${dbText(at(h.in, h.n - 1))}  ` : ""}out ${dbText(at(h.out, h.n - 1))} dB`;
+      grid([0, 12, 24, 36], reduction, isLimiter);
+      const newest = this.lastFrame?.ms ?? 0, data = this.history;
+      const plot = (key, y, cls) => {
+        let d = "", last = -Infinity;
+        for (const p of data) {
+          const v = p[key];
+          if (v === undefined || (v === null && key === "gr")) { last = -Infinity; continue; }
+          d += `${p.ms - last > NO_FRAMES_MS ? "M" : "L"}${x(p.ms - newest).toFixed(1)} ${y(v).toFixed(1)}`;
+          last = p.ms;
+        }
+        if (d.includes("L")) svgEl("path", { d, class: cls }, ch.svg);
+      };
+      if (isLimiter) { plot("input", level, "hin"); plot("output", level, "hout"); }
+      plot("gr", reduction, "hgr");
+      const cur = this.currentFrame();
+      setText(ch.readout, cur ? `GR ${cur.gr.toFixed(1)} dB` : this.bypassed() ? "Bypassed" : "GR —");
     }, { live: true });
-    ch.box.title = track ? "Track input (before the inserts) and output (after the fader), from the daemon's meters" : "Output (after the fader), from the daemon's meters";
-    return ch;
   }
+
 }
 
 // ---- small builders
@@ -641,19 +770,16 @@ function card(title, ...children) {
   return c;
 }
 const knobs = (...nodes) => { const k = el("div", "knobs"); k.append(...nodes.filter(Boolean)); return k; };
-const col = (cls, ...nodes) => { const c = el("div", `dcol ${cls}`); c.append(...nodes.filter(Boolean)); return c; };
+const plotPane = (...nodes) => { const c = el("div", "fxplot"); c.append(...nodes.filter(Boolean)); return c; };
 function legend(items) {
   const box = el("div", "legend");
   for (const [cls, text] of items) { const it = el("span"), sw = el("i", cls); it.append(sw, text); box.append(it); }
   return box;
 }
 
-// What the lines of the level history are.
-const levelKeys = (ed) => [...(ed.sel.t === "track" ? [["hin", "In: before the inserts"]] : []), ["lin", "Out: after the fader"]];
-
 // Frequency grid (10 Hz .. 20 kHz) and dB grid.
 function freqGrid(ch, L, R, T, B, dbs, y) {
-  for (const f of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+  for (const f of (ch.w < 320 ? [20, 100, 500, 2000, 10000] : [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000])) {
     const x = fX(ch, f, L, R);
     svgEl("line", { class: "gl", x1: x, x2: x, y1: T, y2: ch.h - B }, ch.svg);
     svgEl("text", { class: "ax", x, y: ch.h - 5, "text-anchor": "middle" }, ch.svg).textContent = f >= 1000 ? `${f / 1000}k` : f;
@@ -665,37 +791,59 @@ function freqGrid(ch, L, R, T, B, dbs, y) {
 }
 
 // Transfer curve: input level -> output level, the 1:1 line dashed, the threshold marked.
-function transferDraw(ch, out, { thr = null, ceiling = null, wet = null } = {}) {
-  const L = 30, R = 10, T = 22, B = 18, lo = -60, hi = 6, side = Math.max(10, Math.min(ch.w - L - R, ch.h - T - B));
-  const x = (d) => L + ((d - lo) / (hi - lo)) * side, y = (d) => T + ((hi - clamp(d, lo, hi)) / (hi - lo)) * side;
-  for (const d of [0, -12, -24, -36, -48]) {
+function transferDraw(ch, out, { thr, wet, point } = {}) {
+  const L = 34, R = 12, T = 31, B = 20, lo = -60, hi = 12;
+  const x = (d) => L + ((clamp(d, lo, hi) - lo) / (hi - lo)) * (ch.w - L - R);
+  const y = (d) => T + ((hi - clamp(d, lo, hi)) / (hi - lo)) * (ch.h - T - B);
+  const ticks = ch.h < 130 ? [0, -30, -60] : [0, -15, -30, -45, -60];
+  for (const d of ticks) {
     svgEl("line", { class: d === 0 ? "gl0" : "gl", x1: x(lo), x2: x(hi), y1: y(d), y2: y(d) }, ch.svg);
     svgEl("line", { class: d === 0 ? "gl0" : "gl", x1: x(d), x2: x(d), y1: y(lo), y2: y(hi) }, ch.svg);
     svgEl("text", { class: "ax", x: L - 4, y: y(d) + 3, "text-anchor": "end" }, ch.svg).textContent = minus(String(d));
-    svgEl("text", { class: "ax", x: x(d), y: y(lo) + 12, "text-anchor": "middle" }, ch.svg).textContent = minus(String(d));
+    svgEl("text", { class: "ax", x: x(d), y: y(lo) + 13, "text-anchor": "middle" }, ch.svg).textContent = minus(String(d));
   }
   svgEl("line", { x1: x(lo), y1: y(lo), x2: x(hi), y2: y(hi), class: "unity" }, ch.svg);
-  if (thr !== null) svgEl("line", { x1: x(thr), x2: x(thr), y1: y(lo), y2: y(hi), class: "mark" }, ch.svg);
-  if (ceiling !== null) svgEl("line", { x1: x(lo), x2: x(hi), y1: y(ceiling), y2: y(ceiling), class: "ceil" }, ch.svg);
-  const pts = (f) => { const p = []; for (let d = lo; d <= hi; d += 0.5) p.push([x(d), y(f(d))]); return p; };
+  svgEl("line", { x1: x(thr), x2: x(thr), y1: y(lo), y2: y(hi), class: "mark" }, ch.svg);
+  const pts = (f) => Array.from({ length: 145 }, (_, i) => [x(lo + i / 2), y(f(lo + i / 2))]);
   if (wet) svgEl("path", { d: path(pts(wet)), class: "cv2" }, ch.svg);
   svgEl("path", { d: path(pts(out)), class: "cv" }, ch.svg);
+  if (point) svgEl("circle", { cx: x(point.input), cy: y(point.output), r: 5, class: "working-point" }, ch.svg);
 }
 
-// Gain reduction of a burst over time, from attack / release (s).
+// A settings preview, not a live meter. Timing labels are time constants, not time to zero.
 function envelopeDraw(ch, att, rel, label, slow = null) {
-  const L = 8, R = 8, T = 24, B = 16, total = 1.6, burst = 0.4, depth = 10;
+  const L = 12, R = 12, T = 31, B = 18, total = 1.6, burst = 0.4, depth = 10;
   const x = (t) => L + (t / total) * (ch.w - L - R), y = (gr) => T + (gr / (depth * 1.1)) * (ch.h - T - B);
   svgEl("line", { class: "gl0", x1: L, x2: ch.w - R, y1: y(0), y2: y(0) }, ch.svg);
-  svgEl("rect", { x: x(0.05), y: ch.h - 10, width: x(0.05 + burst) - x(0.05), height: 3, rx: 1.5, class: "burst" }, ch.svg);
-  svgEl("text", { class: "ax", x: x(0.05 + burst) + 6, y: ch.h - 5 }, ch.svg).textContent = "signal over the threshold";
-  svgEl("text", { class: "ax", x: ch.w - R, y: ch.h - 4, "text-anchor": "end" }, ch.svg).textContent = `${total} s`;
-  if (Number.isFinite(att) && Number.isFinite(rel)) {
-    const pts = envelope(att, rel, { total, burst, depth, slow }).map(([t, g]) => [x(t), y(g)]);
-    svgEl("path", { d: `${path(pts)}L${x(total)} ${y(0)}L${x(0)} ${y(0)}Z`, class: "cvfill" }, ch.svg);
-    svgEl("path", { d: path(pts), class: "cv thin" }, ch.svg);
-  }
+  svgEl("rect", { x: x(0.05), y: ch.h - 10, width: x(0.05 + burst) - x(0.05), height: 4, rx: 2, class: "burst" }, ch.svg);
+  svgEl("text", { class: "ax", x: x(0.05 + burst) + 6, y: ch.h - 5 }, ch.svg).textContent = "Test burst";
+  svgEl("text", { class: "ax", x: ch.w - R, y: ch.h - 5, "text-anchor": "end" }, ch.svg).textContent = `${total} s`;
+  const points = envelope(att, rel, { total, burst, depth, slow }).filter((_, i) => i % 4 === 0).map(([t, g]) => [x(t), y(g)]);
+  svgEl("path", { d: `${path(points)}L${x(total)} ${y(0)}L${x(0)} ${y(0)}Z`, class: "cvfill" }, ch.svg);
+  svgEl("path", { d: path(points), class: "cv thin" }, ch.svg);
   ch.readout.textContent = label;
+}
+
+function releaseDraw(ch, release, auto) {
+  const L = 30, R = 12, T = 31, B = 18, span = auto ? 1.5 : 4 * release;
+  const x = (t) => L + t / span * (ch.w - L - R), y = (gr) => T + gr / 10 * (ch.h - T - B);
+  for (const d of [0, 5, 10]) {
+    svgEl("line", { class: "gl", x1: L, x2: ch.w - R, y1: y(d), y2: y(d) }, ch.svg);
+    svgEl("text", { class: "ax", x: L - 4, y: y(d) + 3, "text-anchor": "end" }, ch.svg).textContent = d;
+  }
+  const decay = (tau, cls) => {
+    // Native release smooths linear gain toward unity; show its remaining attenuation in dB.
+    const startGain = 10 ** (-10 / 20);
+    const points = Array.from({ length: 181 }, (_, i) => {
+      const t = span * i / 180;
+      return [x(t), y(-20 * Math.log10(1 - (1 - startGain) * Math.exp(-t / tau)))];
+    });
+    svgEl("path", { d: path(points), class: cls }, ch.svg);
+  };
+  if (auto) decay(1, "cv2");
+  decay(auto ? 0.03 : release, "cv thin");
+  svgEl("text", { class: "ax", x: L, y: ch.h - 5 }, ch.svg).textContent = "0";
+  svgEl("text", { class: "ax", x: ch.w - R, y: ch.h - 5, "text-anchor": "end" }, ch.svg).textContent = span >= 1 ? `${+span.toFixed(2)} s` : `${Math.round(span * 1000)} ms`;
 }
 
 // ---- the views of the effects
@@ -712,7 +860,7 @@ function viewFilter(ed, desc) {
   const active = (c) => ed.on(r.on) && ed.on(q(c, "on"));
   const curve = (c, f) => cutDb(c, ed.value(q(c, "f")), slopeOf(q(c, "slope"), ed.value(q(c, "slope"))), qOf(c), f, fs());
   let selCut = cuts[0], drag = null, hover = null;
-  const L = 32, R = 10, T = 22, B = 18, LO = -36, HI = 24;
+  const L = 32, R = 10, T = 31, B = 18, LO = -36, HI = 24;
   const graph = ed.chart("grow", "Response", (ch) => {
     const y = (d) => T + ((HI - clamp(d, LO, HI)) / (HI - LO)) * (ch.h - T - B);
     freqGrid(ch, L, R, T, B, [18, 12, 6, 0, -12, -24], y);
@@ -791,81 +939,70 @@ function viewFilter(ed, desc) {
     ed.set(p, Number(clamp(ed.value(p) * Math.pow(1.1, e.deltaY < 0 ? 1 : -1), p.min, p.max).toPrecision(3)));
   }, { passive: false });
 
-  const used = new Set(Object.values(r).filter(Boolean)), cards = {};
+  const used = new Set(Object.values(r).filter(Boolean)), cards = {}, pages = [];
   for (const c of cuts) {
     const on = q(c, "on"), slope = q(c, "slope");
-    const k = card([on ? ed.tg(on, names[c].toUpperCase()) : names[c]],
-      slope && ed.labelled("Slope", slope.kind === "enum" ? ed.seg(slope, slope.options.map((o, i, all) => (i < all.length - 1 ? o.replace(/\s*dB\/oct$/i, "") : o))) : ed.knob(slope, "Slope"), slope),
-      knobs(ed.knob(q(c, "f"), "Frequency"), q(c, "q") && ed.knob(q(c, "q"), "Resonance")));
+    const k = card([on ? ed.tg(on, names[c]) : names[c]], knobs(ed.knob(q(c, "f"), "Frequency"),
+      q(c, "q") && ed.knob(q(c, "q"), "Resonance"), slope && ed.ctl(slope, "Slope")));
     k.addEventListener("pointerdown", () => { selCut = c; for (const d of cuts) cards[d].classList.toggle("sel", d === c); graph.render(); });
     for (const node of k.querySelectorAll(".kn, .ctl")) ed.dim(node, () => !active(c));
     cards[c] = k;
+    pages.push([names[c], k]);
   }
   cards[selCut].classList.add("sel");
-  const mob = ed.root.classList.contains("narrow");
-  ed.body.append(col("grow", graph.box, el("div", "legend", mob ? "Drag a point: ↔ frequency, ↕ resonance. Double-tap: that cut on / off."
-    : "Drag a point: left / right = frequency, up / down or the wheel = resonance (Shift = fine). Double-click a point: that cut on / off.")),
-  col("fixed row", ...cuts.map((c) => cards[c]), r.on && card(null, ed.ctl(r.on, "Filter")), ed.rest(desc, used)));
+  ed.mount([["Response", plotPane(graph.box)]], [...pages, ...ed.controlPages("Filter", [r.on]), ...ed.rest(desc, used)]);
 }
 
-// A compressor: glue, compressor, or any effect with a threshold and a ratio.  The static curve
-// (with the dry signal mixed in when the mix is below 100 %), the attack / release shape, the strip's real
-// levels, then the settings.
+// Compressor and glue: static transfer and timing previews beside measured reduction.
 function viewComp(ed, desc) {
   const r = roles(desc, ROLES.comp);
   if (!r.thr || !r.ratio) return viewGeneric(ed, desc);
   const ratio = () => numberOf(r.ratio, ed.value(r.ratio)) || 1;
-  const mixOf = () => { if (!r.mix) return 1; const m = ed.value(r.mix); return clamp(r.mix.max > 1 ? m / 100 : m, 0, 1); };
+  const mixOf = () => r.mix ? clamp(ed.value(r.mix) / (r.mix.max > 1 ? 100 : 1), 0, 1) : 1;
   const gr = (d) => compGr(d, ed.value(r.thr), ratio(), r.knee ? ed.value(r.knee) : 6, r.range ? ed.value(r.range) : Infinity);
-  const makeup = () => (r.makeup ? ed.value(r.makeup) : 0);
-  const curve = ed.chart("sq", "Curve (in → out)", (ch) => {
-    const m = mixOf(), on = ed.on(r.on);
-    transferDraw(ch, (d) => (on ? blendDb(d, gr(d), makeup(), m) : d), { thr: ed.value(r.thr), wet: m < 1 && on ? (d) => d - gr(d) + makeup() : null });
-    ch.readout.textContent = ratioText(r.ratio, ed.value(r.ratio));
-  });
-  const autoRel = () => (r.auto ? ed.on(r.auto) : r.rel?.kind === "enum" && !Number.isFinite(numberOf(r.rel, ed.value(r.rel))));
-  const env = r.att && r.rel ? ed.chart("env extra", "Attack / release", (ch) => {
+  const makeup = () => r.makeup ? ed.value(r.makeup) : 0;
+  const curve = ed.chart("sq", "Transfer · dBFS", (ch) => {
+    const m = mixOf(), on = ed.on(r.on), point = ed.currentFrame();
+    transferDraw(ch, (d) => on ? blendDb(d, gr(d), makeup(), m) : d,
+      { thr: ed.value(r.thr), wet: m < 1 && on ? (d) => d - gr(d) + makeup() : null, point });
+    setText(ch.readout, point ? `Key ${dbText(point.detector)} dBFS` : ratioText(r.ratio, ed.value(r.ratio)));
+  }, { live: true });
+  const autoRel = () => r.auto ? ed.on(r.auto) : r.rel?.kind === "enum" && !Number.isFinite(numberOf(r.rel, ed.value(r.rel)));
+  const env = r.att && r.rel ? ed.chart("env", "Timing preview", (ch) => {
     const a = secondsOf(r.att, ed.value(r.att)), label = fmtValue(r.att, ed.value(r.att));
-    if (autoRel()) envelopeDraw(ch, a, 0.0428, `${label} / auto release`, { att: 0.15, rel: 5.1 });
+    if (autoRel()) envelopeDraw(ch, a, 0.0428, `${label} / auto`, { att: 0.15, rel: 5.1 });
     else envelopeDraw(ch, a, secondsOf(r.rel, ed.value(r.rel)), `${label} / ${fmtValue(r.rel, ed.value(r.rel))}`);
   }) : null;
-  const hist = ed.levels();
-  const used = new Set(Object.values(r).filter(Boolean));
-  const relKnob = r.rel && ed.ctl(r.rel, "Release");
-  if (r.auto) ed.dim(relKnob, () => ed.on(r.auto));
-  const main = card("Compressor", r.ratio.kind === "enum" && r.ratio.options.length <= 6 ? ed.labelled("Ratio", ed.seg(r.ratio, r.ratio.options.map((o) => (o.includes(":") ? o : `${o}:1`))), r.ratio) : null,
-    knobs(ed.knob(r.thr, "Threshold"), r.ratio.kind === "enum" && r.ratio.options.length <= 6 ? null : ed.knob(r.ratio, "Ratio"), r.att && ed.ctl(r.att, "Attack"), relKnob, r.auto && ed.ctl(r.auto, "Auto release"), r.makeup && ed.knob(r.makeup, "Make-up")));
-  const more = [r.mix, r.range, r.knee, r.sc_hp, r.clip, r.on].filter(Boolean);
-  const character = more.length ? card("Character", knobs(...more.map((p) => ed.ctl(p, p === r.mix ? (p.id === "wet" ? "Dry / wet" : "Mix") : p === r.sc_hp ? "SC high pass" : shortLabel(p.label))))) : null;
-  // a track cannot be keyed (the daemon keys buses and the master only)
-  const side = desc.sidechain && ed.sel.t !== "track" ? ed.sideChain() : null;
-  ed.body.append(curve.box, col("grow", hist.box, env?.box, legend(levelKeys(ed))),
-    col("fixed", main, side, character, ed.rest(desc, used)));
+  const hist = ed.historyChart(), used = new Set(Object.values(r).filter(Boolean));
+  const main = ed.controlPages("Compressor", [[r.thr, "Threshold"], [r.ratio, "Ratio"], r.makeup && [r.makeup, "Make-up"]]);
+  const timing = ed.controlPages("Attack / release", [r.att && [r.att, "Attack"], r.rel && [r.rel, "Release"], r.auto]);
+  if (r.auto && r.rel) ed.dim(timing[0][1].querySelector(`[data-param="${CSS.escape(r.rel.id)}"]`)?.closest(".kn, .ctl"), () => ed.on(r.auto));
+  const character = ed.controlPages("Character", [r.mix && [r.mix, r.mix.id === "wet" ? "Dry / wet" : "Mix"], r.knee, r.range,
+    r.sc_hp && [r.sc_hp, "SC high pass"], r.clip, r.on]);
+  const side = desc.sidechain && ed.sel.t !== "track" ? [["Side-chain", ed.sideChain()]] : [];
+  ed.mount([["Transfer", plotPane(curve.box, legend([["working-point", "Live input → output"]]))],
+    ["10 s history", plotPane(hist.box, legend([["hgr", "Wet GR · dB"]]))], ...(env ? [["Timing preview", plotPane(env.box)]] : [])],
+  [...main, ...timing, ...character, ...side, ...ed.rest(desc, used)]);
 }
 
-// Limiter: its static curve against the ceiling, the release as a shape, the strip's real levels,
-// and the settings.
+// Limiter: selected insert levels, ceiling and actual reduction, plus a release preview.
 function viewLimiter(ed, desc) {
   const r = roles(desc, ROLES.limiter);
   if (!r.ceil) return viewGeneric(ed, desc);
-  const gain = () => (r.gain ? ed.value(r.gain) : 0);
-  const curve = ed.chart("sq", "Curve (in → out)", (ch) => {
-    const c = ed.value(r.ceil), on = ed.on(r.on);
-    transferDraw(ch, (d) => (on ? Math.min(d + gain(), c) : d), { ceiling: on ? c : null });
-    ch.readout.textContent = `ceiling ${fmtValue(r.ceil, c)}`;
-  });
-  const env = r.rel || r.auto ? ed.chart("env extra", "Release", (ch) => {
-    if (ed.on(r.auto) && r.auto) envelopeDraw(ch, 0.0005, 0.03, "auto: 30 ms to the slow stage, 1 s to 0", { att: 0.1, rel: 1.0 });
-    else envelopeDraw(ch, 0.0005, secondsOf(r.rel, ed.value(r.rel)), `${fmtValue(r.rel, ed.value(r.rel))} release`);
+  const hist = ed.historyChart({ ceiling: () => ed.value(r.ceil) });
+  const env = r.rel || r.auto ? ed.chart("env", "Release preview", (ch) => {
+    const auto = !!r.auto && ed.on(r.auto);
+    const release = r.rel ? secondsOf(r.rel, ed.value(r.rel)) : 0.1;
+    releaseDraw(ch, release, auto);
+    setText(ch.readout, auto ? "Auto · 30 ms / 1 s" : fmtValue(r.rel, ed.value(r.rel)));
   }) : null;
-  const hist = ed.levels();
   const used = new Set(Object.values(r).filter(Boolean)), relKnob = r.rel && ed.knob(r.rel, "Release");
   if (r.auto) ed.dim(relKnob, () => ed.on(r.auto));
-  ed.body.append(curve.box, col("grow", hist.box, env?.box, legend([...levelKeys(ed), ["ceil", "Ceiling"]])),
-    col("fixed", card(desc.label, knobs(r.gain && ed.knob(r.gain, "Gain"), ed.knob(r.ceil, "Ceiling"), r.la && ed.knob(r.la, "Look-ahead"))),
-      relKnob || r.auto ? card("Release", knobs(relKnob, r.auto && ed.labelled("Auto release", ed.tg(r.auto, "AUTO"), r.auto)),
-        r.auto ? el("div", "info", "Auto: the release follows the music: fast after a lone peak, held at the average reduction while the limiter works all the time.") : null) : null,
-      r.on && card(null, ed.ctl(r.on, "Limiter")), ed.rest(desc, used)));
+  ed.mount([["10 s history", plotPane(hist.box, legend([["hin", "In"], ["lin", "Out"], ["ceil", "Ceiling · dBFS"], ["hgr", "GR · dB"]]))],
+    ...(env ? [["Release preview", plotPane(env.box, legend([["cv", "Release / fast"], ["cv2", "Auto slow"]]))]] : [])],
+  [["Limiter", card("Limiter", knobs(r.gain && ed.knob(r.gain, "Gain"), ed.knob(r.ceil, "Ceiling"), r.la && ed.knob(r.la, "Look-ahead")))],
+    ...(relKnob || r.auto ? [["Release", card("Release", knobs(relKnob, r.auto && ed.labelled("Auto release", ed.tg(r.auto, "Auto"), r.auto)))]] : []),
+    ...ed.controlPages("Enabled", [r.on]), ...ed.rest(desc, used)]);
 }
 
 // Multiband: the three bands over frequency (the split points drag left / right, a band drags up /
@@ -875,7 +1012,7 @@ function viewMultiband(ed, desc) {
   const bands = BANDS.map((b) => { const x = {}; for (const k in ROLES.band) x[k] = findBand(desc, b, ...ROLES.band[k]); return { ...b, p: x }; });
   if (!r.f1 || !r.f2) return viewGeneric(ed, desc);
   const fs = () => ed.app.store.state?.engine.sample_rate || 48000;
-  const L = 30, R = 10, T = 22, B = 18, LO = -30, HI = 18, tones = ["band0", "band1", "band2"];
+  const L = 30, R = 10, T = 31, B = 18, LO = -30, HI = 18, tones = ["band0", "band1", "band2"];
   let drag = null, selBand = 0;
   const graph = ed.chart("grow", "Bands", (ch) => {
     const y = (d) => T + ((HI - clamp(d, LO, HI)) / (HI - LO)) * (ch.h - T - B);
@@ -906,7 +1043,7 @@ function viewMultiband(ed, desc) {
   svg.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     const b = svg.getBoundingClientRect(), mx = e.clientX - b.left, s = near(e, mx);
-    if (s < 0) { selBand = bandAt(mx); select(); }
+    if (s < 0) { selBand = bandAt(mx); }
     const d = s >= 0 ? { split: s, x0: e.clientX, f0: ed.value(s ? r.f2 : r.f1) } : bands[selBand].p.gain ? { band: selBand, y0: e.clientY, g0: ed.value(bands[selBand].p.gain) } : null;
     graph.render();
     if (!d) return;
@@ -939,33 +1076,22 @@ function viewMultiband(ed, desc) {
   for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) svg.addEventListener(t, end);
 
   const used = new Set([...Object.values(r), ...bands.flatMap((b) => Object.values(b.p))].filter(Boolean));
-  const common = card(null, knobs(r.sc && ed.ctl(r.sc, "Sidechain"), r.sc_gain && ed.knob(r.sc_gain, "SC gain"), r.mode && ed.ctl(r.mode, "Detector"), r.knee && ed.ctl(r.knee, "Knee"),
-    ed.knob(r.f1, "Low / mid"), ed.knob(r.f2, "Mid / high"), r.amount && ed.knob(r.amount, "Amount"), r.out && ed.knob(r.out, "Output"), r.solo && ed.ctl(r.solo, "Solo"), r.on && ed.ctl(r.on, "Multiband")));
-  const rows = bands.map((b, i) => {
-    const row = el("div", "bandrow"), nm = el("div", "bname");
-    nm.append(b.p.on ? ed.tg(b.p.on, b.name.toUpperCase()) : el("b", "", b.name.toUpperCase()));
-    row.append(nm, ...["thr", "ratio", "att", "rel", "gain"].map((k) => b.p[k] && ed.dim(ed.knob(b.p[k], { thr: "Threshold", ratio: "Ratio", att: "Attack", rel: "Release", gain: "Gain" }[k]), () => !ed.on(r.on) || !ed.on(b.p.on))).filter(Boolean));
-    row.addEventListener("pointerdown", () => { selBand = i; select(); graph.render(); });
-    return row;
+  const shared = ed.controlPages("Crossovers", [[r.f1, "Low / mid"], [r.f2, "Mid / high"], r.out && [r.out, "Output"]]);
+  const more = ed.controlPages("Multiband", [r.amount, r.solo, r.on, r.sc, r.sc_gain, r.mode, r.knee]);
+  const bandPages = bands.flatMap((b, i) => {
+    const { on, thr, ratio, att, rel, gain } = b.p;
+    const title = on ? [ed.tg(on, `${b.name} band`)] : b.name;
+    const dynamics = card(title, knobs(thr && ed.ctl(thr, "Threshold"), ratio && ed.ctl(ratio, "Ratio"), gain && ed.ctl(gain, "Gain")));
+    const timing = ed.controlPages(`${b.name} timing`, [att && [att, "Attack"], rel && [rel, "Release"]]);
+    for (const node of dynamics.querySelectorAll(".kn, .ctl")) ed.dim(node, () => !ed.on(r.on) || !ed.on(on));
+    dynamics.addEventListener("pointerdown", () => { selBand = i; graph.render(); });
+    return [[`${b.name} band`, dynamics], ...timing];
   });
-  const select = () => rows.forEach((row, i) => row.classList.toggle("sel", i === selBand));
-  select();
-  ed.body.append(col("grow", graph.box, common), col("fixed bands", ...rows, ed.rest(desc, used)));
+  ed.mount([["Bands", plotPane(graph.box)]], [...shared, ...bandPages, ...more, ...ed.rest(desc, used)]);
 }
 
-// Anything else: its settings as knobs, switches and choices, grouped by the start of their ids.
 function viewGeneric(ed, desc) {
-  const groups = new Map();
-  for (const p of desc.params) {
-    const pre = /^([a-z0-9]+)_/i.exec(p.id)?.[1] ?? "", n = desc.params.filter((x) => x.id.startsWith(`${pre}_`)).length;
-    const g = pre && n > 1 ? pre : "";
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(p);
-  }
-  const box = col("grow scroll");
-  if (!desc.params.length) box.append(el("div", "pempty", `${desc.label} has no settings.`));
-  for (const [g, list] of groups) box.append(card(g ? g.toUpperCase() : desc.params.length > list.length ? "Settings" : null, knobs(...list.map((p) => ed.ctl(p)))));
-  ed.body.append(box);
+  ed.mount([], desc.params.length ? ed.controlPages("Settings", desc.params) : [["Settings", el("div", "pempty", `${desc.label} has no settings.`)]]);
 }
 
 const VIEWS = { filter: viewFilter, glue: viewComp, compressor: viewComp, limiter: viewLimiter, multiband: viewMultiband };
