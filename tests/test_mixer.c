@@ -1464,6 +1464,18 @@ BM_TEST(insert_chains_sit_where_the_graph_says)
     BM_CHECK(sn->track_out[0][0] == 0.75f * g6);
     free(sn);
 
+    /* Trim scales the source, not the processor output; raw metering stays raw. */
+    T_SET(&r, 0, BM_PARAM_TRIM, 12.0f);
+    BM_REQUIRE(rig_settle(&r) != UINT32_MAX);
+    BM_CHECK_NEAR(OUT_L(), (0.25f * bm_db_to_gain(12.0f) + 0.5f) * g6, 1e-6);
+    bm_meter_snapshot *raw = malloc(sizeof *raw);
+    BM_REQUIRE(raw != NULL);
+    bm_mixer_rt_collect_meters(r.m, raw);
+    BM_CHECK(raw->track_in[0][0] == 0.25f);
+    free(raw);
+    T_SET(&r, 0, BM_PARAM_TRIM, 0.0f);
+    BM_REQUIRE(rig_settle(&r) != UINT32_MAX);
+
     /* The mute comes after the inserts: a muted track is silent whatever
      * its inserts produce. */
     T_SET(&r, 0, BM_PARAM_MUTE, 1.0f);

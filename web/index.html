@@ -41,8 +41,10 @@
   <main id="mixer" inert>
     <div id="tracks">
       <div class="empty" id="empty" hidden>No tracks yet.<br>Add one, choose its input, arm it.</div>
-      <button class="adder" id="addTrack" title="Add a track">+<span>Track</span></button>
-      <button class="adder" id="addGroup" title="Group tracks: they play through one strip with a bus's fader, mute, solo and inserts instead of going to the master">+<span>Group</span></button>
+      <div id="trackAdders">
+        <button class="adder" id="addTrack" title="Add a track">+<span>Track</span></button>
+        <button class="adder" id="addGroup" title="Group tracks: they play through one strip with a bus's fader, mute, solo and inserts instead of going to the master">+<span>Group</span></button>
+      </div>
     </div>
     <div id="buses"><button class="adder" id="addBus" title="Add a bus: every track gets a send to it">+<span>Bus</span></button></div>
     <div id="master"></div>

@@ -411,9 +411,9 @@ export class MockServer {
       if (!PARAMS[target.t].includes(p)) throw new Fail("invalid", `a ${target.t} has no ${p}`);
       if (p === "source") throw new Fail("invalid", "the source follows the selected take (take.select)");
       now = Number(strip[p]);
-      put = (x) => { strip[p] = p === "gain" || p === "pan" ? x : !!x; };
+      put = (x) => { strip[p] = p === "trim" || p === "gain" || p === "pan" ? x : !!x; };
     }
-    const val = p === "gain" || p === "send" ? clamp(asked, -60, 12) : p === "pan" ? clamp(asked, -1, 1) : asked ? 1 : 0;
+    const val = p === "trim" ? clamp(asked, -24, 24) : p === "gain" || p === "send" ? clamp(asked, -60, 12) : p === "pan" ? clamp(asked, -1, 1) : asked ? 1 : 0;
     if (val === now) return;
     const before = src === "midi" && this.state.session.open ? this.#sessionSnapshot() : null;
     put(val);
@@ -447,7 +447,7 @@ export class MockServer {
   #addTrack(name, channels, input) {
     const t = {
       id: this.nextId++, name: name || `Track ${this.state.tracks.length + 1}`, channels, input: input || { device: "", channel: 0 },
-      gain: 0, pan: 0, mute: false, solo: false, arm: true, to_master: true, source: "live", group_id: 0, sends: this.#sendsOf(), inserts: noInserts(),
+      trim: 0, gain: 0, pan: 0, mute: false, solo: false, arm: true, to_master: true, source: "live", group_id: 0, sends: this.#sendsOf(), inserts: noInserts(),
     };
     this.state.tracks.push(t);
     return t;
@@ -545,6 +545,18 @@ export class MockServer {
       sock.insertWatch = strip === null ? null : { seq, strip, id: id ?? 0, slot };
     },
     "ping": (m, c) => { this.#send(c, { op: "pong", t: m.t }); },
+    "insert_move": (m) => {
+      const [s, from] = this.#slot(m), to = m.to;
+      this.#stopped();
+      if (!Number.isInteger(to) || !s.inserts[from] || !s.inserts[to]) throw new Fail("invalid", "expected occupied slots");
+      const moved = s.inserts[from];
+      for (let dst = from, i = from; i !== to;) {
+        i += Math.sign(to - from);
+        if (s.inserts[i]) { s.inserts[dst] = s.inserts[i]; dst = i; }
+      }
+      s.inserts[to] = moved;
+      this.#changedAfterAck();
+    },
     "insert_set": (m) => {
       const [s, i] = this.#slot(m);
       if (typeof m.type !== "string") throw new Fail("bad_request", `"type" must be a string`);

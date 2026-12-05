@@ -247,6 +247,7 @@ A group is addressed as a bus (`"t":"bus"` with the group's id).
 | `p` | Strips | `v` |
 |---|---|---|
 | `gain` | track, bus, master | dB |
+| `trim` | track | Input gain before inserts, −24 to +24 dB (0 by default). Session setting, not a take automation lane; the recording stays raw. |
 | `pan` | track, bus | −1..1 |
 | `mute` | track, bus, master | 0 / 1 |
 | `solo` | track, bus | 0 / 1 |
@@ -918,6 +919,7 @@ takes the input before them, so takes are dry
 
 | Message | Members | Calls |
 |---|---|---|
+| `insert_move` | `strip`, `id`, `slot`, `to`: rotate occupied positions from `slot` to `to`, skipping holes. Both endpoints must be occupied; stop transport first. One undo step in an open session. | `bm_app_insert_move` |
 | `insert_set` | `strip`, `id`, `slot`, `type` (string: a `type` of `hello.fx`, or `""` to empty the slot) | `bm_app_insert_set` |
 | `insert_bypass` | `strip`, `id`, `slot`, `bypass` (boolean) | `bm_app_insert_bypass` |
 | `insert_param` | `strip`, `id`, `slot`, `param` (index into the effect's `params` in `hello.fx`, from 0), `value` (number) | `bm_app_insert_param` |

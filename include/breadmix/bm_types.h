@@ -149,6 +149,7 @@ typedef enum bm_param {
                              /* master (default 1); track                  */
     BM_PARAM_SOURCE    = 7,  /* bm_source; track                           */
     BM_PARAM_REC_ARM   = 8,  /* 0 / 1: recorded by the next take; track    */
+    BM_PARAM_TRIM      = 9,  /* track input trim, dB; session, not automation */
     BM_PARAM_COUNT_
 } bm_param;
 

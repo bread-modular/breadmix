@@ -224,6 +224,8 @@ int bm_app_set_param_gesture(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
  * engine runs also BM_ERR_NOMEM, or the error of the processor's prepare,
  * when the effect cannot be started.
  */
+/* Move between occupied positions, skipping holes. Stopped transport only. */
+int bm_app_insert_move(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t from, uint32_t to);
 int bm_app_insert_set(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t slot,
                       const char *type);
 

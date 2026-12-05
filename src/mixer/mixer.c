@@ -369,6 +369,7 @@ typedef struct track {
     float    fader, pan_l, pan_r;
     float    send_gain[BM_MAX_BUSES];
     /* the paths */
+    coef     trim;                     /* track input gain before the inserts */
     coef     dir[2];                   /* source side -> post-fader output */
     coef     to_mst;                   /* post-fader output -> master sum */
     coef     to_grp[BM_MAX_BUSES];     /* post-fader output -> group k's sum */
@@ -638,6 +639,7 @@ static void track_defaults(track *t)
     t->mute = t->solo = false;
     t->to_master = true;
     t->group = NO_GROUP;
+    t->trim = (coef){ .target = 1.0f };
     t->fader = 1.0f;
     t->pan = 0.0f;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
@@ -769,6 +771,9 @@ static void apply_param(bm_mixer *m, const bm_ctl_msg *msg)
         track *t = &m->trk[msg->strip];
         if (t->state != ST_ON) return;
         switch (p) {
+        case BM_PARAM_TRIM:
+            coef_set(&t->trim, bm_db_to_gain(v), m->ramp);
+            break;
         case BM_PARAM_GAIN:
             t->fader = bm_db_to_gain(v);
             track_update(m, t, m->ramp);
@@ -955,7 +960,8 @@ bool bm_mixer_rt_settled(const bm_mixer *m)
 {
     if (m->pend_n || coef_moving(&m->mst.out)) return false;
     for (uint32_t i = 0; i < BM_MAX_TRACKS; i++)
-        if (m->trk[i].state != ST_OFF && (m->trk[i].moving || m->trk[i].state == ST_CLOSING))
+        if (m->trk[i].state != ST_OFF && (m->trk[i].moving || coef_moving(&m->trk[i].trim) ||
+                                         m->trk[i].state == ST_CLOSING))
             return false;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
         if (m->bus[k].state != ST_OFF && (m->bus[k].moving || m->bus[k].state == ST_CLOSING))
@@ -1138,11 +1144,23 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
     /* Nothing comes in and no insert could make a sound of its own: the
      * strip is silent, only its ramps move. */
     const bool fx = track_fx_active(t);
-    if (!have && !fx) return;
+    if (!have && !fx) { coef_advance(&t->trim, n); return; }
 
     for (uint32_t c = 0; c < nch; c++) {
         if (src[c]) input_copy(m->tin[c], src[c] + off, n, &t->in[c]);
         else memset(m->tin[c], 0, (size_t)n * sizeof(float));
+    }
+    /* Leave raw input meters and recorder alone. Both channels see the same ramp. */
+    if (coef_moving(&t->trim) || t->trim.target != 1.0f) {
+        const coef *g = &t->trim;
+        const uint32_t left = (uint32_t)(g->len - g->pos);
+        const uint32_t ramp = n < left ? n : left;
+        for (uint32_t c = 0; c < nch; c++) {
+            uint32_t i = 0;
+            for (; i < ramp; i++) m->tin[c][i] *= g->start + g->step * (float)(g->pos + (int32_t)i + 1);
+            for (; i < n; i++) m->tin[c][i] *= g->target;
+        }
+        coef_advance(&t->trim, n);
     }
     if (fx) {
         track_fx_process(m, t, m->tin, n);

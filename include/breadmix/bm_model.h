@@ -79,6 +79,7 @@ typedef struct bm_track_model {
     bm_input_ref  input;
     uint32_t      group_id;       /* the group its main output feeds; */
                                   /* 0 = the master (bm_model_set_group) */
+    float         trim_db;         /* before inserts, does not alter the raw recording */
     float         gain_db;
     float         pan;            /* -1 .. +1 */
     bool          mute;

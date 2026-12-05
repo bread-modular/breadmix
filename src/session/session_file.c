@@ -504,6 +504,7 @@ static bool read_tracks(reader *r, const bm_json *v)
             else return damaged(r, "\"source\" is neither \"live\" nor \"take\"");
         }
         if (!read_name(r, tv, t->name) || !read_level(r, tv, "gain", BM_PARAM_GAIN, &t->gain_db) ||
+            !read_level(r, tv, "trim", BM_PARAM_TRIM, &t->trim_db) ||
             !read_level(r, tv, "pan", BM_PARAM_PAN, &t->pan) ||
             !read_bool(r, tv, "mute", &t->mute) || !read_bool(r, tv, "solo", &t->solo) ||
             !read_bool(r, tv, "arm", &t->rec_arm) ||
