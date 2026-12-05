@@ -1220,14 +1220,12 @@ static int cmd_insert_param(cmd *k)
 }
 
 /* An external side-chain: on (true / false) and track (an id, 0 = none;
- * missing = the one the slot has).  Buses and the master only. */
+ * missing = the one the slot has). */
 static int cmd_insert_sidechain(cmd *k)
 {
     uint32_t slot;
     int rc = get_insert_slot(k, &slot);
     if (rc != BM_OK) return rc;
-    if (k->kind == BM_STRIP_TRACK)
-        return explain(k, BM_ERR_INVALID, "only a bus or the master has side-chains");
     const bm_json *v = bm_json_get(k->msg, "on");
     if (bm_json_typeof(v) != BM_JSON_BOOL)
         return explain(k, CMD_BAD_REQUEST, v ? "\"on\" must be true or false" : "\"on\" is missing");
@@ -1235,7 +1233,8 @@ static int cmd_insert_sidechain(cmd *k)
 
     bm_app_get_model(k->s->app, k->s->model);
     const bm_model *m = k->s->model;
-    const int i = k->kind == BM_STRIP_BUS ? bm_model_find_bus(m, k->strip_id) : 0;
+    const int i = k->kind == BM_STRIP_TRACK ? bm_model_find_track(m, k->strip_id) :
+                  k->kind == BM_STRIP_BUS ? bm_model_find_bus(m, k->strip_id) : 0;
     char buf[48];
     if (i < 0) return explain(k, BM_ERR_NOT_FOUND, "there is no %s", strip_words(k, buf, sizeof buf));
     const bm_fx_slot_model *in = bm_model_insert_at(m, k->kind, (uint32_t)i, slot);

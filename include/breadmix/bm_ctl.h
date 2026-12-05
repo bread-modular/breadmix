@@ -111,12 +111,11 @@ typedef enum bm_ctl_type {
 
     /*
      * External side-chain (added after v1): what the detector of the
-     * processor in an insert slot of a bus or the master listens to.
-     *   strip_kind, strip   BM_STRIP_BUS or BM_STRIP_MASTER (tracks: ignored)
+     * processor in an insert slot listens to.
+     *   strip_kind, strip   track, bus or master strip
      *   index               insert slot
-     *   value.u             a track slot: that track's signal after its own
-     *                       inserts, before its mute, fader and pan, whether
-     *                       it is heard or not;
+     *   value.u             a track slot: that track's signal before mute, fader and pan;
+     *                       pre-insert for track targets, post-insert for others;
      *                       BM_KEY_SELF: the slot's own input (as before any
      *                       message);
      *                       BM_KEY_SILENT: external, but nothing comes (the

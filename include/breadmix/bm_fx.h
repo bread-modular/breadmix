@@ -47,7 +47,7 @@
  *
  * External side-chain: "multiband", "compressor" and "glue" can listen
  * to a key instead of to their input (process_keyed in bm_insert.h,
- * bm_fx_sidechain below): on a bus or the master, the kick ducks the rest.
+ * bm_fx_sidechain below): the kick can duck a track, bus or the master.
  *
  * Using a device (bm_insert.h has the threads of each call):
  *

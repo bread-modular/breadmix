@@ -194,17 +194,16 @@ when it plays.
   is heard at once; a knob moves the sound smoothly, without clicks. Inserts
   belong to the mixer: they are the same in LIVE and in a take, a take's
   automation does not record them, and every open page shows a change at once.
-- **Side-chain (ducking by another track).** A Compressor or Glue compressor
-  on a bus, a group or the master has a Side-chain card in its editor: pick
-  the track in **Source** (the kick) and the switch goes to **EXTERNAL**:
-  the compressor now reacts to the kick and turns the bus down when the kick
-  hits. The kick is only listened to: it is heard where it was before, not
-  through this bus, and its own fader and mute do not change the ducking (it
-  is taken after its effects and before its fader). Click **SELF** to let it
-  react to its own input again; the track stays chosen. The strip's slot says
-  **SC**. If the track is removed, the compressor hears silence and stops
-  compressing until you pick another track (or undo). Effects on tracks have
-  no side-chain.
+- **Side-chain (ducking by another track).** Compressor, Glue compressor and Multiband
+  have a **Sidechain** section on any track, bus, group or the master. Pick
+  a source track (for example, Kick) to turn sidechaining on. Multiband uses
+  one source for all three bands. Switch it **Off** to compress from the
+  effect's own input without forgetting the source.
+  The source is not routed into the effect's output, and muting it or
+  moving its fader does not change the ducking. A track insert listens
+  before the source's effects; a bus, group or master insert listens after
+  them. If you remove the source, an enabled sidechain hears silence until
+  you choose another track or undo the removal.
 - The effects are saved with the session. Sessions from before there were
   effects open with empty slots. A session that names an effect this BreadMix
   does not have opens with that slot empty (the log says which).

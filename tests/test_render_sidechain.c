@@ -189,17 +189,18 @@ BM_TEST(the_offline_key_is_the_frame_being_mixed)
 
 /* The real compressor, offline: keyed by the kick the music comes down and
  * none of the kick is in the mix. */
-static void real_keyed_render(const char *type)
+static void real_keyed_render(const char *type, bm_strip_kind strip)
 {
     static rt_fixture f;
     BM_REQUIRE(rt_fixture_make(&f, "render-sc-real", 3, LEN));
     setup(&f);
-    f.model->tracks[0].gain_db = -40.0f;           /* the music, far under the threshold */
+    f.model->tracks[0].gain_db = -40.0f;
+    if (strip == BM_STRIP_TRACK) f.model->tracks[0].trim_db = -24.0f; /* before its compressor */
     const uint32_t kick = f.model->tracks[2].id;
     bm_render_spec spec = rt_spec(&f, BM_RENDER_MASTER, 0, 0, BM_FRAME_NOW);
     bm_render_info info;
     int rc;
-    bm_fx_slot_model *s = &f.model->master.inserts[0];
+    bm_fx_slot_model *s = strip == BM_STRIP_TRACK ? &f.model->tracks[0].inserts[0] : &f.model->master.inserts[0];
     const bm_fx_desc *d = bm_fx_find(type);
     bm_model_insert_init(s, d);
     for (uint32_t i = 0; i < d->n_params; i++) {
@@ -234,8 +235,8 @@ static void real_keyed_render(const char *type)
     rt_fixture_free(&f);
 }
 
-BM_TEST(the_real_compressor_ducks_offline) { real_keyed_render("compressor"); }
-BM_TEST(the_real_multiband_ducks_offline) { real_keyed_render("multiband"); }
+BM_TEST(the_real_compressor_ducks_offline) { real_keyed_render("compressor", BM_STRIP_MASTER); real_keyed_render("compressor", BM_STRIP_TRACK); }
+BM_TEST(the_real_multiband_ducks_offline) { real_keyed_render("multiband", BM_STRIP_MASTER); real_keyed_render("multiband", BM_STRIP_TRACK); }
 
 BM_TEST_MAIN("render_sidechain",
              BM_CASE(the_real_multiband_ducks_offline),

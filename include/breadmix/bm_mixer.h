@@ -169,10 +169,10 @@ void bm_mixer_destroy(bm_mixer *m);
  * not touch its slots: whoever removes a strip empties them.  The output
  * of the inserts is sanitised like every strip input (see the top).
  *
- * Side-chains.  BM_CTL_INSERT_KEY keys an insert slot of a bus or the
- * master by a track slot: in every segment the processor's process_keyed
+ * Side-chains.  BM_CTL_INSERT_KEY keys any insert slot by a track slot: in every segment the processor's process_keyed
  * gets, besides the slot's own input, the track's signal of the same frames
- * after the track's inserts and before its mute, fader and pan (the
+ * before the track's mute, fader and pan; pre-inserts for track targets,
+ * post-inserts for bus and master targets (the
  * track's channel count; silence while the slot holds no track or the
  * track has nothing to give).  The key is listened to only: it reaches no
  * sum, no meter and no output.  BM_KEY_SILENT keys it by silence,

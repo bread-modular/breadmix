@@ -445,12 +445,13 @@ export function masterView(ed, desc, fallback) {
     svg.addEventListener("pointercancel", end);
 
     const rows = [];
-    const source = ed.bandSource(), hosts = [];
+
     const selectBand = () => {
       rows.forEach((r,i) => r.classList.toggle("sel", i === selBand));
-      hosts[selBand].append(source);
     };
     const left = el("div", "dcol grow");
+    left.append(graph.box);
+    if (desc.sidechain) left.append(ed.sideChain());
     const common = card(null, knobs(
       knob(P("mb_sc_gain"), { label: "SC gain" }),
       P("mb_mode") && labelled(P("mb_mode"), "Detector", segmented(P("mb_mode"))), P("mb_knee") && labelled(P("mb_knee"), "Knee", toggle(P("mb_knee"), "SOFT")),
@@ -467,21 +468,19 @@ export function masterView(ed, desc, fallback) {
         tabs.append(tab);
         const c = card([toggle(P(`mb_${b}_on`), name.toUpperCase())], knobs(knob(P(`mb_${b}_thr`), { label: "Threshold" }), knob(P(`mb_${b}_ratio`), { label: "Ratio" }),
           knob(P(`mb_${b}_att`), { label: "Attack" }), knob(P(`mb_${b}_rel`), { label: "Release" }), knob(P(`mb_${b}_gain`), { label: "Gain" })));
-        hosts.push(c.querySelector("h5"));
         rows.push({ classList: { toggle(cls, on) { tab.classList.toggle(cls, on); tab.setAttribute("aria-pressed", on); c.hidden = !on; } } });
         right.append(c);
       });
-      left.append(graph.box, tabs);
+      left.append(tabs);
       right.append(common);
       selectBand();
       body.append(left, right);
       return;
     }
-    left.append(graph.box, common);
+    left.append(common);
     bands.forEach(([b, name, gm], i) => {
       const row = el("div", "bandrow"), nm = el("div", "bname"), gr = el("div", "grcell");
       nm.append(toggle(P(`mb_${b}_on`), name.toUpperCase()));
-      hosts.push(nm);
       meters[i] = meter(gr, "GR ");
       row.append(nm, knob(P(`mb_${b}_thr`), { label: "Threshold" }), knob(P(`mb_${b}_ratio`), { label: "Ratio" }), knob(P(`mb_${b}_att`), { label: "Attack" }),
         knob(P(`mb_${b}_rel`), { label: "Release" }), knob(P(`mb_${b}_gain`), { label: "Gain" }), gr);
@@ -496,5 +495,5 @@ export function masterView(ed, desc, fallback) {
 
   const views = { filter: viewFilter, limiter: viewLimiter, compressor: viewCompressor, glue: viewGlue, multiband: viewMultiband };
   views[desc.type]({pre}, ed.body);
-  if (desc.type !== "multiband" && desc.sidechain && ed.sel.t !== "track") ed.body.lastElementChild.append(ed.sideChain());
+  if (desc.type !== "multiband" && desc.sidechain) ed.body.lastElementChild.append(ed.sideChain());
 }

@@ -376,12 +376,6 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .fxpower:empty { display: none; }
 .fxpow { min-width: 75px; }
 .tg.fxpow.on { background: var(--critical); border-color: var(--critical); color: #fff; }
-.sccard .ctl { flex-direction: row; align-items: center; gap: 8px; margin-top: 6px; }
-.sccard .klabel { width: 44px; flex: 0 0 auto; }
-.sccard .tg.sc { min-width: 84px; }
-.sccard .scsrc { width: 150px; max-width: 100%; color: var(--text-primary); }
-.sccard .schint { margin-top: 6px; max-width: 220px; }
-.sccard .schint.warn { color: var(--warning); }
 .fxslot.keyed .fxopen { padding-right: 18px; }
 .fxslot.keyed::after { content: "SC"; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: 8px; font-weight: 700; letter-spacing: 0.04em; color: var(--accent); pointer-events: none; }
 .mini.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
@@ -501,7 +495,7 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
   .fxed .dbody { padding: 6px 8px; }
   .fxpager { grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .fxpager .mini, .fxpager select { height: 40px; }
-  #fxEditor .fxenum, #fxEditor .card .tg, #fxEditor .scsrc { min-height: 40px; font-size: 13px; }
+  #fxEditor .fxenum, #fxEditor .card .tg { min-height: 40px; font-size: 13px; }
 }
 @container (max-width: 795px) {
   .fxpicks { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
@@ -520,16 +514,9 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
 .fxed .fxstage .card:has(.rackknobs) { grid-template-columns: minmax(0, 1fr); width: min(100%, 560px); }
 /* Fit the same controls at the desktop resize stop without reducing their hit targets. */
 .fxstage.short .card:has(.knobs) { grid-template-columns: minmax(75px, auto) minmax(0, 1fr); align-items: center; }
-.fxstage.short .sccard { gap: 3px; }
-.fxstage.short .sccard .ctl { margin-top: 3px; }
-.fxstage.short .sccard .schint { margin-top: 2px; }
 @media (max-height: 380px) {
   .fxed .card { padding: 3px 6px; gap: 2px; }
   .fxed .card:has(.knobs) { grid-template-columns: minmax(75px, auto) minmax(0, 1fr); align-items: center; }
-  .sccard .schint { margin-top: 0; max-width: none; }
-  .fxed .sccard { grid-template-columns: auto auto minmax(0, 1fr); align-items: center; }
-  .sccard .ctl { margin: 0; }
-  .sccard .schint { grid-column: 1 / -1; }
 }
 
 /* ---- MIDI: mapping tags, learn */
@@ -736,7 +723,7 @@ dialog::backdrop { background: #0009; }
 .master-view .ax { fill: var(--text-muted); font-size: 9px; font-variant-numeric: tabular-nums; }
 .master-view .gl { stroke: var(--grid); stroke-width: 1; }
 .master-view .gl0 { stroke: #3a3a36; stroke-width: 1; }
-.master-view .bandrow { display: grid; grid-template-columns: clamp(150px, 18cqw, 235px) repeat(5, 52px) 72px; align-items: center; gap: 2px; padding: 3px 6px; border-radius: 6px; border: 1px solid transparent; }
+.master-view .bandrow { display: grid; grid-template-columns: minmax(52px, 1fr) repeat(5, 52px) 72px; align-items: center; gap: 2px; padding: 3px 6px; border-radius: 6px; border: 1px solid transparent; }
 .master-view .bandrow.sel { border-color: var(--accent-dim); background: var(--surface-2); }
 .master-view .bandrow .grcell { display: grid; gap: 3px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; padding-left: 6px; white-space: nowrap; min-width: 0; }
 .master-view .bandrow .hbar { height: 6px; }
@@ -753,22 +740,17 @@ dialog::backdrop { background: #0009; }
 .master-view .knobs { display: flex; flex-wrap: wrap; gap: 4px; }
 .master-view .fixed:has(> .bandrow) { display: grid; grid-auto-rows: 1fr; align-content: start; }
 .master-view .bandrow .bname { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
-.master-view .bandrow .band-source { display: contents; }
-.master-view .band-source { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
-/* Keep the native picker, but let its selected name wrap in the face. */
-.master-view .key-face { position: relative; display: flex; align-items: center; gap: 4px; height: auto; min-height: 22px; max-width: 100%; font-size: 11px; text-transform: none; letter-spacing: normal; overflow-wrap: anywhere; }
-.master-view .key-face::after { content: "▾"; }
-.master-view .key-face:focus-within { outline: 2px solid var(--accent); }
-.master-view .band-key { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
-.master-view .card h5:has(.band-source) { display: grid; grid-template-columns: 40px 1fr; }
 .master-view .btab.sel { border-color: var(--accent); }
 .master-view .btabs { display: flex; gap: 4px; }
 .master-view .btab { flex: 1; background: var(--surface-0); border: 1px solid var(--line); color: var(--text-primary); padding: 5px; border-radius: 4px; }
-.master-view .sccard { flex-flow: row wrap; align-items: center; }
-.master-view .sccard .ctl { margin: 0; gap: 2px; }
-.master-view .sccard .schint { margin: 0; max-width: none; font-size: 10px; }
-.master-view .sccard .klabel { width: auto; }
-.master-view .sccard .scsrc { width: 102px; }
+#fxEditor .master-view .sccard { flex: 0 0 auto; flex-flow: row nowrap; align-items: center; gap: 6px; }
+.master-view .sccard .sc { flex: 0 0 auto; min-width: 34px; }
+/* Use a native picker with a one-line face so long source names never grow the drawer. */
+.master-view .key-face { position: relative; display: flex; align-items: center; flex: 1 1 auto; min-width: 0; gap: 4px; height: 24px; font-size: 11px; }
+.master-view .key-face span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.master-view .key-face::after { content: "▾"; margin-left: auto; }
+.master-view .key-face:focus-within { outline: 2px solid var(--accent); }
+.master-view .scsrc { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .master-view .grcell { font-size: 10px; }
 /* Each cut has a switch, a slope selector and a pair of knob columns. */
 .master-view[data-type="filter"] .fixed { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; }
@@ -783,9 +765,8 @@ dialog::backdrop { background: #0009; }
 }
 @container detail (max-height: 359px) {
   .master-view .dcol { gap: 4px; }
-  .master-view .info:not(.schint) { display: none; }
+  .master-view .info { display: none; }
   .master-view .kn svg.knob { width: 32px; height: 32px; flex-basis: 32px; }
-  .master-view .sccard .schint { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; }
 }
 @container detail (max-width: 799px) and (max-height: 359px) {
   .master-view .dcol.fixed { width: 53%; }
@@ -794,7 +775,7 @@ dialog::backdrop { background: #0009; }
   .master-view[data-type="filter"] .knobs { grid-area: 1 / 2 / span 2; }
 }
 @container detail (max-width: 799px), (max-height: 310px) {
-  #fxEditor .master-view .card .tg, .master-view .tg, .master-view .seg button, #fxEditor .master-view .scsrc { height: 23px; min-height: 23px; font-size: 10px; padding: 0 4px; }
+  #fxEditor .master-view .card .tg, .master-view .tg, .master-view .seg button { height: 23px; min-height: 23px; font-size: 10px; padding: 0 4px; }
   .master-view .kn { width: 47px; }
   .master-view .card { padding: 4px; }
   .master-view .klabel, .master-view .kvalue { height: 13px; }
@@ -814,8 +795,6 @@ dialog::backdrop { background: #0009; }
   .master-view[data-type="multiband"] .fixed { gap: 2px; }
 }
 @container detail (max-height: 359px) {
-  .master-view .sccard h5 { display: none; }
-  .master-view .sccard { padding: 2px; }
   .master-view[data-type="glue"] .fixed > .card:first-of-type > .ctl { flex-direction: row; }
   .master-view .fixed .card > .info:not(.warn) { display: none; }
 }
@@ -825,7 +804,6 @@ dialog::backdrop { background: #0009; }
 @container detail (max-width: 360px) and (min-height: 360px) and (max-height: 620px) {
   .master-view .fixed { zoom: .87; }
   .master-view .info:not(.warn) { display: none; }
-  .master-view .sccard h5 { display: none; }
   .master-view[data-type="glue"] .fixed > .card:first-of-type > .ctl { flex-direction: row; }
 }
 

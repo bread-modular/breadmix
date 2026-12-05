@@ -606,26 +606,64 @@ BM_TEST(several_keys_at_once)
 
 /* What cannot be keyed is left alone, and a processor with no side-chain
  * input just goes on listening to itself. */
+BM_TEST(track_and_bus_keys_hear_their_taps_in_either_track_order)
+{
+    for (uint16_t source = 0; source < 2; source++) {
+        const uint16_t target = 1 - source;
+        rig r;
+        BM_REQUIRE(rig_open(&r, RATE, 127, CAP));
+        probe *pre = probe_new(), *post = probe_new();
+        plain half = { { &plain_vt }, 0.5f, 0 };
+        BM_REQUIRE(pre && post);
+        rig_track(&r, source, 2);
+        rig_track(&r, target, 1);
+        rig_bus(&r, 0, true);
+        noise(&r, source, 0, 0.5f, 27);
+        noise(&r, source, 1, 0.7f, 28);
+        rig_dc(&r, target, 0, 0.25f);
+        T_SET(&r, source, BM_PARAM_MUTE, 1.0f);
+        T_SET(&r, source, BM_PARAM_TRIM, -6.0f);
+        ins_set(&r, BM_STRIP_TRACK, source, 0, &half);
+        ins_set(&r, BM_STRIP_TRACK, target, 0, pre);
+        ins_set(&r, BM_STRIP_BUS, 0, 0, post);
+        ins_key(&r, BM_STRIP_TRACK, target, 0, source);
+        ins_key(&r, BM_STRIP_BUS, 0, 0, source);
+        rig_settle(&r);
+        const uint32_t from = r.pos;
+        rig_run(&r, 1001);
+        uint32_t wrong = 0;
+        for (uint32_t f = from; f < r.pos; f++) {
+            if (!pre->keyed[f] || !post->keyed[f] || pre->key_ch[f] != 2 || post->key_ch[f] != 2) wrong++;
+            for (uint32_t c = 0; c < 2; c++)
+                if (fabsf(pre->key[c][f] - r.src[source][c][f] * powf(10.0f, -6.0f / 20.0f)) > 1e-6f ||
+                    post->key[c][f] != pre->key[c][f] * 0.5f) wrong++;
+        }
+        BM_CHECK_EQ_U(wrong, 0);
+        BM_CHECK(!pre->same_memory && !post->same_memory);
+        BM_CHECK_EQ_U(pre->pos, r.pos);
+        BM_CHECK_EQ_U(half.calls, pre->calls_keyed);
+        ins_key(&r, BM_STRIP_TRACK, target, 0, BM_KEY_SELF);
+        rig_run(&r, 127);
+        BM_CHECK(!pre->keyed[r.pos - 1] && post->keyed[r.pos - 1]);
+        ins_set(&r, BM_STRIP_TRACK, source, 0, NULL);
+        ins_set(&r, BM_STRIP_TRACK, target, 0, NULL);
+        ins_set(&r, BM_STRIP_BUS, 0, 0, NULL);
+        free(pre); free(post);
+        rig_close(&r);
+    }
+}
+
 BM_TEST(odd_keys_are_ignored)
 {
     rig r;
     BM_REQUIRE(rig_open(&r, RATE, 64, CAP));
     plain g = { { &plain_vt }, 0.5f, 0 };
-    probe *p = probe_new();
-    BM_REQUIRE(p);
     rig_track(&r, 0, 1);
     rig_track(&r, 1, 1);
     rig_dc(&r, 0, 0, 1.0f);
     rig_dc(&r, 1, 0, 0.5f);
     T_SET(&r, 0, BM_PARAM_PAN, -1.0f);
     T_SET(&r, 1, BM_PARAM_TO_MASTER, 0.0f);
-
-    /* Tracks cannot be keyed: their processors stay self-keyed. */
-    ins_set(&r, BM_STRIP_TRACK, 0, 0, p);
-    ins_key(&r, BM_STRIP_TRACK, 0, 0, 1);
-    rig_run(&r, 64);
-    BM_CHECK(p->calls_keyed == 0 && p->calls_self > 0);
-    ins_set(&r, BM_STRIP_TRACK, 0, 0, NULL);
 
     /* No side-chain input: the key changes nothing. */
     ins_set(&r, BM_STRIP_MASTER, 0, 0, &g);
@@ -646,7 +684,6 @@ BM_TEST(odd_keys_are_ignored)
     BM_CHECK(r.out[0][r.pos - 1] == 0.5f);
     BM_CHECK(ins_set(&r, BM_STRIP_MASTER, 0, 0, NULL) == &g);
     BM_CHECK(bm_mixer_rt_settled(r.m));
-    free(p);
     rig_close(&r);
 }
 
@@ -711,6 +748,7 @@ BM_TEST(a_group_ducks_by_a_member_of_another_group)
 BM_TEST_MAIN("mixer_sidechain",
              BM_CASE(the_master_ducks_by_a_track_it_never_hears),
              BM_CASE(the_key_is_taken_after_the_tracks_inserts),
+             BM_CASE(track_and_bus_keys_hear_their_taps_in_either_track_order),
              BM_CASE(a_bus_ducks_once_and_the_key_stays_out),
              BM_CASE(a_group_ducks_by_a_member_of_another_group),
              BM_CASE(block_size_and_stamped_changes_do_not_move_the_key),

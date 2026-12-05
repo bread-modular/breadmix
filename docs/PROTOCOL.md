@@ -225,8 +225,8 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
   `bypass` says whether it is switched out (the audio passes it unchanged),
   and `params` holds one number per parameter of that effect, in the order
   of its `params` in `hello.fx`. The insert commands (5.9) change them.
-  An effect with a side-chain input (`hello.fx` `sidechain`) on a bus or
-  the master may have `sidechain`: `on` (its detector listens to the track
+  An effect with a side-chain input (`hello.fx` `sidechain`) may have
+  `sidechain`: `on` (its detector listens to the track
   `track` instead of to its own input) and `track` (a track's id; `0` =
   none chosen). Absent = `{"on":false,"track":0}`. `track` may name a
   track that is no longer in `tracks` (it was removed: the key is silence).
@@ -882,12 +882,10 @@ frame (only sent to its subscriber, about 30 Hz):
 Use the normal `insert_param` by index from `hello.fx` parameter IDs. The
 original 25 indices and defaults are unchanged. `sc_gain` is appended at
 25 (−24…+24 dB, default 0); it trims **only the external detector input**.
-The reference's Kick/Self is one source switch for three separate LR4
-band detectors, not three track selectors. On bus/group/master, use
-`insert_sidechain` with `on:true,track:<track id>` for Kick or `on:false`
-for Self; read `sidechain` in slot state. Off (and old projects) defaults
-to Self. An enabled missing key is silence. Tracks support self only.
-The tap is post-track-inserts/pre-fader, not the hardware pre-limiter tap.
+Multiband shares one `insert_sidechain` switch and source across its three
+LR4 band detectors. Use `on:true,track:<track id>` to key it or `on:false`
+to use its own input; read `sidechain` in slot state. Off is the default.
+An enabled missing key is silence.
 Live and export use the same mixer; there is no key-latency compensation.
 
 `detector` (Peak/RMS), `knee` (SOFT), `amount` (%), `solo` (Off/Low/Mid/High),
@@ -923,7 +921,7 @@ takes the input before them, so takes are dry
 | `insert_set` | `strip`, `id`, `slot`, `type` (string: a `type` of `hello.fx`, or `""` to empty the slot) | `bm_app_insert_set` |
 | `insert_bypass` | `strip`, `id`, `slot`, `bypass` (boolean) | `bm_app_insert_bypass` |
 | `insert_param` | `strip`, `id`, `slot`, `param` (index into the effect's `params` in `hello.fx`, from 0), `value` (number) | `bm_app_insert_param` |
-| `insert_sidechain` | `strip` (`"bus"` or `"master"`), `id`, `slot`, `on` (boolean), `track` (a track's id, `0` = none; missing = the one the slot has) | `bm_app_insert_sidechain` |
+| `insert_sidechain` | `strip`, `id`, `slot`, `on` (boolean), `track` (a track's id, `0` = none; missing = the one the slot has) | `bm_app_insert_sidechain` |
 
 - `strip` is `"track"`, `"bus"` or `"master"`; `id` the track's or bus's
   id. A group is a bus (5.2.1): `"strip":"bus"` with the group's id. The
@@ -934,15 +932,14 @@ takes the input before them, so takes are dry
   already changes nothing. `""` empties the slot, also an empty one.
 - `insert_param` limits `value` to the parameter's `min` .. `max`.
 - `insert_sidechain` (an external side-chain; ARCHITECTURE.md 12.1): with
-  `on` the effect's detector listens to the track `track`, taken after the
-  track's own inserts and before its mute, fader and pan, instead of to the
-  slot's input; the audio through the slot is the same, the track is heard
-  only where it was heard before (nothing is routed twice). Off, it listens
+  `on` the effect's detector listens to the track `track`, before its mute,
+  fader and pan. Track inserts use the source before its effects; buses,
+  groups and master use it after its effects. The source is heard only
+  where it was routed before. Off, it listens
   to its own input again and `track` is kept. On with `track` `0`, or with
   a track that was removed, the key is silence: the effect does not
   compress. A track that is removed keeps its id in the slot (undo brings
-  the key back; ids are never reused). Only buses (a group too) and the
-  master: a track's insert cannot be keyed. Replacing the effect
+  the key back; ids are never reused). Replacing the effect
   (`insert_set`) clears it.
 - **Follows:** after the `ack`, a `state` to every client, the sender too,
   also when nothing changed (a value already at its limit): it is how the
@@ -962,7 +959,7 @@ takes the input before them, so takes are dry
 Errors: `bad_request` (a member missing or of the wrong type: `bypass` not
 a boolean, `value` not a number), `invalid` (`strip` not one of the three,
 `slot` out of range, an unknown `type`, `param` beyond the effect's, a
-`bypass` or `param` for an empty slot; `insert_sidechain` on a track, for
+`bypass` or `param` for an empty slot; `insert_sidechain` for
 an empty slot or an effect without `sidechain`), `not_found` (no track or
 bus with that `id`, an `id` other than 0 for the master, a `track` that is
 not in the session other than the one the slot has), `state` (a session is

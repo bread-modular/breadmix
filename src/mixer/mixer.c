@@ -355,6 +355,10 @@ static void meter_take(meter *mt, double inv_frames, float *peak, float *rms, ui
  * Strips
  * --------------------------------------------------------------------- */
 
+/* Track targets use the pre-insert tap to avoid insert dependencies (and cycles).
+ * Buses and master keep the post-insert tap. Both are before the fader. */
+enum { KEY_PRE, KEY_POST, KEY_TAPS };
+
 typedef struct track {
     uint8_t  state;                    /* ST_* */
     uint8_t  channels;                 /* 1 or 2 */
@@ -375,7 +379,7 @@ typedef struct track {
     coef     to_grp[BM_MAX_BUSES];     /* post-fader output -> group k's sum */
     coef     send[BM_MAX_BUSES][2];    /* source side -> bus side */
     bm_insert_chain chain;
-    uint32_t key_users;                /* insert slots that listen to this track */
+    uint32_t key_users[KEY_TAPS];      /* pre/post tap listeners */
     meter    in[2], out[2];
 } track;
 
@@ -416,7 +420,8 @@ struct bm_mixer {
     uint32_t bus_mask;                 /* bit k: bus k is not ST_OFF */
 
     bm_insert_pool insert_pool;
-    uint8_t key_ch[BM_MAX_TRACKS];    /* 0: this segment has no signal */
+    uint8_t key_ch[KEY_TAPS][BM_MAX_TRACKS]; /* 0: this segment has no signal */
+    uint32_t pre_key_users;
 
     /* stamped changes waiting for their sample, in frame order */
     bm_ctl_msg  pend[BM_MIX_MAX_TIMED];
@@ -434,7 +439,7 @@ struct bm_mixer {
     float *tout[2];                    /* ... and its post-fader output */
     float *bsum[BM_MAX_BUSES][2];
     float *msum[2];
-    float *kbuf[BM_MAX_TRACKS][2];     /* each source is copied at most once */
+    float *kbuf[KEY_TAPS][BM_MAX_TRACKS][2];
     float *silent_key;
 };
 
@@ -507,11 +512,26 @@ static void run_insert(bm_mixer *m, const bm_insert_chain *chain, uint32_t slot,
     }
 }
 
+static void run_slot(bm_mixer *m, const bm_insert_chain *chain, const bm_insert_slot *s,
+                     bm_sample_t *const *io, uint32_t ch, uint32_t tap, uint32_t n)
+{
+    bm_processor *p = s->proc;
+    if (s->key != BM_KEY_SELF && p->vt->process_keyed) {
+        const uint32_t d = s->key;
+        const uint32_t kch = d < BM_MAX_TRACKS ? m->key_ch[tap][d] : 0;
+        const bm_sample_t *const key[2] = { kch ? m->kbuf[tap][d][0] : m->silent_key,
+                                            kch == 2 ? m->kbuf[tap][d][1] : m->silent_key };
+        run_insert(m, chain, s->index, p, io, ch, key, kch ? kch : 1, n);
+    } else {
+        run_insert(m, chain, s->index, p, io, ch, NULL, 0, n);
+    }
+}
+
 static void track_fx_process(bm_mixer *m, track *t, bm_sample_t *const *io, uint32_t n)
 {
     for (bm_insert_slot *s = t->chain.head; s; s = s->next)
         if (track_fx_runs(t, s))
-            run_insert(m, &t->chain, s->index, s->proc, io, t->channels, NULL, 0, n);
+            run_slot(m, &t->chain, s, io, t->channels, KEY_PRE, n);
 }
 
 /* ---- coefficients from parameters ------------------------------------- */
@@ -896,7 +916,7 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
     m->cfg = *cfg;
 
     const size_t n = cfg->block_frames;
-    const size_t bufs = 4 + 2 * BM_MAX_BUSES + 2 + 2 * BM_MAX_TRACKS + 1;
+    const size_t bufs = 4 + 2 * BM_MAX_BUSES + 2 + 2 * KEY_TAPS * BM_MAX_TRACKS + 1;
     m->mem = malloc(bufs * n * sizeof *m->mem);
     if (!m->mem) {
         free(m);
@@ -910,8 +930,9 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
         for (uint32_t s = 0; s < 2; s++, p += n) m->bsum[k][s] = p;
     for (uint32_t s = 0; s < 2; s++, p += n) m->msum[s] = p;
-    for (uint32_t d = 0; d < BM_MAX_TRACKS; d++)
-        for (uint32_t s = 0; s < 2; s++, p += n) m->kbuf[d][s] = p;
+    for (uint32_t tap = 0; tap < KEY_TAPS; tap++)
+        for (uint32_t d = 0; d < BM_MAX_TRACKS; d++)
+            for (uint32_t s = 0; s < 2; s++, p += n) m->kbuf[tap][d][s] = p;
     m->silent_key = p;
     bm_insert_pool_init(&m->insert_pool);
 
@@ -1008,11 +1029,18 @@ static void watch_invalidate(bm_mixer *m, const bm_insert_chain *chain, uint32_t
 
 /* Keys live with the occupied node; count listeners to avoid copying
  * tracks that aren't used as a key. */
-static void key_assign(bm_mixer *m, bm_insert_slot *s, uint32_t src)
+static void key_assign(bm_mixer *m, bm_insert_slot *s, uint32_t src, bool to_track)
 {
-    if (s->key < BM_MAX_TRACKS) m->trk[s->key].key_users--;
+    const uint32_t tap = to_track ? KEY_PRE : KEY_POST;
+    if (s->key < BM_MAX_TRACKS) {
+        m->trk[s->key].key_users[tap]--;
+        if (to_track) m->pre_key_users--;
+    }
     s->key = src;
-    if (src < BM_MAX_TRACKS) m->trk[src].key_users++;
+    if (src < BM_MAX_TRACKS) {
+        m->trk[src].key_users[tap]++;
+        if (to_track) m->pre_key_users++;
+    }
 }
 
 void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
@@ -1068,7 +1096,7 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
         if (!c || msg->index >= BM_MAX_INSERTS) return msg->data.ptr;
         watch_invalidate(m, c, msg->index);
         bm_insert_slot *s = bm_insert_chain_find(c, msg->index);
-        if (s) key_assign(m, s, BM_KEY_SELF);
+        if (s) key_assign(m, s, BM_KEY_SELF, msg->strip_kind == BM_STRIP_TRACK);
         bm_processor *old = bm_insert_chain_set(c, msg->index, msg->data.ptr);
         if (msg->data.ptr && (s = bm_insert_chain_find(c, msg->index))) {
             s->key = BM_KEY_SELF;
@@ -1078,13 +1106,12 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
     }
 
     case BM_CTL_INSERT_KEY: {
-        if (msg->strip_kind == BM_STRIP_TRACK) break;
         bm_insert_chain *c = chain_of(m, msg);
         bm_insert_slot *s = c ? bm_insert_chain_find(c, msg->index) : NULL;
         const uint32_t src = msg->value.u;
         if (s && s->key != src && (src < BM_MAX_TRACKS || src == BM_KEY_SELF || src == BM_KEY_SILENT)) {
             watch_invalidate(m, c, msg->index);
-            key_assign(m, s, src);
+            key_assign(m, s, src, msg->strip_kind == BM_STRIP_TRACK);
         }
         break;
     }
@@ -1134,21 +1161,19 @@ static void track_advance(bm_mixer *m, track *t, uint32_t n)
     t->moving = moving;
 }
 
-static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
-                      uint32_t off, uint32_t n)
+/* Read and meter raw input and advance trim exactly once, either in the
+ * pre-insert tap pass or just before running the track's inserts. */
+static bool track_input(track *t, const bm_sample_t *const *src, uint32_t off,
+                        bm_sample_t *const *dst, uint32_t n, bool fx)
 {
     const uint32_t nch = t->channels;
     bool have = false;
     for (uint32_t c = 0; c < nch; c++) have |= src[c] != NULL;
-
-    /* Nothing comes in and no insert could make a sound of its own: the
-     * strip is silent, only its ramps move. */
-    const bool fx = track_fx_active(t);
-    if (!have && !fx) { coef_advance(&t->trim, n); return; }
+    if (!have && !fx) { coef_advance(&t->trim, n); return false; }
 
     for (uint32_t c = 0; c < nch; c++) {
-        if (src[c]) input_copy(m->tin[c], src[c] + off, n, &t->in[c]);
-        else memset(m->tin[c], 0, (size_t)n * sizeof(float));
+        if (src[c]) input_copy(dst[c], src[c] + off, n, &t->in[c]);
+        else memset(dst[c], 0, (size_t)n * sizeof(float));
     }
     /* Leave raw input meters and recorder alone. Both channels see the same ramp. */
     if (coef_moving(&t->trim) || t->trim.target != 1.0f) {
@@ -1157,22 +1182,34 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
         const uint32_t ramp = n < left ? n : left;
         for (uint32_t c = 0; c < nch; c++) {
             uint32_t i = 0;
-            for (; i < ramp; i++) m->tin[c][i] *= g->start + g->step * (float)(g->pos + (int32_t)i + 1);
-            for (; i < n; i++) m->tin[c][i] *= g->target;
+            for (; i < ramp; i++) dst[c][i] *= g->start + g->step * (float)(g->pos + (int32_t)i + 1);
+            for (; i < n; i++) dst[c][i] *= g->target;
         }
         coef_advance(&t->trim, n);
     }
+    return true;
+}
+
+static void mix_track(bm_mixer *m, uint32_t track_slot, const bm_sample_t *const *src,
+                      uint32_t off, uint32_t n)
+{
+    track *t = &m->trk[track_slot];
+    const uint32_t nch = t->channels;
+    const bool fx = track_fx_active(t);
+    if (t->key_users[KEY_PRE]) {
+        if (!m->key_ch[KEY_PRE][track_slot]) return; /* already advanced trim; nothing to mix */
+        for (uint32_t c = 0; c < nch; c++) memcpy(m->tin[c], m->kbuf[KEY_PRE][track_slot][c], (size_t)n * sizeof(float));
+    } else if (!track_input(t, src, off, m->tin, n, fx)) return;
+
     if (fx) {
         track_fx_process(m, t, m->tin, n);
         for (uint32_t c = 0; c < nch; c++) k_sanitize(m->tin[c], n);
     }
 
-    /* What it keys hears it here: after its inserts, before anything that
-     * decides whether it is heard. */
-    if (t->key_users) {
-        const uint32_t d = (uint32_t)(t - m->trk);
-        for (uint32_t c = 0; c < nch; c++) memcpy(m->kbuf[d][c], m->tin[c], (size_t)n * sizeof(float));
-        m->key_ch[d] = (uint8_t)nch;
+    /* Bus and master keys listen after the source's inserts. */
+    if (t->key_users[KEY_POST]) {
+        for (uint32_t c = 0; c < nch; c++) memcpy(m->kbuf[KEY_POST][track_slot][c], m->tin[c], (size_t)n * sizeof(float));
+        m->key_ch[KEY_POST][track_slot] = (uint8_t)nch;
     }
 
     /* A mono track feeds both sides from its one channel. */
@@ -1201,24 +1238,11 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
     }
 }
 
-/* The inserts of a bus or the master, in
- * order, in place: a keyed slot whose processor has a side-chain input
- * listens to its key. */
+/* Bus and master inserts run after the tracks have filled the post taps. */
 static void chain_run(bm_mixer *m, bm_insert_chain *c, bm_sample_t *const *io, uint32_t n)
 {
-    for (bm_insert_slot *s = c->head; s; s = s->next) {
-        bm_processor *p = s->proc;
-        if (s->bypass) continue;
-        if (s->key != BM_KEY_SELF && p->vt->process_keyed) {
-            const uint32_t d = s->key;
-            const uint32_t ch = d < BM_MAX_TRACKS ? m->key_ch[d] : 0;
-            const bm_sample_t *const key[2] = { ch ? m->kbuf[d][0] : m->silent_key,
-                                               ch == 2 ? m->kbuf[d][1] : m->silent_key };
-            run_insert(m, c, s->index, p, io, 2, key, ch ? ch : 1, n);
-        } else {
-            run_insert(m, c, s->index, p, io, 2, NULL, 0, n);
-        }
-    }
+    for (bm_insert_slot *s = c->head; s; s = s->next)
+        if (!s->bypass) run_slot(m, c, s, io, 2, KEY_POST, n);
 }
 
 static void mix_bus(bm_mixer *m, bus *b, uint32_t k, uint32_t n)
@@ -1252,14 +1276,23 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
             memset(m->bsum[k][0], 0, bytes);
             memset(m->bsum[k][1], 0, bytes);
         }
-    /* A key is silence until mix_track supplies this segment's samples. */
+    /* Prepare all keys for track inserts before any track can process them.
+     * Missing sources (including finished tracks) stay silent for this segment. */
     memset(m->key_ch, 0, sizeof m->key_ch);
+    if (m->pre_key_users) {
+        for (uint32_t d = 0; d < BM_MAX_TRACKS; d++) {
+            track *t = &m->trk[d];
+            if (t->state != ST_OFF && t->key_users[KEY_PRE] &&
+                track_input(t, io->track_in[d], off, m->kbuf[KEY_PRE][d], n, track_fx_active(t)))
+                m->key_ch[KEY_PRE][d] = t->channels;
+        }
+    }
 
     bool closed = false;
     for (uint32_t i = 0; i < BM_MAX_TRACKS; i++) {
         track *t = &m->trk[i];
         if (t->state == ST_OFF) continue;
-        mix_track(m, t, io->track_in[i], off, n);
+        mix_track(m, i, io->track_in[i], off, n);
         track_advance(m, t, n);
         if (t->state == ST_CLOSING && !t->moving) {
             t->state = ST_OFF;          /* faded out */

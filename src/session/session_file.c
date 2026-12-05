@@ -320,11 +320,11 @@ static bool read_settings(reader *r, const bm_json *v)
  * An insert's "sidechain": {"on": bool, "track": id}, both optional (off,
  * none).  Malformed is damaged.  A track that is not in the session is
  * kept (it keys silence, as after the track was removed), and its id is
- * never given to a new strip.  On a track's insert, or for an effect with
- * no side-chain input, it is left out with a warning.
+ * never given to a new strip. For an effect with no side-chain input, it
+ * is left out with a warning.
  */
 static bool read_sidechain(reader *r, const bm_json *sv, const char *strip, unsigned slot,
-                           bool keyable, bm_fx_slot_model *out)
+                           bm_fx_slot_model *out)
 {
     const bm_json *v = bm_json_get(sv, "sidechain");
     if (!v) return true;
@@ -333,7 +333,7 @@ static bool read_sidechain(reader *r, const bm_json *sv, const char *strip, unsi
     uint32_t track = 0;
     if (!read_bool(r, v, "on", &on) || !read_uint(r, v, "track", 0, BM_SESSION_MAX_ID, &track))
         return false;
-    if (!keyable || !bm_fx_sidechain(bm_fx_find(out->type))) {
+    if (!bm_fx_sidechain(bm_fx_find(out->type))) {
         if (on || track)
             bm_log(BM_LOG_WARN, "%s: insert %u of \"%s\" cannot have a side-chain: left out",
                    r->path, slot + 1, strip);
@@ -390,7 +390,7 @@ static bool read_inserts(reader *r, const bm_json *obj, const char *strip, bm_st
             val = val < -1e30 ? -1e30 : val > 1e30 ? 1e30 : val;
             slot->params[k] = bm_model_insert_clamp(d, k, (float)val);
         }
-        if (!read_sidechain(r, sv, strip, (unsigned)i, kind != BM_STRIP_TRACK, slot)) return false;
+        if (!read_sidechain(r, sv, strip, (unsigned)i, slot)) return false;
         if (bm_model_insert_store(r->m, kind, index, (uint32_t)i, slot) != BM_OK)
             return damaged(r, "more than %d occupied insert positions beyond slot %d in the session",
                            BM_EXTRA_INSERTS, BM_INLINE_INSERTS);

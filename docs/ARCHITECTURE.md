@@ -895,21 +895,19 @@ and the limiter's latency is constant (5 ms). Design notes and measurements:
 
 ### 12.1 External side-chain
 
-A compressor (`compressor`, `glue`: `bm_fx_sidechain`) in an insert slot of
-a bus, a group or the master can be keyed by a track: its detector listens
-to the track instead of to its own input; the audio path is unchanged.
+An insert with a detector input (`compressor`, `glue`, `multiband`) on any
+track, bus, group or the master can listen to a track instead of to its own
+input. The audio routing is unchanged.
 
-- **Tap and routing.** The key is the track's signal after its own inserts
-  and before its mute, fader, pan, sends and output: a muted kick still
-  keys. The mixer copies it once into the source track's key buffer and hands
-  it to all `process_keyed` listeners; it goes to no sum, send, meter or output, so nothing is
-  heard twice and routing does not change.
-- **Timing.** Every track is mixed before any bus and the master in each
-  segment of a block, so key frame *i* is the same instant as audio frame
-  *i*, at any block size and wherever stamped changes cut the block, live
-  and offline (the renderer uses the same mixer). No ordering, no cycle,
-  no added latency. Tracks cannot be keyed: that would need an order of
-  tracks and a refusal of cycles, and is left out.
+- **Taps.** Both are after input trim and before mute, fader, pan and output.
+  Inserts on tracks use a pre-insert tap, prepared for all sources before
+  processing any track. Buses and master use the original post-insert tap.
+  The mixer prepares each needed tap once per segment and meters input once;
+  the key is read by detectors only and does not enter the audible mix.
+- **Timing.** Key frame *i* matches audio frame *i*, including at stamped
+  changes, live and offline. Pre-insert keys do not depend on the order of
+  tracks or on another track's processed output, so reciprocal keys need
+  neither feedback nor a block of latency.
 - **Control.** `BM_CTL_INSERT_KEY` (value: a track slot, `BM_KEY_SELF`,
   `BM_KEY_SILENT`); `BM_CTL_INSERT_SET` leaves a slot `BM_KEY_SELF`.
   The model stores the switch and the track's **id**
