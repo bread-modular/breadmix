@@ -1,6 +1,6 @@
 // TEST AID, not part of the product: a pretend daemon that lives in the page.
 //
-// Open the page as  /?mock=1  (options: &tracks=8 &buses=2 &session=0 &engine=0).  It speaks
+// Open the page as  /?mock=1  (options: &tracks=8 &buses=2 &groups=0 &session=0 &engine=0).  It speaks
 // docs/PROTOCOL.md through objects that behave like a WebSocket, so everything above the
 // socket is the real page.  No sound card, no MIDI port and no file is touched.
 //
@@ -9,6 +9,7 @@
 import { PROTO, PARAMS, encodeMeters, isTakeKey, keyTarget, paramKey, peakToLevel, stateValues } from "./protocol.js";
 import { DEFAULT_LIMITS, Taper, clamp } from "./levels.js";
 import { mockFetch } from "./mock_arrange.js";
+import { groupOf, isGroup } from "./group_model.js";
 
 const ROOT = "/home/user/BreadMix";
 const DEFAULT_BUSES = 2;                    // BM_DEFAULT_BUSES: a closed session leaves these
@@ -69,7 +70,7 @@ const normalise = (p) => "/" + p.split("/").reduce((a, s) => (s === ".." ? a.sli
 const parentOf = (p) => (p === "/" ? null : p.slice(0, p.lastIndexOf("/")) || "/");
 
 export class MockServer {
-  constructor({ tracks = 8, buses = 2, session = true, engine = true } = {}) {
+  constructor({ tracks = 8, buses = 2, groups = 0, session = true, engine = true } = {}) {
     this.clients = new Set();
     this.nextClient = 1;
     this.down = false;                      // true: connections are refused
@@ -113,6 +114,11 @@ export class MockServer {
     this.mappings = tracks ? [{ port: PORTS[0].id, channel: 0, cc: 0, t: "track", id: this.state.tracks[0].id, p: "gain" },
       { port: "", channel: 0, cc: 7, t: "master", p: "gain" }] : [];
     if (this.mappings.length) this.ccNext = 1;
+    // groups=n: the drums, then the next four tracks, and so on
+    for (let i = 0; i < groups && this.state.buses.length < DEFAULT_LIMITS.buses; i++) {
+      const g = this.#addGroup(i ? "" : "Drums");
+      for (const t of this.state.tracks.slice(4 * i, 4 * i + 4)) t.group_id = g.id;
+    }
     this.takes = session ? [
       { take: 1, start_ms: Date.now() - 26 * 3600e3, length: 48000 * 754, sample_rate: 48000, tracks: 7, recording: false, recovered: false },
       { take: 2, start_ms: Date.now() - 25 * 3600e3, length: 48000 * (11 * 3600 + 1834), sample_rate: 48000, tracks: 8, recording: false, recovered: true },
@@ -192,7 +198,7 @@ export class MockServer {
     const f = this.ops[m.op];
     if (!f) return fail("unknown_op", `unknown op "${m.op}"`);
     try {
-      const trackHistory = this.state.session.open && /^(track\.|bus\.|midi\.unmap$|engine\.set$|param$|insert_)/.test(m.op);
+      const trackHistory = this.state.session.open && /^(track\.|bus\.|group[_.]|midi\.unmap$|engine\.set$|param$|insert_)/.test(m.op);
       const before = trackHistory ? this.#sessionSnapshot() : null;
       const extra = f.call(this, m, sock) || {};
       // a knob of an insert turned again and again by one page is one step of the history
@@ -335,7 +341,7 @@ export class MockServer {
     }
     if (this.tr.state === "recording") this.freeBytes -= dt * e.sample_rate * 3 * this.state.tracks.filter((x) => x.arm).length;
     const { tracks, buses, master } = this.state, gain = (db) => (db <= -60 ? 0 : Math.pow(10, db / 20));
-    const levels = new Int16Array(4 * tracks.length + 2 * buses.length + 2), busSum = buses.map(() => 0);
+    const levels = new Int16Array(4 * tracks.length + 2 * buses.length + 2), busSum = new Map(buses.map((b) => [b.id, 0]));
     const heard = tracks.map((x) => this.#heard(x)), solo = heard.some((x) => x.solo);
     let sum = 0, k = 0;
     heard.forEach((s, i) => {
@@ -347,11 +353,14 @@ export class MockServer {
       levels[k++] = s.channels === 2 ? peakToLevel(amp * 0.85) : peakToLevel(0);
       levels[k++] = peakToLevel(out * Math.cos(th));
       levels[k++] = peakToLevel(out * Math.sin(th));
-      if (s.to_master) sum += out * out;
-      s.sends.forEach((d, j) => { busSum[j] += ((on ? amp : 0) * (d.pre ? 1 : gain(s.gain)) * gain(d.level)) ** 2; });
+      // the main output: into its group, or the master
+      const g = groupOf(s);
+      if (s.to_master && busSum.has(g) && isGroup(buses.find((b) => b.id === g))) busSum.set(g, busSum.get(g) + out * out);
+      else if (s.to_master) sum += out * out;
+      for (const d of s.sends) if (busSum.has(d.bus)) busSum.set(d.bus, busSum.get(d.bus) + ((on ? amp : 0) * (d.pre ? 1 : gain(s.gain)) * gain(d.level)) ** 2);
     });
-    buses.forEach((b, j) => {
-      const out = b.mute || (buses.some((x) => x.solo) && !b.solo) ? 0 : Math.sqrt(busSum[j]) * gain(b.gain);
+    buses.forEach((b) => {
+      const out = b.mute || (buses.some((x) => x.solo) && !b.solo) ? 0 : Math.sqrt(busSum.get(b.id)) * gain(b.gain);
       sum += out * out;
       levels[k++] = peakToLevel(out * 0.7);
       levels[k++] = peakToLevel(out * 0.66);
@@ -382,6 +391,7 @@ export class MockServer {
     let put, now;
     if (p === "send" || p === "send_pre") {
       if (target.t !== "track") throw new Fail("invalid", `a ${target.t} has no ${p}`);
+      if (isGroup(this.state.buses.find((b) => b.id === target.bus))) throw new Fail("invalid", "nothing sends to a group");
       const d = strip.sends.find((x) => x.bus === target.bus);
       if (!d) throw new Fail("not_found", `no bus with id ${target.bus}`);
       now = p === "send" ? d.level : Number(d.pre);
@@ -421,20 +431,43 @@ export class MockServer {
 
   // ---- model
 
-  #sendsOf() { return this.state.buses.map((b) => ({ bus: b.id, level: -60, pre: false })); }
+  // A track sends to every bus but the groups; its main output feeds its group (`group_id`) or the master.
+  #sendsOf() { return this.state.buses.filter((b) => !isGroup(b)).map((b) => ({ bus: b.id, level: -60, pre: false })); }
   #addTrack(name, channels, input) {
     const t = {
       id: this.nextId++, name: name || `Track ${this.state.tracks.length + 1}`, channels, input: input || { device: "", channel: 0 },
-      gain: 0, pan: 0, mute: false, solo: false, arm: true, to_master: true, source: "live", sends: this.#sendsOf(), inserts: noInserts(),
+      gain: 0, pan: 0, mute: false, solo: false, arm: true, to_master: true, source: "live", group_id: 0, sends: this.#sendsOf(), inserts: noInserts(),
     };
     this.state.tracks.push(t);
     return t;
   }
   #addBus(name) {
-    const b = { id: this.nextId++, name: name || `Bus ${this.state.buses.length + 1}`, gain: 0, pan: 0, mute: false, solo: false, inserts: noInserts() };
+    const b = { id: this.nextId++, name: name || `Bus ${this.state.buses.length + 1}`, role: "return", gain: 0, pan: 0, mute: false, solo: false, inserts: noInserts() };
     this.state.buses.push(b);
     for (const t of this.state.tracks) t.sends.push({ bus: b.id, level: -60, pre: false });
     return b;
+  }
+  // A group (group_model.js, PROTOCOL.md 5.2.1) is a bus with the role "group" that nothing sends
+  // to; it shares the buses' limit, ids and meter levels.  Its tracks name it in `group_id`.
+  #addGroup(name) {
+    const n = this.state.buses.filter(isGroup).length + 1, b = this.#addBus(name || `Group ${n}`);
+    b.role = "group";
+    for (const t of this.state.tracks) t.sends = t.sends.filter((d) => d.bus !== b.id);
+    return b;
+  }
+  #groupFor(id) {
+    const g = this.state.buses.find((b) => b.id === id);
+    if (!g) throw new Fail("not_found", `no group with id ${id}`);
+    if (!isGroup(g)) throw new Fail("invalid", `bus ${id} is not a group`);
+    return g;
+  }
+  // "tracks" of the group ops: an array of the ids of tracks that are there (as breadmixd checks it)
+  #trackList(m, optional) {
+    if (m.tracks === undefined && optional) return [];
+    if (!Array.isArray(m.tracks) || m.tracks.some((id) => !Number.isInteger(id))) throw new Fail("bad_request", "\"tracks\" must be an array of track ids");
+    if (m.tracks.length > DEFAULT_LIMITS.tracks) throw new Fail("invalid", `"tracks" names more than ${DEFAULT_LIMITS.tracks} tracks`);
+    for (const id of m.tracks) if (!this.state.tracks.some((t) => t.id === id)) throw new Fail("not_found", "one of the tracks is not there");
+    return m.tracks;
   }
   #forget(t, id) {
     const n = this.mappings.length;
@@ -553,11 +586,46 @@ export class MockServer {
     "bus.remove": (m) => {
       this.#noRec();
       this.state.buses.splice(this.#find("buses", m.id, "bus"), 1);
-      for (const t of this.state.tracks) t.sends = t.sends.filter((s) => s.bus !== m.id);
+      for (const t of this.state.tracks) { t.sends = t.sends.filter((s) => s.bus !== m.id); if (t.group_id === m.id) t.group_id = 0; }
       this.#changed();
       this.#forget("bus", m.id);
     },
     "bus.set": (m) => { this.#noRec(); this.state.buses[this.#find("buses", m.id, "bus")].name = m.name; this.#changed(); },
+    // PROTOCOL.md 5.2.1; bus.set and bus.remove work on a group as well
+    "group_create": (m) => {
+      this.#noRec();
+      const ids = this.#trackList(m, true);
+      if (m.name !== undefined && typeof m.name !== "string") throw new Fail("bad_request", "\"name\" must be a string");
+      if (this.state.buses.length >= DEFAULT_LIMITS.buses) throw new Fail("full", `no more groups or buses (${DEFAULT_LIMITS.buses} in all)`);
+      const g = this.#addGroup(m.name?.slice(0, 47));
+      for (const t of this.state.tracks) if (ids.includes(t.id)) t.group_id = g.id;
+      this.#changed();
+      return { id: g.id };
+    },
+    "group_assign": (m) => {
+      this.#noRec();
+      if (m.group_id === undefined) throw new Fail("bad_request", "\"group_id\" is missing");
+      if (m.group_id !== null && !(Number.isInteger(m.group_id) && m.group_id >= 0)) throw new Fail("bad_request", "\"group_id\" must be an id");
+      const g = m.group_id ?? 0;
+      if (g) this.#groupFor(g);
+      const ids = this.#trackList(m, false);
+      let moved = 0;
+      for (const t of this.state.tracks) if (ids.includes(t.id) && t.group_id !== g) { t.group_id = g; moved++; }
+      if (moved) this.#changed();
+    },
+    "group_set": (m) => {
+      this.#noRec();
+      if (typeof m.name !== "string") throw new Fail("bad_request", "\"name\" is missing");
+      if (!m.name) throw new Fail("invalid", "a name must not be empty");
+      this.#groupFor(m.id).name = m.name.slice(0, 47);
+      this.#changed();
+    },
+    "group_remove": (m) => { this.#groupFor(m.id); this.ops["bus.remove"].call(this, m); },
+    // spelt like the other ops as well
+    "group.create": (m) => this.ops.group_create(m),
+    "group.assign": (m) => this.ops.group_assign(m),
+    "group.set": (m) => this.ops.group_set(m),
+    "group.remove": (m) => this.ops.group_remove(m),
 
     "devices.get": (m, c) => { this.#send(c, { op: "devices", audio: CARDS, midi: PORTS }); },
     "engine.set": (m) => {

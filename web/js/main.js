@@ -11,6 +11,7 @@ import { Store } from "./store.js";
 import { Transport } from "./transport.js";
 import { keyTarget, paramKey } from "./protocol.js";
 import { fmtTime } from "./levels.js";
+import { Groups } from "./groups.js";
 import { $, closePopover, confirmBox, menu, setText, toast } from "./ui.js";
 
 const query = new URLSearchParams(location.search);
@@ -40,6 +41,8 @@ const app = {
     app.views.show("mixer");                                           // faders and knobs are there
     const n = document.querySelector(`[data-map="${CSS.escape(key)}"]`);
     if (!n) return;
+    const hidden = n.closest(".strip.member[hidden]");                 // in a group that hides its tracks: show them
+    if (hidden) app.groups.setOpen(Number(hidden.dataset.group), true);
     n.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
     n.focus({ preventScroll: true });
     n.classList.add("flash");
@@ -136,7 +139,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
     else if (document.body.classList.contains("drawer") && app.panel.isOpen) app.panel.open(false);
-    else if (app.fx.isOpen && app.views.current === "mixer") app.fx.close();
+    else if (app.fx.isOpen && (app.views.current === "mixer" || app.arrange.sel.empty)) app.fx.close();   // in the arrangement after its selection
   }
   // T: LIVE / TAKE.  Tab (or V) switches between the mixer and the arrangement in a take and while recording;
   // in LIVE, which is the mixer only, Tab does nothing.  In a field, a dialog or a menu Tab stays the way from
@@ -225,7 +228,7 @@ function onMessage(r, m) {
       const only = shape === shapeSeen && inserts !== insertsSeen && mixer.strips.size > 0;
       shapeSeen = shape;
       insertsSeen = inserts;
-      if (only) { mixer.inserts(); app.fx.update(); break; }
+      if (only) { mixer.inserts(); app.fx.update(); arrange.inserts(); break; }
       mixer.update(m);
       app.fx.update();
       arrange.update(m);
@@ -270,7 +273,7 @@ async function boot() {
   if (query.get("mock") === "1") {                                     // the only place that knows about the test aid
     const { MockServer } = await import("./mock.js");
     const num = (k, d) => (query.has(k) ? Number(query.get(k)) : d);
-    app.mock = new MockServer({ tracks: num("tracks", 8), buses: num("buses", 2), session: num("session", 1) === 1, engine: num("engine", 1) === 1 });
+    app.mock = new MockServer({ tracks: num("tracks", 8), buses: num("buses", 2), groups: num("groups", 0), session: num("session", 1) === 1, engine: num("engine", 1) === 1 });
     connect = () => app.mock.socket();
     app.fetch = (path, init) => app.mock.fetch(path, init);
     $("mockTag").hidden = false;
@@ -295,6 +298,8 @@ async function boot() {
   app.modes = new Modes(app);
   $("addTrack").onclick = () => app.run("track.add", { channels: 1 }, "Add track");
   $("addBus").onclick = () => app.run("bus.add", {}, "Add bus");
+  app.groups = new Groups(app);
+  $("addGroup").onclick = () => app.groups.create();
   // mute and solo of this page change what is dimmed too
   const set = app.controls.set.bind(app.controls);
   app.controls.set = (key, v, from) => { set(key, v, from); if (app.store.mode === "take") app.modes.update(); if (key.endsWith(":mute") || key.endsWith(":solo")) { app.mixer.solo(); app.arrange.dirty = true; } };

@@ -100,7 +100,7 @@ default. You can also click the number and type a value.
 | M | mute: the track and all its sends are silent |
 | S | solo |
 | R | record arm: the next take records this track. On for new tracks. |
-| MST | the track goes to the master directly, besides its sends. On by default. Switch it off to hear the track only through buses. |
+| MST | the track goes to the master directly, besides its sends. On by default. Switch it off to hear the track only through buses. In a group it reads **GRP**: the track goes to its group instead of the master. |
 | Pan | the knob; MST sits beside it. On a stereo track this is a balance. |
 | Level | the fader, from −60 dB to +12 dB. The bottom means off. |
 
@@ -114,6 +114,29 @@ track, and the letters after it move up.
 A send starts switched off. It is after the fader (post). Click its letter to make
 it pre-fader (the letter turns amber): then the track's fader does not change what
 the bus gets. Mute silences both kinds.
+
+**Groups.** A group gathers tracks on one strip of its own, with a bus's fader,
+balance, M, S and inserts. Its tracks go to the group instead of the master (their
+sends stay as they are), and the group goes to the master. A track is in one group
+at most, and a group is never in another group.
+
+```
+track ──> fader ──> pan ──> group ──> master        (a track in a group)
+```
+
+- **+ Group** (after + Track), or **New group with this track…** in a track's menu
+  (click its name), opens a dialog: a name and a box for each track. In the
+  arrangement view, right-click a selection: **Group these tracks…**.
+- The group's strip stands where its first track is, and all its tracks follow it,
+  under one bracket and a step in. Moving a track (its menu, or dragging its name)
+  keeps it in its group, or moves it past a whole group.
+- The button with the number on the group's strip hides and shows its tracks. That is
+  this page only: nothing is heard differently, and the browser remembers it.
+- A track's menu has **Into group …** and **Out of group …**; the group's menu (click
+  its name) has **Tracks…** (tick the tracks it has), **Rename…** and **Ungroup…**.
+  Ungrouping sends its tracks back to the master as they are; the group's fader,
+  inserts and MIDI mappings go with it. Nothing recorded is deleted.
+- Groups and buses together can be 8. Groups cannot be changed while recording.
 
 **Master.** The sum of all tracks and buses. It goes to two outputs of the clock
 master card: choose them on the Audio tab ("Master out L" and "Master out R").
@@ -151,7 +174,9 @@ when it plays.
   windows less than 860 pixels tall). Folded, the slots are four small marks:
   amber = an effect works there, outlined = bypassed, dashed = empty.
 - Click a slot (or press Enter on it) to open the insert editor at the bottom of
-  the mixer. On a phone or a window less than 560 pixels tall it covers the
+  the mixer. In the arrangement view, **FX** in the header of a group, a bus or
+  the master opens it under the lanes, at the strip's first effect (lit when the
+  strip has one); FX again closes it. On a phone or a window less than 560 pixels tall it covers the
   mixer, with a back arrow. Drag its top edge to make it taller. Esc or **×**
   closes it; the buttons **1** to **4** in its header go to the strip's other
   slots.
@@ -209,7 +234,14 @@ waveform. The mixer view has no choice of take: it shows the session's strips, w
 the selected take.
 Play plays the selected take in both views.
 
-Each lane's header has the same M, S and R as the mixer, and meters.
+Each lane's header has the same M, S and R as the mixer, and meters. The headers of
+groups, buses and the master have **FX**: their inserts in the editor under the lanes
+([section 2](#2-the-mixer), insert effects), without going to the mixer.
+
+A group is shown as in the mixer: its header, then its tracks, set in, each with its
+own waveform. The group's own lane has no clips; its arrow shows the group's
+automation lanes (its level, balance, M and S), and the button with the number hides
+and shows its tracks here and in the mixer.
 
 | To | Do |
 |---|---|

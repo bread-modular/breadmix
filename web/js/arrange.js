@@ -8,6 +8,7 @@ import { clamp, fmtTime } from "./levels.js";
 import { spec } from "./controls.js";
 import { drag } from "./drag.js";
 import { keyTarget, paramKey } from "./protocol.js";
+import { isGroup, layout, meterOffsets, sendBuses } from "./group_model.js";
 import { PEAK_STATE, TileStore } from "./tiles.js";
 import { AUTO_MIN_K, MAX_K, TILE, Window, autoColumns, clipsOf, levelFor, loopDragged, loopHit, sampleLine, snapTo, ticks, waveColumns } from "./timeline.js";
 import { Raster, mix, pixel } from "./raster.js";
@@ -63,23 +64,32 @@ export class Views {
 // ---- one strip's header, in the fixed column
 
 class Head {
-  constructor(view, kind, id, model) {
+  // group: a group's header (group_model.js): a bus's lanes, and the button that shows its tracks
+  constructor(view, kind, id, model, group = false) {
     this.view = view;
     this.app = view.app;
     this.kind = kind;
     this.id = id;
+    this.group = group;
     this.key = `${kind}:${id}`;
     this.parts = [];
     this.lanes = new Map();                          // param key -> { node, h }
-    this.root = el("div", `ahead ${kind}`);
+    this.root = el("div", `ahead ${kind}${group ? " group" : ""}`);
+    this.root.id = `ahead-${group ? "group" : kind}-${id}`;
     this.name = el("span", "aname");
-    this.fold = btn("afold", "", () => view.toggleLanes(this.key), "Show or hide the automation lanes");
+    this.fold = btn("afold", "", () => view.toggleLanes(this.key), group ? "Show or hide the group's own automation lanes" : "Show or hide the automation lanes");
     const top = el("div", "arow", this.fold, this.name), row = el("div", "arow abtns");
+    if (group) { this.disc = this.app.groups.disclosure(); top.append(this.disc.node); }
     const { controls } = this.app, put = (c) => { this.parts.push(c); row.append(c.node); };
     put(controls.toggle(this.k("mute"), "mb off", "M", "Mute"));
     if (kind !== "master") put(controls.toggle(this.k("solo"), "mb solo", "S", "Solo"));
     if (kind === "track") {
       put(controls.toggle(this.k("arm"), "mb arm", "R", "Record arm: the next take records this track"));
+    } else {
+      // a bus's, a group's, the master's inserts: the editor under the view (inserts.js), without the mixer
+      this.fx = btn("mb fxb", "FX", (e) => view.openFx(this, e.detail === 0));
+      this.fx.setAttribute("aria-controls", "fxEditor");
+      row.append(this.fx);
     }
     this.main = el("div", "amain", top, row);
     this.meterBox = el("div", "ameter");
@@ -91,6 +101,18 @@ class Head {
     this.setModel(model);
   }
   k(p, bus) { return paramKey({ t: this.kind, id: this.id, p, bus }); }
+
+  // A track's header in a group or not; hidden while its group hides its tracks.
+  inGroup(g, open = true) {
+    this.root.classList.toggle("member", !!g);
+    this.root.hidden = !!g && !open;
+    this.root.setAttribute("aria-label", g ? `${this.model.name}, in group ${g.name}` : this.model.name);
+  }
+  // A group's header: the button that shows its tracks.
+  showMembers(members, heads) {
+    this.disc.show(this.model, members, heads.map((h) => h.root.id));
+    this.root.setAttribute("aria-label", `Group ${this.model.name}`);
+  }
 
   setModel(m) {
     this.model = m;
@@ -107,6 +129,20 @@ class Head {
       this.meterBox.replaceChildren(...(input ? [input.node] : []), out.node);
       if (this.meterBox.isConnected) this.meters.resize();
     }
+  }
+
+  // FX: the strip's effects in its title, lit if it has one; pressed while the editor shows the strip.
+  fxShow(open) {
+    if (!this.fx) return;
+    const { store } = this.app, names = [];
+    for (let i = 0; i < store.limits.inserts; i++) {
+      const x = store.insert(this.kind, this.id, i);
+      if (x) names.push(`${store.fx.get(x.type)?.label ?? x.type}${x.bypass ? " (bypassed)" : ""}`);
+    }
+    this.fx.classList.toggle("used", names.length > 0);
+    this.fx.setAttribute("aria-expanded", open);
+    this.fx.setAttribute("aria-label", `Inserts of ${this.model.name}`);
+    setTitle(this.fx, `${this.model.name}: ${names.length ? names.join(", ") : "no insert effects"}. ${open ? "Click to close the insert editor" : "Click to edit the inserts below"}`);
   }
 
   #gripDrag() {
@@ -278,6 +314,7 @@ export class Arrange {
   // Called when the view is switched to.
   shown() {
     this.visible = !this.root.hidden;
+    this.fxFocus = false;
     if (!this.visible) return;
     this.resize();
     this.refresh();
@@ -418,19 +455,61 @@ export class Arrange {
   update(state) {
     if (!this.visible) return;
     const wanted = new Map();
-    const make = (kind, m) => {
-      const key = `${kind}:${m.id ?? 0}`;
+    const make = (kind, m, key = `${kind}:${m.id ?? 0}`) => {
       let h = this.heads.get(key);
-      if (!h) { h = new Head(this, kind, m.id ?? 0, m); this.heads.set(key, h); } else h.setModel(m);
+      if (!h) { h = new Head(this, kind, m.id ?? 0, m, key.startsWith("group:")); this.heads.set(key, h); } else h.setModel(m);
       wanted.set(key, h);
       return h;
     };
-    const order = [...state.tracks.map((t) => make("track", t)), ...state.buses.map((b) => make("bus", b)), make("master", { name: "Master", ...state.master })];
+    const tracks = new Map(state.tracks.map((t) => [t.id, make("track", t)]));
+    const buses = state.buses.map((b) => make("bus", b, isGroup(b) ? `group:${b.id}` : undefined)), master = make("master", { name: "Master", ...state.master });
     for (const [k, h] of this.heads) if (!wanted.has(k)) { h.destroy(); this.heads.delete(k); }
-    if (order.some((h, i) => this.headBox.children[i] !== h.root)) order.forEach((h) => this.headBox.append(h.root));
+    // as the mixer has them (layout A): a group's header, its tracks under it unless it hides them, the other tracks
+    // where they are.  The group's lane is its own automation's: it has no clips, its tracks have theirs.
+    const all = [], order = [], at = meterOffsets(state);
+    for (const it of layout(state)) {
+      if (it.track) { const h = tracks.get(it.track.id); h.inGroup(null); all.push(h); order.push(h); continue; }
+      const g = this.heads.get(`group:${it.group.id}`), open = this.app.groups?.isOpen(it.group.id) ?? true, members = it.members.map((t) => tracks.get(t.id));
+      for (const h of members) h.inGroup(it.group, open);
+      g.showMembers(it.members, members);
+      all.push(g, ...members);
+      order.push(g, ...(open ? members : []));
+    }
+    for (const h of [...buses.filter((h) => !h.group), master]) { all.push(h); order.push(h); }
+    for (const h of all) h.at = at.get(`${h.kind}:${h.id}`);
+    if (all.some((h, i) => this.headBox.children[i] !== h.root)) all.forEach((h) => this.headBox.append(h.root));
     this.order = order;
     this.#rows();
     this.app.controls.tagAll();
+    this.inserts();
+  }
+
+  // ---- the insert editor (inserts.js) under the view, for a header's FX
+
+  #fxShown() { const { fx } = this.app; return fx?.isOpen && fx.sel ? `${fx.sel.t}:${fx.sel.id}` : ""; }
+  // The strip's first slot with an effect, or its first; FX again closes the editor.
+  openFx(head, focus) {
+    const { fx, store } = this.app;
+    if (this.#fxShown() === head.key) { fx.close(); return; }
+    const used = Array.from({ length: store.limits.inserts }, (_, i) => i).find((i) => store.insert(head.kind, head.id, i));
+    fx.open({ t: head.kind, id: head.id, slot: used ?? 0 }, { focus });
+    this.#fxMark();
+  }
+  // After a state: a change of the inserts alone comes here only (main.js).
+  inserts() { this.fxOn = this.#fxShown(); for (const h of this.heads.values()) h.fxShow(this.fxOn === h.key); }
+  // Every frame: the editor opens and closes, and shows another strip, from either view.  Closed from inside
+  // it, the focus comes back to FX (inserts.js gives it to the slot in the mixer, hidden here).
+  #fxMark() {
+    const on = this.#fxShown(), before = this.fxOn;
+    if (on) this.fxFocus = this.app.fx.root.contains(document.activeElement);
+    if (on === before) return;
+    this.fxOn = on;
+    for (const h of this.heads.values()) if (h.fx) h.fxShow(on === h.key);
+    const a = document.activeElement;
+    if (!on && this.fxFocus && (!a || a === document.body || !a.getClientRects().length)) {
+      [...this.heads.values()].find((h) => h.fx && h.key === before)?.fx.focus({ preventScroll: true });
+    }
+    this.fxFocus = false;
   }
 
   // buses and the master have no clips: a low lane is enough until somebody wants more
@@ -450,7 +529,7 @@ export class Arrange {
   // Every parameter of a strip the log can hold, in the mixer's order.
   params(head) {
     const s = this.app.store.state, out = [{ p: "gain" }];
-    if (head.kind === "track") for (const b of s.buses) out.push({ p: "send", bus: b.id, label: `Send ${b.name}` });
+    if (head.kind === "track") for (const b of sendBuses(s)) out.push({ p: "send", bus: b.id, label: `Send ${b.name}` });
     if (head.kind !== "master") out.push({ p: "pan" });
     out.push({ p: "mute" });
     if (head.kind !== "master") out.push({ p: "solo" });
@@ -469,7 +548,7 @@ export class Arrange {
     this.#rows();
     this.#saveSoon();
   }
-  allLanes(on) { this.saved.open = on ? [...this.heads.keys()] : []; this.#rows(); this.#saveSoon(); }
+  allLanes(on) { this.saved.open = on ? [...this.heads.values()].map((h) => h.key) : []; this.#rows(); this.#saveSoon(); }
 
   // The vertical layout: rows top to bottom.
   #rows() {
@@ -492,10 +571,11 @@ export class Arrange {
   }
 
   laneMenu(at, head) {
-    const t = this.take, has = head.kind === "track" && t?.tracks.some((x) => x.id === head.id);
+    const t = this.take, has = head.kind === "track" && t?.tracks.some((x) => x.id === head.id), { groups } = this.app;
     menu(at, [
       head.model.name,
       has && [`Delete from take ${t.take}`, () => { this.sel.track(head.id); this.sel.remove(); }, { danger: true, disabled: this.app.store.transport.state === "recording" }],
+      ...(head.group ? groups.groupItems(head.id) : head.kind === "track" ? groups.trackItems(head.id) : []),
       ...this.params(head).map((l) => {
         const on = this.shownLanes(head).some((x) => x.key === l.key), n = this.moves(l.key);
         return [`${on ? "● " : "○ "}${l.label}${n ? ` (${n} changes)` : ""}`, () => { this.saved.show[l.key] = !on; if (!this.saved.open.includes(head.key)) this.saved.open.push(head.key); this.#rows(); this.#saveSoon(); }];
@@ -743,8 +823,7 @@ export class Arrange {
     if (!this.visible || !this.order) return;
     const now = performance.now();
     this.lastFrame = now;
-    let at = 0;
-    for (const h of this.order) { h.meters.push(f.levels, at, now); at += h.kind === "track" ? 4 : 2; }
+    for (const h of this.order) if (h.at !== undefined) h.meters.push(f.levels, h.at, now);
   }
 
   // ---- every animation frame
@@ -753,6 +832,7 @@ export class Arrange {
     if (!this.visible || !this.raster) return;
     const live = now - this.lastFrame < METER_NO_DATA_MS;
     for (const h of this.heads.values()) h.meters.tick(now, dt, live);
+    this.#fxMark();
     const t = this.app.store.transport, moving = t.state !== "stopped", total = this.total();
     if (moving && this.saved.follow) this.followNow(false);
     const p = this.playhead(), x = p ? this.win.x(p.frame) : -1;

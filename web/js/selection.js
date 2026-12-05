@@ -108,6 +108,8 @@ export class Selection {
       ["Redo", () => this.step("take.redo"), { disabled: $("arrRedo").disabled }],
       ["Select everything", () => this.all()],
       ["Loop this (Ctrl + L)", () => this.view.loopSelection(), { disabled: !this.view.loopFree || !ids.length }],
+      // the tracks, not the stretch of time: a group is the mixer's
+      ids.length && ["Group these tracks…", () => this.app.groups.create(ids), { disabled: this.app.store.transport.state === "recording" || this.app.groups.full }],
     ]);
   }
 
