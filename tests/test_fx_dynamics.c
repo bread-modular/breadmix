@@ -608,6 +608,65 @@ BM_TEST(glue_soft_clip_bounds_the_output)
     free(x);
 }
 
+/* Compare meter taps and the actual audio against an unmetered twin. */
+BM_TEST(metered_processing_keeps_audio_and_reports_the_applied_gain)
+{
+    const uint32_t rates[] = { 44100, 48000, 96000, 192000 };
+    const char *const types[] = { "compressor", "limiter", "glue" };
+    for (uint32_t t = 0; t < BM_ARRAY_LEN(types); t++) {
+        for (uint32_t r = 0; r < BM_ARRAY_LEN(rates); r++) {
+            bm_processor *a = fxt_make(types[t], rates[r], 2);
+            bm_processor *b = fxt_make(types[t], rates[r], 2);
+            BM_REQUIRE(a && b && a->vt->process_metered);
+            if (t == 1) {
+                fxt_set(a, "drive", 12); fxt_set(b, "drive", 12);
+                fxt_set(a, "ceiling", -2); fxt_set(b, "ceiling", -2);
+            }
+            a->vt->reset(a);
+            b->vt->reset(b);
+            const uint32_t latency = a->vt->latency_frames(a);
+            float last_gain = 1.0f;
+            bool measured = false, released = false;
+            for (uint32_t i = 0; i < rates[r] / 2; i++) {
+                /* Single-frame transient, then a sustained step, then a quiet
+                 * nonzero probe that reveals the gain throughout release. */
+                const bool loud = i == 13 || (i >= rates[r] / 50 && i < rates[r] / 5);
+                const bool delayed_loud = i >= latency && (i - latency == 13 ||
+                     (i - latency >= rates[r] / 50 && i - latency < rates[r] / 5));
+                const float amp = loud ? 0.8f : 0.02f;
+                float l = t == 0 ? 0.08f : amp, rr = -0.5f * l;
+                const float input = l;
+                float u = l, v = rr;
+                float *const metered[2] = { &l, &rr }, *const plain[2] = { &u, &v };
+                const float key[2] = { 0.01f, amp };
+                const float *const detector[2] = { key, key + 1 };
+                bm_dynamics_meter m;
+                a->vt->process_metered(a, metered, 2, t == 0 ? detector : NULL, t == 0 ? 2 : 0, 1, &m);
+                if (t == 0) b->vt->process_keyed(b, plain, 2, detector, 2, 1);
+                else b->vt->process(b, plain, 2, 1);
+                BM_CHECK(l == u && rr == v);
+                BM_CHECK(m.input == input && m.output == fabsf(l));
+                if (t == 0) {
+                    BM_CHECK(m.detector == amp);
+                    BM_CHECK_NEAR(m.min_gain, l / input, 2e-7);
+                } else if (t == 1) {
+                    const float drive = powf(10.0f, 12.0f / 20.0f);
+                    BM_CHECK(fabsf(l) <= powf(10.0f, -2.0f / 20.0f) + 1e-6f);
+                    if (i >= latency)
+                        BM_CHECK_NEAR(m.min_gain, l / (drive * (delayed_loud ? 0.8f : 0.02f)), 2e-6);
+                } else {
+                    BM_CHECK(isfinite(m.detector) && m.detector > 0.0f);
+                }
+                if (i == rates[r] / 6) { measured = m.min_gain < 0.8f; last_gain = m.min_gain; }
+                if (i == rates[r] / 2 - 1) released = m.min_gain > last_gain;
+            }
+            BM_CHECK(measured && released);
+            fxt_free(a);
+            fxt_free(b);
+        }
+    }
+}
+
 BM_TEST_MAIN("fx_dynamics",
     BM_CASE(multiband_bands_add_up_flat),
     BM_CASE(multiband_each_band_is_keyed_by_itself),
@@ -616,6 +675,7 @@ BM_TEST_MAIN("fx_dynamics",
     BM_CASE(multiband_split_moves_a_tone_between_bands),
     BM_CASE(multiband_solo_band_gain_and_switch),
     BM_CASE(multiband_attack_and_release_are_per_band),
+    BM_CASE(metered_processing_keeps_audio_and_reports_the_applied_gain),
     BM_CASE(compressor_defaults_are_a_fully_wet_compressor),
     BM_CASE(compressor_static_curve),
     BM_CASE(compressor_makeup_is_a_gain_on_the_compressed_signal),

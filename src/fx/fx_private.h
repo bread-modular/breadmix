@@ -71,6 +71,7 @@ struct fx_base {
      * io itself (no key).  Set by fx_process / fx_process_keyed. */
     const float      *key[FX_MAX_CH];
     uint32_t          key_ch;
+    bm_dynamics_meter *meter;    /* only during a metered process call */
 };
 
 /* Every device's create function. */
@@ -102,12 +103,28 @@ void     fx_set_param(bm_processor *p, uint32_t param, float value);
 uint32_t fx_latency(bm_processor *p);
 void     fx_destroy(bm_processor *p);
 
-/* A vtable of the shared functions. */
-#define FX_VTBL(name) { name, fx_prepare, fx_reset, fx_process, fx_set_param, fx_latency, fx_destroy, NULL }
-/* The same for a device whose detector can listen to an external side-chain
- * (bm_fx_sidechain): its run() reads the detector through fx_det. */
-#define FX_VTBL_KEYED(name) \
-    { name, fx_prepare, fx_reset, fx_process, fx_set_param, fx_latency, fx_destroy, fx_process_keyed }
+void fx_process_metered(bm_processor *p, bm_sample_t *const *io, uint32_t channels,
+                        const bm_sample_t *const *key, uint32_t key_channels,
+                        uint32_t nframes, bm_dynamics_meter *out);
+
+/* Two optional capabilities, independent of one another. */
+#define FX_VTBL_CAPS(name, keyed, metered) \
+    { name, fx_prepare, fx_reset, fx_process, fx_set_param, fx_latency, fx_destroy, keyed, metered }
+#define FX_VTBL(name) FX_VTBL_CAPS(name, NULL, NULL)
+#define FX_VTBL_KEYED(name) FX_VTBL_CAPS(name, fx_process_keyed, NULL)
+#define FX_VTBL_METERED(name) FX_VTBL_CAPS(name, NULL, fx_process_metered)
+#define FX_VTBL_KEYED_METERED(name) FX_VTBL_CAPS(name, fx_process_keyed, fx_process_metered)
+
+/* RT peak. NaN samples do not contribute; finite conversion belongs to the
+ * wire encoder, not to the audio path. */
+static inline float fx_peak(const float *x, uint32_t n, float peak)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        const float v = fabsf(x[i]);
+        if (v > peak) peak = v;
+    }
+    return peak;
+}
 
 /* RT, in run() of a device with a side-chain input: how many channels its
  * detector reads, and channel c of them: the key while there is one, else

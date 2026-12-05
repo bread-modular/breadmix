@@ -128,6 +128,10 @@ typedef enum bm_ctl_type {
      */
     BM_CTL_INSERT_KEY = 9,
 
+    /* Meter watch: aux = watch index; strip_kind/strip/index = target;
+     * data.u64 = stream cookie (0 disables the watch). */
+    BM_CTL_INSERT_WATCH = 10,
+
     /*
      * Start recording at the next block (take frame 0 = its first frame).
      * The recorder has been started on the control side before this is

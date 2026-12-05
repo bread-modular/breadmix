@@ -1079,7 +1079,7 @@ static int get_insert_slot(cmd *k, uint32_t *slot)
     rc = get_int(k, k->msg, "slot", 0, BM_MAX_INSERTS - 1, &v);
     if (rc == BM_ERR_INVALID)
         return explain(k, rc, "\"slot\" is from 0 to %d", BM_MAX_INSERTS - 1);
-    *slot = (uint32_t)v;
+    if (rc == BM_OK) *slot = (uint32_t)v;
     return rc;
 }
 
@@ -1115,6 +1115,37 @@ static int explain_insert(cmd *k, int rc, uint32_t slot, int64_t param)
     if (d && param >= (int64_t)d->n_params)
         return explain(k, rc, "\"%s\" has %u parameters, from 0", d->type, d->n_params);
     return rc;
+}
+
+static int cmd_insert_watch(cmd *k)
+{
+    int64_t seq;
+    int rc = get_int(k, k->msg, "seq", 1, UINT32_MAX, &seq);
+    if (rc != BM_OK) return rc;
+    const bm_json *strip = bm_json_get(k->msg, "strip");
+    if (strip && bm_json_typeof(strip) == BM_JSON_NULL) {
+        k->c->meter_watch = 0;
+        return BM_OK;
+    }
+    uint32_t slot = 0;
+    rc = get_insert_slot(k, &slot);
+    if (rc != BM_OK) return rc;
+    if (!k->c->meter_watch) {
+        uint32_t used = 0;
+        for (uint32_t i = 0; i < k->s->n_conns; i++) {
+            const bm_conn *c = k->s->conns[i];
+            if (c->meter_watch && !c->dead && !c->finishing) used |= 1u << (c->meter_watch - 1);
+        }
+        uint32_t w = 0;
+        while (w < BM_INSERT_METER_WATCHES && ((used >> w) & 1u)) w++;
+        if (w == BM_INSERT_METER_WATCHES) return BM_ERR_FULL;
+        k->c->meter_watch = w + 1;
+    }
+    k->c->meter_seq = (uint32_t)seq;
+    k->c->meter_req = (bm_insert_meter_request){ ((uint64_t)k->c->id << 32) | (uint32_t)seq,
+                                                k->kind, k->strip_id, slot };
+    k->c->meter_inactive_sent = false;
+    return BM_OK;
 }
 
 static int cmd_insert_set(cmd *k)
@@ -1284,6 +1315,7 @@ static const struct {
     { "session.clone", cmd_session_clone },
     { "session.close", cmd_session_close },
     { "insert_set", cmd_insert_set },
+    { "insert.watch", cmd_insert_watch },
     { "insert_bypass", cmd_insert_bypass },
     { "insert_param", cmd_insert_param },
     { "insert_sidechain", cmd_insert_sidechain },

@@ -197,7 +197,7 @@ static inline void ti_destroy(bm_processor *bp)
 
 static const bm_processor_vtbl ti_vtbl = {
     "test-wrapper", ti_prepare, ti_reset, ti_process, ti_set_param, ti_latency, ti_destroy,
-    ti_process_keyed,
+    ti_process_keyed, NULL,
 };
 
 /* The factory: `user` is a ti_counts. */

@@ -644,6 +644,7 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
         break;
 
+    case BM_CTL_INSERT_WATCH:
     case BM_CTL_INSERT_BYPASS:
     case BM_CTL_INSERT_PARAM:
     case BM_CTL_TRACK_OUTPUT:          /* the mixer's alone */
@@ -933,6 +934,7 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
             memset(sn->track_out, 0, sizeof sn->track_out);
             memset(sn->bus_out, 0, sizeof sn->bus_out);
             memset(sn->master_out, 0, sizeof sn->master_out);
+            memset(sn->insert, 0, sizeof sn->insert);
         }
         sn->frame = blk->frame + n;
         sn->transport_state = e->state;

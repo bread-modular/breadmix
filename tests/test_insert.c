@@ -51,7 +51,7 @@ static void toy_destroy(bm_processor *p)
 
 static const bm_processor_vtbl k_toy_vtbl = {
     "toy-gain", toy_prepare, toy_reset, toy_process, toy_set_param, toy_latency, toy_destroy,
-    NULL,
+    NULL, NULL,
 };
 
 /* Adds a constant; only the mandatory callbacks. */
@@ -68,7 +68,7 @@ static void offset_process(bm_processor *p, bm_sample_t *const *io, uint32_t cha
 }
 
 static const bm_processor_vtbl k_offset_vtbl = {
-    "toy-offset", NULL, NULL, offset_process, NULL, NULL, NULL, NULL,
+    "toy-offset", NULL, NULL, offset_process, NULL, NULL, NULL, NULL, NULL,
 };
 
 BM_TEST(insert_chain_order_and_bypass)

@@ -173,6 +173,10 @@ static inline void consume(limiter *l, uint32_t j, uint32_t ch)
         float v = fabsf(l->x[c][j & mask]);
         if (v > a) a = v;
     }
+    if (l->b.meter) {
+        const float level = a * l->ceil[j & mask];
+        if (level > l->b.meter->detector) l->b.meter->detector = level;
+    }
     const float want = a > 1.0f ? 1.0f / a : 1.0f;
 
     while (l->head != l->tail && (int32_t)(j - l->dq_idx[l->head & mask]) > (int32_t)L) l->head++;
@@ -213,6 +217,7 @@ static void limiter_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n, u
         while ((int32_t)(pos - D + l->L - l->det) >= 0) consume(l, l->det++, ch);
         const float g = l->L ? (float)l->g_sum * (1.0f / ((float)l->L * GQ)) : l->g_rel;
 
+        if (b->meter && g < b->meter->min_gain) b->meter->min_gain = g;
         const uint32_t out = (pos - D) & mask;
         const float og = l->ceil[out];
         for (uint32_t c = 0; c < ch; c++) {
@@ -226,7 +231,7 @@ static void limiter_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n, u
 }
 
 static const fx_ops limiter_ops = { limiter_tick, limiter_run, limiter_clear, limiter_alloc, limiter_release };
-static const bm_processor_vtbl limiter_vt = FX_VTBL("limiter");
+static const bm_processor_vtbl limiter_vt = FX_VTBL_METERED("limiter");
 
 bm_processor *bm_fx_limiter_create(void)
 {

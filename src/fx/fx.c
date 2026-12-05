@@ -146,6 +146,21 @@ void fx_process_keyed(bm_processor *p, bm_sample_t *const *io, uint32_t channels
     fx_process_all((fx_base *)p, io, channels, key, key_channels, nframes);
 }
 
+void fx_process_metered(bm_processor *p, bm_sample_t *const *io, uint32_t channels,
+                        const bm_sample_t *const *key, uint32_t key_channels,
+                        uint32_t nframes, bm_dynamics_meter *out)
+{
+    fx_base *b = (fx_base *)p;
+    *out = (bm_dynamics_meter){ .min_gain = 1.0f };
+    if (!b->prepared || !io || channels == 0) return;
+    if (channels > FX_MAX_CH) channels = FX_MAX_CH;
+    for (uint32_t c = 0; c < channels; c++) out->input = fx_peak(io[c], nframes, out->input);
+    b->meter = out;
+    fx_process_all(b, io, channels, key, key_channels, nframes);
+    b->meter = NULL;
+    for (uint32_t c = 0; c < channels; c++) out->output = fx_peak(io[c], nframes, out->output);
+}
+
 void fx_set_param(bm_processor *p, uint32_t param, float value)
 {
     fx_base *b = (fx_base *)p;

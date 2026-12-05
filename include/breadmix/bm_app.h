@@ -610,6 +610,26 @@ int bm_app_poll(bm_app *app, bm_app_event *out, int max);
  * consumer. */
 bool bm_app_read_meters(bm_app *app, bm_meter_snapshot *out);
 
+typedef struct bm_insert_meter_request {
+    uint64_t selection;             /* consumer's selection identity; 0 = off */
+    bm_strip_kind kind;
+    uint32_t id, slot;
+} bm_insert_meter_request;
+
+typedef struct bm_insert_meter_stream {
+    uint64_t cookie;                /* 0 = unavailable; only accept matching snapshots */
+    const char *type;               /* stable builtin type name */
+    uint32_t rate;
+} bm_insert_meter_stream;
+
+/* Control, same single consumer as read_meters. Resolve watches by model
+ * id, and reconcile the RT watches. Repeat while consuming snapshots. 0
+ * cookies include pending changes that did not fit the control queue.
+ * Returns false if any change needs to be retried. */
+bool bm_app_watch_insert_meters(bm_app *app,
+                               const bm_insert_meter_request req[BM_INSERT_METER_WATCHES],
+                               bm_insert_meter_stream out[BM_INSERT_METER_WATCHES]);
+
 typedef struct bm_status {
     bool     engine_running;
     char     backend[16];

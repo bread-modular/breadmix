@@ -832,14 +832,15 @@ alive.
 
 If `hello.insert_meter` is `1`, a client can watch one insert at a time on
 its WebSocket. Send `{"op":"insert.watch","strip":"master","id":0,"slot":0,"seq":17}`
-with the normal command `rid` if desired. `strip`, `id` and zero-based `slot`
-are the same as for `insert.set` (`"bus"` for a group; master id defaults to 0).
+and expect the normal `ack` with that `seq`. `strip`, `id` and zero-based `slot`
+are the same as for `insert_set` (`"bus"` for a group; master id defaults to 0).
 Bounds come from `hello.limits.inserts`. `seq` is a client-chosen positive
 uint32; use a fresh value for each selection and ignore messages with old
 values. Send `{"op":"insert.watch","seq":18,"strip":null}` to stop, or just
 close the connection. Reconnects start unsubscribed. This is not a session edit.
 
-Example WebSocket text frame (only sent to its subscriber, about 30 Hz):
+Available for `compressor`, `limiter` and `glue`. Example WebSocket text
+frame (only sent to its subscriber, about 30 Hz):
 
 ```json
 {"op":"insert.meter","seq":17,"strip":"master","id":0,"slot":0,"active":true,"type":"limiter","frame":48000,"rate":48000,"stream":12,"input_db":-3,"output_db":-1,"detector_db":5,"gr_db":6}
@@ -855,7 +856,7 @@ Example WebSocket text frame (only sent to its subscriber, about 30 Hz):
   input or the track key (after that track's inserts, before fader and mute).
   A missing configured key is silence, not self. Limiter detector is its
   driven signal in full-scale units. Glue detector is its HPF/feedback
-  sensing level (peak of the RMS envelope).
+  sensing level after its side-chain gain cell (before threshold).
 - `gr_db` is positive attenuation: the maximum actual wet gain-cell
   reduction during this window, excluding makeup, drive and dry blend
   (not the difference between meter peaks). Compressor Mix at 0% reports

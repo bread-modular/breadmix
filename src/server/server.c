@@ -291,17 +291,60 @@ void bm_server_pump(bm_server *s)
  * Meters and status
  * --------------------------------------------------------------------- */
 
+/* Watches follow connections, not physical strip slots. Reconcile before
+ * reading the ring, so queued snapshots of any old selection are ignored. */
+static void sync_insert_watches(bm_server *s, bm_insert_meter_stream *stream)
+{
+    bm_insert_meter_request req[BM_INSERT_METER_WATCHES] = { 0 };
+    bool used = false;
+    for (uint32_t i = 0; i < s->n_conns; i++) {
+        const bm_conn *c = s->conns[i];
+        if (!is_client(c) || !c->meter_watch) continue;
+        req[c->meter_watch - 1] = c->meter_req;
+        used = true;
+    }
+    if (used || s->insert_watches_used) {
+        const bool synced = bm_app_watch_insert_meters(s->app, req, stream);
+        s->insert_watches_used = used || !synced;
+    }
+}
+
+static void send_insert_meter(bm_server *s, bm_conn *c, const bm_insert_meter_stream *stream,
+                              bool fresh)
+{
+    const bm_insert_meter_sample *sample = &s->meters.insert[c->meter_watch - 1];
+    const bool measured = fresh && stream->cookie && stream->cookie == sample->stream;
+    if (!measured && (stream->cookie || c->meter_inactive_sent)) return;
+    if (c->out_head || c->dead) return;
+    bm_msg_insert_meter(s, c, stream, measured ? &sample->meter : NULL);
+    bm_conn_send_json(s, c, (bm_topic){ BM_TOPIC_INSERT_METER, 0, 0, 0, 0 });
+    bm_conn_flush(s, c);
+    /* A live level may be dropped. Keep a single inactive notification
+     * if the socket filled just before it (no other meters are queued). */
+    if (measured) bm_conn_drop_unsent_meters(c, BM_TOPIC_INSERT_METER);
+    c->meter_inactive_sent = !measured;
+}
+
 static void send_meters(bm_server *s)
 {
     /* Always empty the ring; peaks of snapshots that are not sent one by
      * one go into the next frame. */
+    bm_insert_meter_stream stream[BM_INSERT_METER_WATCHES] = { 0 };
+    sync_insert_watches(s, stream);
     bm_meter_snapshot snap;
     while (bm_app_read_meters(s->app, &snap)) {
         if (s->meters_waiting) bm_meter_merge(&s->meters, &snap);
         else s->meters = snap;
         s->meters_waiting = true;
     }
-    if (!s->meters_waiting || s->now_ns < s->meters_due_ns) return;
+    if (!s->meters_waiting || s->now_ns < s->meters_due_ns) {
+        for (uint32_t i = 0; i < s->n_conns; i++) {
+            bm_conn *c = s->conns[i];
+            if (is_client(c) && c->meter_watch)
+                send_insert_meter(s, c, &stream[c->meter_watch - 1], false);
+        }
+        return;
+    }
 
     /* 30 a second on average: a late frame does not delay the next one, but
      * there is never more than one to catch up with. */
@@ -319,7 +362,8 @@ static void send_meters(bm_server *s)
         if (c->out_head || c->dead) continue;   /* not ready: skipped, not queued */
         bm_conn_send_ws(s, c, BM_WS_BINARY, (bm_topic){ BM_TOPIC_METERS, 0, 0, 0, 0 }, frame, len);
         bm_conn_flush(s, c);
-        bm_conn_drop_unsent_meters(c);
+        bm_conn_drop_unsent_meters(c, BM_TOPIC_METERS);
+        if (c->meter_watch) send_insert_meter(s, c, &stream[c->meter_watch - 1], true);
     }
 }
 
@@ -496,4 +540,6 @@ static void server_thread(void *arg)
         finish_round(s);
     }
     while (s->n_conns) bm_conn_destroy(s->conns[--s->n_conns]);
+    bm_insert_meter_stream stream[BM_INSERT_METER_WATCHES];
+    sync_insert_watches(s, stream);
 }

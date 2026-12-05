@@ -78,6 +78,7 @@ enum { ST_OFF = 0, ST_ON = 1, ST_CLOSING = 2 };
 /* Insert slots that can be keyed: those of the buses, then the master's. */
 #define KEY_MASTER0 (BM_MAX_BUSES * BM_MAX_INSERTS)
 #define KEY_SLOTS   (KEY_MASTER0 + BM_MAX_INSERTS)
+#define KEY_WORDS   ((KEY_SLOTS + 63u) / 64u)
 
 /* ------------------------------------------------------------------------
  * A smoothed gain coefficient
@@ -381,7 +382,7 @@ typedef struct track {
     coef     send[BM_MAX_BUSES][2];    /* source side -> bus side */
     bm_insert_chain chain;
     uint8_t  fx_ch[BM_MAX_INSERTS];    /* channels when the slot got its processor */
-    uint64_t key_dst;                  /* bit d: it keys insert slot d (KEY_*) */
+    uint64_t key_dst[KEY_WORDS];         /* bit d: it keys insert slot d (KEY_*) */
     meter    in[2], out[2];
 } track;
 
@@ -395,6 +396,13 @@ typedef struct bus {
     bm_insert_chain chain;
     meter   mt[2];
 } bus;
+
+typedef struct insert_watch {
+    const bm_insert_chain *chain;
+    uint32_t slot;
+    uint64_t stream;
+    bm_insert_meter_sample sample;
+} insert_watch;
 
 struct bm_mixer {
     bm_mixer_config cfg;
@@ -417,7 +425,7 @@ struct bm_mixer {
     /* side-chains, per keyable insert slot (KEY_*) */
     uint32_t key[KEY_SLOTS];           /* track slot, BM_KEY_SELF or BM_KEY_SILENT */
     uint8_t  key_ch[KEY_SLOTS];        /* channels in kbuf this segment */
-    uint64_t keyed;                    /* bit d: key[d] is not BM_KEY_SELF */
+    uint64_t keyed[KEY_WORDS];         /* bit d: key[d] is not BM_KEY_SELF */
 
     /* stamped changes waiting for their sample, in frame order */
     bm_ctl_msg  pend[BM_MIX_MAX_TIMED];
@@ -425,6 +433,8 @@ struct bm_mixer {
     uint64_t    pend_overflows;
     bm_frames_t next_frame;            /* first frame not processed yet */
 
+    insert_watch watch[BM_INSERT_METER_WATCHES];
+    uint32_t watching;                 /* bit i: watch i has a chain */
     uint64_t meter_frames;             /* since the last collect */
 
     /* scratch, block_frames samples each */
@@ -478,12 +488,45 @@ static bool track_fx_active(const track *t)
     return false;
 }
 
-static void track_fx_process(track *t, bm_sample_t *const *io, uint32_t n)
+/* The only metered processing call. Multiple viewers of the same slot
+ * share one DSP pass, but keep independent window/selection state. */
+static void run_insert(bm_mixer *m, const bm_insert_chain *chain, uint32_t slot,
+                       bm_processor *p, bm_sample_t *const *io, uint32_t ch,
+                       const bm_sample_t *const *key, uint32_t kch, uint32_t n)
+{
+    uint32_t matches = 0;
+    if (m->watching && p->vt->process_metered) {
+        for (uint32_t i = 0; i < BM_INSERT_METER_WATCHES; i++)
+            if (m->watch[i].chain == chain && m->watch[i].slot == slot) matches |= 1u << i;
+    }
+    if (!matches) {
+        if (kch) p->vt->process_keyed(p, io, ch, key, kch, n);
+        else p->vt->process(p, io, ch, n);
+        return;
+    }
+    bm_dynamics_meter sample;
+    p->vt->process_metered(p, io, ch, key, kch, n, &sample);
+    for (uint32_t i = 0; i < BM_INSERT_METER_WATCHES; i++) {
+        if (!(matches & (1u << i))) continue;
+        insert_watch *w = &m->watch[i];
+        bm_dynamics_meter *d = &w->sample.meter;
+        if (!w->sample.stream) *d = sample;
+        else {
+            if (sample.input > d->input) d->input = sample.input;
+            if (sample.output > d->output) d->output = sample.output;
+            if (sample.detector > d->detector) d->detector = sample.detector;
+            if (sample.min_gain < d->min_gain) d->min_gain = sample.min_gain;
+        }
+        w->sample.stream = w->stream;
+    }
+}
+
+static void track_fx_process(bm_mixer *m, track *t, bm_sample_t *const *io, uint32_t n)
 {
     for (uint32_t i = 0; i < BM_MAX_INSERTS; i++)
         if (track_fx_runs(t, i)) {
             bm_processor *p = t->chain.slot[i].proc;
-            p->vt->process(p, io, t->channels, n);
+            run_insert(m, &t->chain, i, p, io, t->channels, NULL, 0, n);
         }
 }
 
@@ -961,6 +1004,20 @@ static bm_insert_chain *chain_of(bm_mixer *m, const bm_ctl_msg *msg)
     }
 }
 
+/* Stop publishing under the old watch cookie before the audio path changes.
+ * The app queues a new watch after the edit. This also discards a partial
+ * window if the edit landed after the server last reconciled its watches. */
+static void watch_invalidate(bm_mixer *m, const bm_insert_chain *chain, uint32_t slot)
+{
+    if (!m->watching || !chain) return;
+    for (uint32_t i = 0; i < BM_INSERT_METER_WATCHES; i++) {
+        if (m->watch[i].chain == chain && m->watch[i].slot == slot) {
+            m->watch[i] = (insert_watch){ 0 };
+            m->watching &= ~(1u << i);
+        }
+    }
+}
+
 /* The keyable slot a message is about: KEY_SLOTS for none (a track, a
  * strip or slot out of range). */
 static uint32_t key_slot_of(const bm_ctl_msg *msg)
@@ -975,12 +1032,13 @@ static uint32_t key_slot_of(const bm_ctl_msg *msg)
 /* Slot d listens to `src` (a track slot, BM_KEY_SELF or BM_KEY_SILENT). */
 static void key_assign(bm_mixer *m, uint32_t d, uint32_t src)
 {
-    const uint64_t bit = (uint64_t)1 << d;
-    if (m->key[d] < BM_MAX_TRACKS) m->trk[m->key[d]].key_dst &= ~bit;
+    const uint32_t word = d / 64u;
+    const uint64_t bit = UINT64_C(1) << (d % 64u);
+    if (m->key[d] < BM_MAX_TRACKS) m->trk[m->key[d]].key_dst[word] &= ~bit;
     m->key[d] = src;
-    if (src < BM_MAX_TRACKS) m->trk[src].key_dst |= bit;
-    if (src == BM_KEY_SELF) m->keyed &= ~bit;
-    else m->keyed |= bit;
+    if (src < BM_MAX_TRACKS) m->trk[src].key_dst[word] |= bit;
+    if (src == BM_KEY_SELF) m->keyed[word] &= ~bit;
+    else m->keyed[word] |= bit;
 }
 
 void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
@@ -1020,10 +1078,22 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
         if (msg->strip < BM_MAX_TRACKS) track_output(m, msg->strip, msg->value.u);
         break;
 
+    case BM_CTL_INSERT_WATCH: {
+        const uint32_t i = msg->aux;
+        if (i >= BM_INSERT_METER_WATCHES) break;
+        const bm_insert_chain *chain = msg->data.u64 && msg->index < BM_MAX_INSERTS
+                                    ? chain_of(m, msg) : NULL;
+        m->watch[i] = (insert_watch){ .chain = chain, .slot = msg->index, .stream = msg->data.u64 };
+        if (chain) m->watching |= 1u << i;
+        else m->watching &= ~(1u << i);
+        break;
+    }
+
     case BM_CTL_INSERT_SET: {
         bm_insert_chain *c = chain_of(m, msg);
         if (!c || msg->index >= BM_MAX_INSERTS) return msg->data.ptr;
         if (msg->strip_kind == BM_STRIP_TRACK) m->trk[msg->strip].fx_ch[msg->index] = m->trk[msg->strip].channels;
+        watch_invalidate(m, c, msg->index);
         /* A new processor starts by listening to itself. */
         const uint32_t d = key_slot_of(msg);
         if (d < KEY_SLOTS) key_assign(m, d, BM_KEY_SELF);
@@ -1033,14 +1103,21 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
     case BM_CTL_INSERT_KEY: {
         const uint32_t d = key_slot_of(msg);
         const uint32_t src = msg->value.u;
-        if (d < KEY_SLOTS && (src < BM_MAX_TRACKS || src == BM_KEY_SELF || src == BM_KEY_SILENT))
+        if (d < KEY_SLOTS && m->key[d] != src &&
+            (src < BM_MAX_TRACKS || src == BM_KEY_SELF || src == BM_KEY_SILENT)) {
+            watch_invalidate(m, chain_of(m, msg), msg->index);
             key_assign(m, d, src);
+        }
         break;
     }
 
     case BM_CTL_INSERT_BYPASS: {
         bm_insert_chain *c = chain_of(m, msg);
-        if (c) bm_insert_chain_bypass(c, msg->index, msg->value.u != 0);
+        const bool bypass = msg->value.u != 0;
+        if (c && msg->index < BM_MAX_INSERTS && c->slot[msg->index].bypass != bypass) {
+            watch_invalidate(m, c, msg->index);
+            bm_insert_chain_bypass(c, msg->index, bypass);
+        }
         break;
     }
 
@@ -1095,17 +1172,20 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
         else memset(m->tin[c], 0, (size_t)n * sizeof(float));
     }
     if (fx) {
-        track_fx_process(t, m->tin, n);
+        track_fx_process(m, t, m->tin, n);
         for (uint32_t c = 0; c < nch; c++) k_sanitize(m->tin[c], n);
     }
 
     /* What it keys hears it here: after its inserts, before anything that
      * decides whether it is heard. */
-    for (uint64_t dst = t->key_dst; dst; dst &= dst - 1) {
-        uint32_t d = 0;
-        while (!((dst >> d) & 1u)) d++;
-        for (uint32_t c = 0; c < nch; c++) memcpy(m->kbuf[d][c], m->tin[c], (size_t)n * sizeof(float));
-        m->key_ch[d] = (uint8_t)nch;
+    for (uint32_t w = 0; w < KEY_WORDS; w++) {
+        for (uint64_t dst = t->key_dst[w]; dst; dst &= dst - 1) {
+            uint32_t bit = 0;
+            while (!((dst >> bit) & 1u)) bit++;
+            const uint32_t d = w * 64u + bit;
+            for (uint32_t c = 0; c < nch; c++) memcpy(m->kbuf[d][c], m->tin[c], (size_t)n * sizeof(float));
+            m->key_ch[d] = (uint8_t)nch;
+        }
     }
 
     /* A mono track feeds both sides from its one channel. */
@@ -1134,7 +1214,7 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
     }
 }
 
-/* The inserts of a bus or the master (keyable slots d0 .. d0 + 3), in
+/* The inserts of a bus or the master (starting at keyable slot d0), in
  * order, in place: a keyed slot whose processor has a side-chain input
  * listens to its key. */
 static void chain_run(bm_mixer *m, bm_insert_chain *c, uint32_t d0, bm_sample_t *const *io,
@@ -1144,11 +1224,11 @@ static void chain_run(bm_mixer *m, bm_insert_chain *c, uint32_t d0, bm_sample_t 
         bm_processor *p = c->slot[i].proc;
         if (!p || c->slot[i].bypass) continue;
         const uint32_t d = d0 + i;
-        if (((m->keyed >> d) & 1u) && p->vt->process_keyed) {
+        if (m->key[d] != BM_KEY_SELF && p->vt->process_keyed) {
             const bm_sample_t *const key[2] = { m->kbuf[d][0], m->kbuf[d][1] };
-            p->vt->process_keyed(p, io, 2, key, m->key_ch[d], n);
+            run_insert(m, c, i, p, io, 2, key, m->key_ch[d], n);
         } else {
-            p->vt->process(p, io, 2, n);
+            run_insert(m, c, i, p, io, 2, NULL, 0, n);
         }
     }
 }
@@ -1186,12 +1266,15 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
         }
     /* A key is silence unless its track has something to give (mix_track
      * copies it in). */
-    for (uint64_t keyed = m->keyed; keyed; keyed &= keyed - 1) {
-        uint32_t d = 0;
-        while (!((keyed >> d) & 1u)) d++;
-        memset(m->kbuf[d][0], 0, bytes);
-        memset(m->kbuf[d][1], 0, bytes);
-        m->key_ch[d] = 1;
+    for (uint32_t w = 0; w < KEY_WORDS; w++) {
+        for (uint64_t keyed = m->keyed[w]; keyed; keyed &= keyed - 1) {
+            uint32_t bit = 0;
+            while (!((keyed >> bit) & 1u)) bit++;
+            const uint32_t d = w * 64u + bit;
+            memset(m->kbuf[d][0], 0, bytes);
+            memset(m->kbuf[d][1], 0, bytes);
+            m->key_ch[d] = 1;
+        }
     }
 
     bool closed = false;
@@ -1274,5 +1357,9 @@ void bm_mixer_rt_collect_meters(bm_mixer *m, bm_meter_snapshot *out)
     for (uint32_t s = 0; s < 2; s++)
         meter_take(&m->mst.mt[s], inv, &out->master_out[s], &out->master_out_rms[s],
                    &out->master_out_clip[s]);
+    for (uint32_t i = 0; i < BM_INSERT_METER_WATCHES; i++) {
+        out->insert[i] = m->watch[i].sample;
+        m->watch[i].sample.stream = 0;
+    }
     m->meter_frames = 0;
 }

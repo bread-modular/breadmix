@@ -27,7 +27,7 @@
 #include <stdatomic.h>
 
 #define BM_PROTO            1
-#define BM_WS_MAX_CLIENTS   8
+#define BM_WS_MAX_CLIENTS   BM_INSERT_METER_WATCHES
 #define BM_WS_MAX_MESSAGE   (64u * 1024u)
 #define BM_MAX_CONNS        40             /* of them at most 8 WebSockets */
 #define BM_OUT_MAX          (2u * 1024u * 1024u)   /* queued for one client */
@@ -49,6 +49,7 @@ typedef enum bm_topic_type {
     BM_TOPIC_NONE = 0,    /* never replaced: answers, notices, HTTP */
     BM_TOPIC_STATE, BM_TOPIC_PARAM, BM_TOPIC_TRANSPORT, BM_TOPIC_MIDI, BM_TOPIC_DEVICES,
     BM_TOPIC_STATUS, BM_TOPIC_TAKES, BM_TOPIC_PONG, BM_TOPIC_PING, BM_TOPIC_METERS,
+    BM_TOPIC_INSERT_METER,
     BM_TOPIC_ARRANGE, BM_TOPIC_TAKE_MIX, BM_TOPIC_TAKE_PARAM, BM_TOPIC_SESSION_HISTORY,
     BM_TOPIC_EXPORTS
 } bm_topic_type;
@@ -84,6 +85,10 @@ typedef struct bm_conn {
                                    * that matters any more */
     bool         greeted;         /* WebSocket: got its first messages */
     uint32_t     id;              /* `client` of hello */
+    uint32_t     meter_watch;      /* 1-based RT watch index; 0 = no subscription */
+    uint32_t     meter_seq;
+    bm_insert_meter_request meter_req;
+    bool         meter_inactive_sent;
     uint64_t     opened_ns, last_rx_ns, last_ping_ns, deadline_ns;
     uint64_t     blocked_ns;      /* since when the peer takes nothing; 0 = it does */
 
@@ -137,6 +142,7 @@ struct bm_server {
     bm_meter_snapshot meters;
     bool              meters_waiting;
     uint64_t          meters_due_ns;
+    bool              insert_watches_used;
 
     /* status */
     uint64_t status_due_ns, status_check_ns;
@@ -175,7 +181,7 @@ void bm_conn_send_json(bm_server *s, bm_conn *c, bm_topic topic);
 /* Say goodbye with a status and close once that is sent. */
 void bm_conn_close_ws(bm_server *s, bm_conn *c, uint16_t status, const char *reason);
 /* Takes back a meter frame of which nothing was sent. */
-void bm_conn_drop_unsent_meters(bm_conn *c);
+void bm_conn_drop_unsent_meters(bm_conn *c, bm_topic_type kind);
 
 /* For routes outside conn.c: ends the request with an error or with these
  * bytes (copied). */
@@ -242,6 +248,8 @@ void bm_server_broadcast_state(bm_server *s);
 /* ---- messages.c: each writes one whole message to s->json ------------------- */
 
 void bm_msg_hello(bm_server *s, const bm_conn *c);
+void bm_msg_insert_meter(bm_server *s, const bm_conn *c, const bm_insert_meter_stream *stream,
+                         const bm_dynamics_meter *m);
 void bm_msg_session_history(bm_server *s);
 void bm_msg_state(bm_server *s);        /* reads the model, sets the layout */
 void bm_msg_param(bm_server *s, uint8_t kind, uint32_t strip_id, uint8_t param, uint32_t bus_id,
