@@ -80,12 +80,16 @@ bm_processor *bm_fx_limiter_create(void);
 bm_processor *bm_fx_multiband_create(void);
 bm_processor *bm_fx_compressor_create(void);
 bm_processor *bm_fx_glue_create(void);
+bm_processor *bm_fx_delayverb_create(void);
+bm_processor *bm_fx_resonator_create(void);
 
 extern const bm_fx_desc bm_fx_filter_desc;
 extern const bm_fx_desc bm_fx_limiter_desc;
 extern const bm_fx_desc bm_fx_multiband_desc;
 extern const bm_fx_desc bm_fx_compressor_desc;
 extern const bm_fx_desc bm_fx_glue_desc;
+extern const bm_fx_desc bm_fx_delayverb_desc;
+extern const bm_fx_desc bm_fx_resonator_desc;
 
 /*
  * The common half of a device (fx.c).  fx_new allocates `size` bytes (the

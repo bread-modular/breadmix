@@ -136,12 +136,32 @@ export function parseValue(p, text) {
 }
 
 // What the shared controls (controls.js) need of a parameter.
-export function fxSpec(p) {
+export function fxSpec(p, type) {
+  // These firmware controls start outside their knob travel. Keep the startup
+  // value in the descriptor/session, but don't put it on the physical sweep.
+  const min = type === "resonator" ? ({ delay: 1, feedback: 50 })[p.id] :
+    type === "delayverb" && p.id === "delay" ? 10 / 44.1 : undefined;
+  const rack = type === "delayverb" || type === "resonator";
+  const q = min === undefined ? p : { ...p, min };
+  const text = (v) => {
+    if (min !== undefined && v === 0) return p.id === "delay" ? "Startup" : "0 % (start)";
+    if (rack && p.id === "delay" && Number.isFinite(v)) return `${+v.toFixed(v < 10 ? 3 : 2)} ms`;
+    return fmtValue(p, v);
+  };
+  const travel = (n) => {
+    if (!rack) return denorm(q, n);
+    n = clamp01(n);
+    return q.kind === "log" ? q.min * Math.pow(q.max / q.min, n) : q.min + (q.max - q.min) * n;
+  };
   return {
-    def: p.def, origin: p.kind === "lin" && p.min < 0 && p.max > 0 ? norm(p, 0) : 0,
-    norm: (v) => norm(p, v), denorm: (n) => denorm(p, n), bump: (v, dir) => bump(p, v, dir),
-    text: (v) => fmtValue(p, v), parse: (t) => { const v = parseValue(p, t); return Number.isNaN(v) ? v : snap(p, v); },
-    word: fmtValue(p, p.def),
+    def: p.def, origin: q.kind === "lin" && q.min < 0 && q.max > 0 ? norm(q, 0) : 0,
+    norm: (v) => norm(q, v), denorm: travel, bump: (v, dir) => min !== undefined && v < min ? min : bump(q, v, dir),
+    text, parse: (t) => {
+      if (min !== undefined && /^\s*(start(?:up)?|0(?:[.,]0+)?\s*(?:ms|%)?)\s*$/i.test(t)) return 0;
+      const v = parseValue(q, t);
+      return Number.isNaN(v) ? v : snap(q, v);
+    },
+    word: text(p.def),
   };
 }
 
@@ -218,7 +238,7 @@ export function roles(desc, table) {
 // What the slot does, in a few words: the tooltip of a slot in a strip.
 export function summary(desc, values) {
   if (!desc) return "";
-  const at = (p) => (p ? values[p.index] : undefined), t = (p) => (p ? fmtValue(p, at(p)) : null);
+  const at = (p) => (p ? values[p.index] : undefined), t = (p) => (p ? fxSpec(p, desc.type).text(at(p)) : null);
   const on = (p) => !p || at(p) >= 0.5;
   switch (desc.type) {
     case "filter": {

@@ -42,6 +42,8 @@ const ABOUT = {
   limiter: "Look-ahead peak limiter: nothing passes the ceiling",
   compressor: "Standard compressor; less mix blends the dry signal back in",
   multiband: "Three bands, each with its own dynamics",
+  delayverb: "FX Rack: blend a comb delay with a hall",
+  resonator: "FX Rack: short wet-only feedback comb",
 };
 const GLYPH = {
   filter: "M2 20C8 20 9 6 15 6H33C39 6 40 20 46 20",
@@ -49,6 +51,8 @@ const GLYPH = {
   limiter: "M2 21L26 5H46",
   compressor: "M2 21L18 11Q21 9 26 8L46 5",
   multiband: "M2 18C6 6 12 6 16 18M16 18C20 4 28 4 32 18M32 18C36 9 42 9 46 18",
+  delayverb: "M4 21V3M14 21V8M24 21V12M30 16Q38 15 45 20",
+  resonator: "M3 19L8 5L13 19L18 8L23 19L28 11L33 19L38 14L43 19",
 };
 const DEFAULT_GLYPH = "M4 13H44M12 7V19M24 7V19M36 7V19";
 
@@ -491,16 +495,18 @@ export class Inserts {
 
   // A panel knob: name (click = its default), arc, value (click to type one).
   knob(p, label = shortLabel(p.label)) {
-    const { controls } = this.app, key = this.key(p), s = fxSpec(p), k = controls.knob(key, this.#label(p), s);
-    const box = el("div", "kn"), name = btn("klabel", label, () => this.set(p, p.def), `${p.label}: click for ${fmtValue(p, p.def)}`), value = btn("kvalue", "");
+    const { controls } = this.app, key = this.key(p), s = fxSpec(p, this.type), k = controls.knob(key, this.#label(p), s);
+    const box = el("div", "kn"), name = btn("klabel", label, () => this.set(p, p.def), `${p.label}: click for ${s.word}`), value = btn("kvalue", "");
     this.parts.push(k.view);
     value.title = "Click to type a value";
     value.setAttribute("aria-label", `${p.label}: type a value`);
-    const view = controls.bind(key, null, { plain: true, show: (v) => setText(value, fmtValue(p, v)) });
+    const view = controls.bind(key, null, { plain: true, show: (v) => setText(value, s.text(v)) });
     this.parts.push(view);
     value.addEventListener("click", () => {
       const input = el("input", "kinput");
-      input.value = p.kind === "log" ? String(+Number(this.value(p)).toPrecision(4)) : fmtValue(p, this.value(p)).replace(/\s*[^\d.:−-]*$/, "");
+      const v = this.value(p);
+      input.value = this.type === "delayverb" || this.type === "resonator" ? String(+Number(v).toPrecision(7)) :
+        p.kind === "log" ? String(+Number(v).toPrecision(4)) : fmtValue(p, v).replace(/\s*[^\d.:−-]*$/, "");
       input.setAttribute("aria-label", p.label);
       input.autocomplete = "off";
       input.spellcheck = false;
@@ -1122,4 +1128,10 @@ function viewGeneric(ed, desc) {
   ed.mount([], desc.params.length ? ed.controlPages("Settings", desc.params) : [["Settings", el("div", "pempty", `${desc.label} has no settings.`)]]);
 }
 
-const VIEWS = { filter: viewFilter, glue: viewComp, compressor: viewComp, limiter: viewLimiter, multiband: viewMultiband };
+function viewRack(ed, desc) {
+  const row = knobs(...desc.params.map((p) => ed.ctl(p)));
+  row.classList.add("rackknobs");
+  ed.mount([], [["Settings", card(desc.label, row)]]);
+}
+
+const VIEWS = { delayverb: viewRack, resonator: viewRack, filter: viewFilter, glue: viewComp, compressor: viewComp, limiter: viewLimiter, multiband: viewMultiband };
