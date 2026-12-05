@@ -588,8 +588,7 @@ not know still gets its controls.
 `.slot`: a `.pwr` dot (amber: the effect works; empty: bypassed, its name at
 0.45) and the effect's name, 22 px high. Holes have no rows; one dashed
 `+` opens the next insert position. Drag an occupied row or use Alt+Up/Down to reorder. Long chains scroll above that button.
-Folded (short windows), effects are shown as 10 px marks: amber where an
-effect works, outlined in `--accent-dim` where it is bypassed. The slot
+Insert rows stay expanded at all window sizes. The slot
 shown in the editor has the reference's selected look (`--accent` border,
 `--surface-2`), and its strip the amber underline of `.shead.sel`.
 
@@ -598,10 +597,10 @@ radius 8, margin `0 12px 10px`, `clamp(240px, 38vh, 400px)` high; its upper
 edge is a grip for the height (kept in the browser; double-click: back to
 the default). The mixer above it scrolls when the strips need more room. The
 header (`.dhead`) starts with **Bypass**: a pressed toggle means the insert is
-bypassed, not enabled. Numbered effect-name buttons switch the editor without changing the chain;
-the active button is amber. Page arrows appear only when the names do not fit. Add and Replace
-open labeled effect choices. Esc
-closes the editor; Tab goes round its visible controls. Below 760 px of width
+bypassed, not enabled. The effect's name follows **Bypass** in the header,
+without channel or slot text. Select another insert from the
+channel strip; the strip's **+** and the editor's **Replace…** open the effect
+chooser. Esc closes the editor; Tab goes round its visible controls. Below 760 px of width
 or 560 px of height it covers the mixer under the transport bar, with a way
 back. Neither layout scrolls. Master views show the controls beside their graphs, or below them on a phone. No settings
 pager. See the [render comparison](notes/master-views/README.md).

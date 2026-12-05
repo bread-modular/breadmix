@@ -168,21 +168,18 @@ when it plays.
 | Compressor | a compressor that can be mixed with the dry signal (parallel compression). It starts fully wet: only the compressed sound, like an ordinary compressor. It is not the Glue compressor. |
 | Glue compressor | a bus compressor that holds a mix together: range, dry / wet, side-chain high pass, soft clip |
 
-- The INSERTS section of a strip sits between pan and the fader. A full slot
-  shows a power dot and the effect's name; an empty one a dashed **+**. Click
-  the INSERTS caption to fold or unfold it on every strip (it starts folded in
-  windows less than 860 pixels tall). Folded, the slots are four small marks:
-  amber = an effect works there, outlined = bypassed, dashed = empty.
-- Click a slot (or press Enter on it) to open the insert editor at the bottom of
-  the mixer. In the arrangement view, **FX** in the header of a group, a bus or
-  the master opens it under the lanes, at the strip's first effect (lit when the
-  strip has one); FX again closes it. On a phone or a window less than 560 pixels tall it covers the
-  mixer, with a back arrow. Drag its top edge to make it taller. Esc or **×**
-  closes it; the buttons **1** to **4** in its header go to the strip's other
-  slots.
+- The INSERTS section of a strip always shows each effect's name and power dot.
+  Use the dashed **+** to add an effect. Long chains scroll above that button.
+- Click an insert row (or press Enter on it) to open its editor under the mixer.
+  To switch effects, select another row in the channel's INSERTS section. On
+  a phone or in a short window, use the back arrow to return to the mixer first.
+  The effect's name appears next to **Bypass**, without the channel name.
+  Drag the editor's top edge to resize it; Esc or **×** closes it.
+  In the arrangement, the **FX** button on a group, bus or master opens its
+  first effect under the lanes (or the chooser if empty); press it again to close.
 - An empty slot: the editor lists the effects; click one to put it in. It starts
   with its default settings.
-- A full slot: **ON / BYPASSED** switches the effect out and in (the power dot
+- A full slot: **Bypass** switches the effect out and in (the power dot
   on the strip does the same); bypassed, the sound passes it unchanged and its
   settings stay. **Replace…** puts another effect there (the settings of this
   one are lost). **Remove** empties the slot; it asks first.

@@ -12,7 +12,6 @@ export class Mixer {
     this.strips = new Map();                     // "track:3" -> Strip
     this.order = { tracks: [], buses: [], groups: [], meters: [] };
     this.lastFrame = 0;
-    this.insertsOpen = innerHeight >= 860;
     this.root = $("mixer");
     this.tracks = $("tracks");
     this.buses = $("buses");
@@ -22,7 +21,6 @@ export class Mixer {
       for (const e of list) if (e.target.strip) e.target.strip.meters.visible = e.isIntersecting;
     }, { root: this.root, rootMargin: "60px" });
     new ResizeObserver(() => this.layout()).observe(this.root);
-    document.body.classList.toggle("fx-open", this.insertsOpen);
     this.tracks.addEventListener("scroll", (e) => this.#syncSends(e), true);
   }
 
@@ -129,12 +127,6 @@ export class Mixer {
   clearSolo() {
     for (const s of [...this.order.tracks, ...this.order.buses, ...this.order.groups]) if (this.app.store.value(s.key("solo"))) this.app.controls.set(s.key("solo"), 0, null);
     this.solo();
-  }
-
-  toggleInserts() {
-    this.insertsOpen = !this.insertsOpen;
-    document.body.classList.toggle("fx-open", this.insertsOpen);
-    this.layout();
   }
 
   // ---- meters
