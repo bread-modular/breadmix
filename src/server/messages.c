@@ -554,6 +554,7 @@ void bm_msg_takes(bm_server *s)
     for (int i = 0; i < got; i++) {
         bm_json_begin_object(o);
         key_uint(o, "take", list[i].number);
+        if (list[i].name[0]) key_str(o, "name", list[i].name);
         key_uint(o, "pos", starts ? starts[i] : 0);
         key_int(o, "start_ms", list[i].start_unix_ms);
         key_uint(o, "length", list[i].length);

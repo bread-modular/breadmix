@@ -20,6 +20,7 @@ directory that contains the file.
   takes/
     0001/                         one directory per take, numbered from 0001
       take.json                   what the take contains; written once, at its start
+      name.json                   optional display name, saved when renamed
       track-0003.wav              one file per recorded track: track-<track id, 4 digits>.wav
       track-0004.wav
       automation.bmal             automation event log, append-only
@@ -45,6 +46,9 @@ directory that contains the file.
 - The next take gets the highest existing number plus one. So the number of a
   deleted take is used again only if it was the highest. Four digits are a minimum
   width (`10000` follows `9999`).
+- A renamed take has a `name.json` with `{"name":"Verse 2"}`. It is written
+  atomically and does not replace `take.json` or rename the numbered directory.
+  Without a valid name the UI uses the take number.
 - Track ids above 9999 simply use more digits (`track-12345.wav`).
 - **Deleting a take** (`take.delete`): its directory is renamed to
   `takes/.deleted-<number>-<time>`, `takes/` is synced, and then the files in

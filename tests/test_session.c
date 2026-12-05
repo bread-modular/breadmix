@@ -580,6 +580,20 @@ BM_TEST(listing_takes)
     BM_CHECK(e[1].recovered && !e[1].recording);
     BM_CHECK(e[2].recording && !e[2].recovered && e[2].n_tracks == 0);
     BM_CHECK(strstr(e[3].dir, "/takes/10000") != NULL);
+    BM_CHECK_STR(e[1].name, "");
+    BM_CHECK_EQ_I(bm_session_take_rename(e[2].dir, "Unfinished"), BM_ERR_STATE);
+    BM_CHECK_EQ_I(bm_session_take_rename(e[1].dir, "   "), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(bm_session_take_rename(e[1].dir, "two\nlines"), BM_ERR_INVALID);
+    char long_name[BM_NAME_LEN + 1];
+    memset(long_name, 'a', BM_NAME_LEN);
+    long_name[BM_NAME_LEN] = '\0';
+    BM_CHECK_EQ_I(bm_session_take_rename(e[1].dir, long_name), BM_ERR_INVALID);
+    long_name[BM_NAME_LEN - 1] = '\0';
+    BM_REQUIRE(bm_session_take_rename(e[1].dir, long_name) == BM_OK);
+    BM_REQUIRE(bm_session_take_rename(e[1].dir, "Piano / \"id\xc3\xa9\" slow") == BM_OK);
+    BM_REQUIRE(bm_session_list_takes(f.dir, e, 8) == 4);
+    BM_CHECK_STR(e[1].name, "Piano / \"id\xc3\xa9\" slow");
+    BM_CHECK(e[1].number == 2 && e[1].recovered && e[1].n_tracks == 2);
     BM_CHECK_EQ_I(bm_session_list_takes(f.dir, e, 1), 4);
     teardown(&f);
 }
@@ -606,6 +620,7 @@ BM_TEST(clone_sessions)
         BM_REQUIRE(bm_path_join(path, sizeof path, dir, files[i]));
         put_file(path, files[i], strlen(files[i]));
     }
+    BM_REQUIRE(bm_session_take_rename(dir, "Recorded piano") == BM_OK);
     BM_REQUIRE(bm_path_join(source, sizeof source, dir, "track-0003.wav"));
     BM_REQUIRE(bm_path_join(path, sizeof path, dir, "automation.mid.tmp"));
     put_file(path, "not copied", 10);
@@ -633,6 +648,7 @@ BM_TEST(clone_sessions)
     bm_take_entry take;
     BM_CHECK_EQ_I(bm_session_list_takes(dir, &take, 1), 1);
     BM_CHECK_EQ_U(take.number, 2);
+    BM_CHECK_STR(take.name, "Recorded piano");
     for (size_t i = 0; i < BM_ARRAY_LEN(files); i++) {
         BM_REQUIRE(bm_path_join(path, sizeof path, take.dir, files[i]));
         char *text = NULL;

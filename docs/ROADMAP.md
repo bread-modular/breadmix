@@ -220,7 +220,6 @@ From the phase notes. Each note has the reason.
   two takes of the timeline. Crossfading at the seam instead of fading out and in.
 - RMS and clip counts in the meter frame (version 2 of it). (b-mixer.md)
 - One decoder for `automation.bmal` instead of three. (integration.md section 1)
-- Renaming takes. (PROTOCOL.md, section 7)
 - Exports: one download (a ZIP) for all stems; resuming a download that broke (HTTP
   ranges); other formats (FLAC, 32-bit float); a different sample rate than the
   take's for WAV. (PROTOCOL.md, section 10)

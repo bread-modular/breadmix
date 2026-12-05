@@ -5,6 +5,7 @@
 #include "breadmix/bm_types.h"
 
 #define BM_SESSION_FILE      "session.json"
+#define BM_TAKE_NAME_FILE    "name.json"
 #define BM_SESSION_FORMAT    1
 #define BM_SESSION_MAX_BYTES (4u * 1024u * 1024u)
 #define BM_SESSION_MIN_RATE  1

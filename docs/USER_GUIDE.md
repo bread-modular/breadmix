@@ -445,6 +445,11 @@ Each recording makes a new take, which is selected at once. Nothing is ever over
 Choose a take in the arrangement view or in the list of takes on the Session tab. After a
 recording the new take is the selected one. Then click the play button.
 
+With the transport stopped, double-click a finished take’s name in the **Session**
+side panel to rename it. Press **Enter** or click away to save, or press **Escape**
+to cancel. Click elsewhere in the take’s row to open it in the arrangement.
+The new name is saved with the take; its numbered folder and recordings stay unchanged.
+
 What the controls show (LIVE / TAKE, [section 3](#3-live-input-or-take)):
 
 - **LIVE**: your own faders, mutes and solos. MIDI controllers move these, and the next take
@@ -528,7 +533,6 @@ What AUTOMATION does elsewhere:
   is coarser. To line it up with the audio, import it at the start of the take in
   a project at 120 BPM. Its CC numbers are fixed (7 = fader, 10 = pan, 12 = mute, 13 = solo,
   20 and up = sends) and do not depend on your MIDI bindings.
-- **MIDI** beside a take in the list of takes downloads `automation.mid`.
 
 To go back to a take as it was recorded, delete its `edits.json` while the session is
 closed.
@@ -623,8 +627,7 @@ named `RECORDING`. After the repair there is a file named `RECOVERED` instead, w
 the length that was kept. Do not delete `RECORDING` by hand: without it the take is
 taken for complete and is never repaired.
 
-A repaired take has no `automation.mid`. Click **MIDI** beside it in the list of takes,
-and it is made.
+Recovery does not write `automation.mid`.
 
 To see recovery for yourself without risk, use the test signals and a directory of
 your own:

@@ -32,7 +32,8 @@ const app = {
     const k = app.store.takes.find((t) => t.take === n);
     if (!k) return;
     const what = `${fmtTime(k.length, k.sample_rate, false)}, ${k.tracks} track${k.tracks === 1 ? "" : "s"}.`;
-    if (await confirmBox(`Delete take ${n}?`, `${what} Its recordings are deleted from the disk. This cannot be undone.`, "Delete take")) await app.run("take.delete", { take: n }, "Delete take");
+    const title = k.name ? `Delete “${k.name}”?` : `Delete take ${n}?`;
+    if (await confirmBox(title, `${what} Its recordings are deleted from the disk. This cannot be undone.`, "Delete take")) await app.run("take.delete", { take: n }, "Delete take");
   },
 
   // Scrolls a control into view and marks it for a moment.

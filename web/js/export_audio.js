@@ -136,7 +136,7 @@ export class AudioExport {
       const c = this.#context();
       if (this.context?.key !== c.key) { this.status.textContent = ""; this.downloads.replaceChildren(); }
       this.context = c;
-      this.take.textContent = `Take ${c.take}`;
+      this.take.textContent = this.view.app.store.takeName(c.take);
       this.format.value = "wav";
       fillSelect(this.range, [["entire", "Entire take"], ["selection", "Selected time range", !c.range]],
         c.range && (c.range[0] > 0 || c.range[1] < c.length) ? "selection" : "entire");

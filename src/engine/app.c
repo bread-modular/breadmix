@@ -3489,6 +3489,22 @@ int bm_app_take_export_mid(bm_app *a, uint32_t number)
     return rc;
 }
 
+int bm_app_take_rename(bm_app *a, uint32_t number, const char *name)
+{
+    char dir[BM_PATH_LEN];
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    int rc;
+    if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
+    else if (!a->model.session_dir[0] || !bm_tp_idle(&a->tp)) rc = BM_ERR_STATE;
+    else if (!number) rc = BM_ERR_NOT_FOUND;
+    else if (!take_dir_locked(a, number, dir, sizeof dir)) rc = BM_ERR_INVALID;
+    else rc = bm_session_take_rename(dir, name);
+    if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_TAKES);
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
 /* ---- deleting takes, and parts of them ---------------------------------- */
 
 int bm_app_take_delete(bm_app *a, uint32_t number)

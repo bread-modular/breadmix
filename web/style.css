@@ -587,6 +587,8 @@ body.side-open #side { display: flex; }
 .slotrow .slotsum { grid-column: 1 / -1; }
 .slotrow .num { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 .take.sel .slotrow { opacity: 1; }
+.take .takename { justify-self: start; max-width: 100%; cursor: text; }
+.take-rename { width: 100%; min-width: 0; height: 18px; padding: 0 3px; border: 1px solid var(--accent); border-radius: 3px; background: var(--surface-0); font-size: 12px; font-weight: 600; }
 .card { background: var(--surface-0); border: 1px solid var(--line); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .card.sel { border-color: var(--accent-dim); }
 #cardList { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }

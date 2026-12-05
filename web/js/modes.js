@@ -73,7 +73,8 @@ export class Modes {
       : this.#back() ? `Back to take ${this.#back()} (T)` : "There is no take yet");
     $("takeBar").hidden = !on;
     if (!on) return;
-    setText($("takeBarText"), n ? `Take ${t.take}: ${n} change${n === 1 ? "" : "s"} to the recorded mix` : `Take ${t.take}: the recorded mix`);
+    const title = store.takeName(t.take);
+    setText($("takeBarText"), n ? `${title}: ${n} change${n === 1 ? "" : "s"} to the recorded mix` : `${title}: the recorded mix`);
     const muted = store.muted.size;
     setText($("takeBarHint"), !t.automation ? "AUTOMATION is off: the take plays through the live mix, and the controls are the live ones"
       : muted ? `${muted} automation lane${muted === 1 ? " is" : "s are"} muted: ${muted === 1 ? "its control is" : "their controls are"} the live one${muted === 1 ? "" : "s"}`

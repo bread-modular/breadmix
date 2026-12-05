@@ -716,6 +716,21 @@ static int cmd_take_export_midi(cmd *k)
     return rc;
 }
 
+static int cmd_take_rename(cmd *k)
+{
+    uint32_t take;
+    const char *name;
+    int rc = get_id(k, "take", &take);
+    if (rc == BM_OK) rc = get_str(k, k->msg, "name", &name);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_take_rename(k->s->app, take, name);
+    if (rc == BM_ERR_BUSY) return explain_clone_busy(k, rc);
+    if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "there is no take %u", (unsigned)take);
+    if (rc == BM_ERR_STATE) return explain(k, rc, "open a session and stop the transport before renaming a finished take");
+    if (rc == BM_ERR_INVALID) return explain(k, rc, "give a nonblank, single-line name of at most %u bytes", BM_NAME_LEN - 1u);
+    return rc;
+}
+
 static int cmd_take_delete(cmd *k)
 {
     uint32_t take;
@@ -1316,6 +1331,7 @@ static const struct {
     { "export.cancel", cmd_export_cancel },
     { "export.delete", cmd_export_delete },
     { "take.delete", cmd_take_delete },
+    { "take.rename", cmd_take_rename },
     { "take.cut", cmd_take_cut },
     { "take.undo", cmd_take_undo },
     { "take.redo", cmd_take_redo },

@@ -985,7 +985,7 @@ export class Arrange {
     if (s.x1 - 1 < r.w) r.vline(s.x1 - 1, y0, y1, edge);
     if (title && s.x1 - s.x0 > 30 * dpr) {
       const when = t.start_ms ? new Date(t.start_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-      const name = `Take ${t.take}${when ? ` · ${when}` : ""}${t.recovered ? " · repaired" : ""}`;
+      const name = `${this.app.store.takeName(t.take)}${when ? ` · ${when}` : ""}${t.recovered ? " · repaired" : ""}`;
       texts.push({ x0: Math.max(s.x0, 0), x1: s.x1, y: y0 + title / 2 + 0.5, text: name, color: t.live ? "#fff" : c.text });
     }
     const why = state.v === 3 ? "No waveform: the peak cache could not be written" : track.peaks === "none" && !t.live ? "No waveform: the take is unfinished or its file cannot be read"

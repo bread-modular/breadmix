@@ -26,7 +26,7 @@ static bool take_file(const char *name)
 {
     if (!strcmp(name, "take.json") || !strcmp(name, "automation.bmal") ||
         !strcmp(name, "automation.mid") || !strcmp(name, "edits.json") ||
-        !strcmp(name, "mix.json") || !strcmp(name, "RECORDING") ||
+        !strcmp(name, "mix.json") || !strcmp(name, BM_TAKE_NAME_FILE) || !strcmp(name, "RECORDING") ||
         !strcmp(name, "RECOVERED")) return true;
     if (strncmp(name, "track-", 6) != 0) return false;
     const char *p = name + 6;

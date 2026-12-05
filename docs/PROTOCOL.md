@@ -434,7 +434,8 @@ be read.
 `pos`: where the take starts on the session timeline (as `pos` in 9.1;
 added in phase g).
 
-`sessions` is newest first, `takes` in ascending number.
+`sessions` is newest first, `takes` in ascending number. A renamed take also
+has a `name` string; other entries use their take number as the display name.
 
 `dirs` answers `dir.list`, to the asking client only: the folders in `path`,
 for the page's folder picker.
@@ -628,6 +629,7 @@ settings fails, the old settings are restored and the engine runs on.
 | `take.reset` | `t`, `id`, `p`, `bus`? of one edit; nothing = all of them | `bm_app_take_reset_param`, `bm_app_take_reset` | `take_param` / `take_mix` |
 | `takes.get` | — | `bm_session_list_takes` | `takes` (to the asking client) |
 | `take.export_midi` | `take` | `bm_app_take_export_mid` | — |
+| `take.rename` | `take`, `name` | `bm_app_take_rename` | `takes` (to all clients) |
 | `take.delete` | `take` | `bm_app_take_delete` | `takes`, `transport` |
 | `take.cut` | `take`, `from`, `to` (take frames, `to` not included), `tracks`? (array of track ids; default: all) | `bm_app_take_cut` | `takes`, `arrange` |
 | `take.undo`, `take.redo` | `take` | `bm_app_take_undo`, `bm_app_take_redo` | `takes`, `arrange` |
@@ -655,6 +657,11 @@ this document serves it, SESSION_FORMAT section 7 describes it): for a take
 that recovery repaired or whose export failed. `state` for a take that is
 being recorded or not repaired yet, `not_found` for one that does not exist
 or has no automation. The `ack` comes when the file is complete.
+
+`take.rename` sets the display name of a finished take while the transport is
+stopped (`state` otherwise). The name must be a nonblank single line of at most
+47 UTF-8 bytes. It is saved in `name.json`; neither selection, take number nor
+recording files change.
 
 `take.delete` removes the take's directory from the disk; there is no undo.
 `state` unless the transport is stopped, and for a take that is not finished.
@@ -1036,7 +1043,7 @@ a6 fd 00 80  4c fb 4c fb                               track: in -602, (mono) -3
 
 ## 7. What v1 leaves out
 
-Renaming takes, MIDI output and controller feedback, more than one master
+MIDI output and controller feedback, more than one master
 output pair, automation of inserts, authentication (also with `--bind`). The
 message names `midi.out.*` are reserved for them.
 

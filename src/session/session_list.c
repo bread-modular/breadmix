@@ -1,6 +1,5 @@
 /*
  * session_list.c - which sessions and takes there are (see bm_session.h).
- * Reads only.
  */
 #include "breadmix/bm_session.h"
 
@@ -135,6 +134,44 @@ uint32_t bm_session_take_number(const char *name)
     return strcmp(name, canonical) == 0 ? number : 0;
 }
 
+/* Names are labels, not path components. Keep them to one line. */
+static bool take_name_valid(const char *name)
+{
+    if (!name || strlen(name) >= BM_NAME_LEN) return false;
+    bool nonblank = false;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
+        if (*p < ' ' || *p == 0x7f) return false;
+        if (*p != ' ') nonblank = true;
+    }
+    return nonblank;
+}
+
+int bm_session_take_rename(const char *take_dir, const char *name)
+{
+    char path[BM_PATH_LEN];
+    bm_fs_info info;
+    if (!take_dir || !*take_dir || !take_name_valid(name)) return BM_ERR_INVALID;
+    int rc = bm_fs_lstat(take_dir, &info);
+    if (rc != BM_OK) return rc;
+    if (!info.is_dir) return BM_ERR_NOT_FOUND;
+    if (!bm_path_join(path, sizeof path, take_dir, "RECORDING")) return BM_ERR_INVALID;
+    rc = bm_fs_lstat(path, NULL);
+    if (rc != BM_ERR_NOT_FOUND) return rc == BM_OK ? BM_ERR_STATE : rc;
+    if (!bm_path_join(path, sizeof path, take_dir, BM_TAKE_NAME_FILE)) return BM_ERR_INVALID;
+
+    bm_json_out *o = bm_json_out_create();
+    if (!o) return BM_ERR_NOMEM;
+    bm_json_begin_object(o);
+    bm_json_key(o, "name");
+    bm_json_put_str(o, name);
+    bm_json_end_object(o);
+    size_t len = 0;
+    const char *text = bm_json_out_text(o, &len);
+    rc = text ? bm_fs_write_atomic(path, text, len) : BM_ERR_NOMEM;
+    bm_json_out_destroy(o);
+    return rc;
+}
+
 static bool add_take(void *user, const char *name, bool is_dir)
 {
     list *l = user;
@@ -148,6 +185,10 @@ static bool add_take(void *user, const char *name, bool is_dir)
     bm_strlcpy(e->dir, dir, sizeof e->dir);
     e->recording = has_file(dir, "RECORDING");
     e->recovered = has_file(dir, "RECOVERED");
+    bm_json *named = read_json(dir, BM_TAKE_NAME_FILE);
+    const char *shown = bm_json_str(bm_json_get(named, "name"), NULL);
+    if (take_name_valid(shown)) bm_strlcpy(e->name, shown, sizeof e->name);
+    bm_json_free(named);
 
     /* A damaged take.json leaves zeros; the take is listed all the same. */
     bm_json *v = read_json(dir, "take.json");

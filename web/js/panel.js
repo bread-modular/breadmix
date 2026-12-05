@@ -102,7 +102,8 @@ export class Panel {
 
   takes() {
     const { takes, transport: t, state } = this.app.store, box = $("takeList"), stopped = t.state === "stopped";
-    const chosen = t.state === "recording" ? t.recording_take : t.take, sig = JSON.stringify([takes, chosen, t.state, state?.session.open]);
+    const dir = state?.session.dir, chosen = t.state === "recording" ? t.recording_take : t.take;
+    const sig = JSON.stringify([takes, chosen, t.state, t.pending, dir]);
     if (sig === this.takesSig) return;
     this.takesSig = sig;
     // the one that is being recorded is not always in the list yet
@@ -110,8 +111,19 @@ export class Panel {
     setText($("takeCount"), takes.length ? String(takes.length) : "");
     if (!list.length) { box.replaceChildren(el("div", "pempty", state?.session.open ? "No takes yet. Arm tracks (R) and press REC." : "Open a session to see its takes.")); return; }
     box.replaceChildren(...[...list].reverse().map((k) => {
-      const b = btn("slotrow", "", () => this.#showTake(k.take), stopped ? "Show this take in the arrangement view, with its mix" : "Stop first, then choose another take");
-      b.append(el("span", "slotname", `Take ${k.take}`));
+      const title = k.name || `Take ${k.take}`, canRename = stopped && !t.pending && !k.recording;
+      const name = el("span", `slotname${canRename ? " takename" : ""}`, title);
+      const b = btn("slotrow", "", (e) => {
+        if (canRename && e.target === name && e.detail) return; // keep both clicks for rename, even in the drawer
+        this.#showTake(k.take);
+      }, stopped ? "Show this take in the arrangement view, with its mix" : "Stop first, then choose another take");
+      if (canRename) {
+        name.title = `${title} · Double-click to rename`;
+        name.ondblclick = () => this.#renameTake(b, k.take, title, dir);
+        b.setAttribute("aria-keyshortcuts", "F2");
+        b.onkeydown = (e) => { if (e.key === "F2") { e.preventDefault(); this.#renameTake(b, k.take, title, dir); } };
+      }
+      b.append(name);
       if (k.now) b.append(el("span", "slotsum warn", "recording"));
       else b.append(el("span", "num", k.length ? fmtTime(k.length, k.sample_rate, false) : "unreadable"),
         el("span", "slotsum", `${when(k.start_ms)} · ${k.tracks} track${k.tracks === 1 ? "" : "s"} · ${fmtRate(k.sample_rate)}`));
@@ -120,28 +132,40 @@ export class Panel {
       b.disabled = (!stopped && !(k.take === t.take && t.state === "playing")) || k.recording;
       const row = el("div", `take${k.take === chosen ? " sel" : ""}`, b);
       if (!k.recording) {
-        const a = el("a", "mini", "MIDI");
-        a.href = `/api/takes/${k.take}/automation.mid`;
-        a.download = `take-${String(k.take).padStart(4, "0")}.mid`;
-        a.title = "Download this take's fader moves as a MIDI file";
-        // A take that was repaired after a crash has none yet: have it made first.
-        a.onclick = async (e) => {
-          if (a.dataset.there) return;
-          e.preventDefault();
-          const r = await fetch(a.href).catch(() => null);
-          r?.body?.cancel();
-          if (!r?.ok && !await this.app.run("take.export_midi", { take: k.take }, "MIDI export")) return;
-          a.dataset.there = "1";
-          a.click();
-        };
         const del = btn("mini", "", () => this.app.deleteTake(k.take), stopped ? `Delete take ${k.take}` : "Stop first, then delete takes");
         del.append(icon("close", 8));
         del.setAttribute("aria-label", `Delete take ${k.take}`);
         del.disabled = !stopped;
-        row.append(a, del);
+        row.append(del);
       }
       return row;
     }));
+  }
+
+  #renameTake(button, take, title, dir) {
+    if (!button.isConnected) return;
+    const input = el("input", "take-rename"), editor = el("div", "slotrow", input,
+      ...[...button.children].slice(1).map((n) => n.cloneNode(true)));
+    input.value = title;
+    input.setAttribute("aria-label", "Take name");
+    button.replaceWith(editor);
+    const finish = (apply, refocus) => {
+      if (!editor.isConnected) return; // the session or take list changed while editing
+      editor.replaceWith(button);
+      if (refocus) button.focus({ preventScroll: true });
+      const name = input.value.trim(), { state, transport } = this.app.store;
+      if (apply && name && name !== title && state?.session.dir === dir && transport.state === "stopped" && !transport.pending)
+        this.app.run("take.rename", { take, name }, "Rename take");
+    };
+    input.onblur = () => finish(true, false);
+    input.onkeydown = (e) => {
+      if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish(e.key === "Enter", true);
+    };
+    input.focus({ preventScroll: true });
+    input.select();
   }
 
   // A take is chosen to be looked at: its clips, and its mix (modes.js).
