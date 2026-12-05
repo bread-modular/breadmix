@@ -1,13 +1,46 @@
 /*
  * test_session.c - session.json: save, load, compare field by field;
  * defaults, clamping, damaged and truncated files; listing sessions and
- * takes.
+ * takes.  The inserts' own cases are in test_session_inserts.c.
  */
 #include "bm_test.h"
 #include "bm_test_util.h"
 
+#include "breadmix/bm_fx.h"
 #include "breadmix/bm_json.h"
 #include "breadmix/bm_session.h"
+
+/* Effect `which` of the registry in a slot, every parameter at a value
+ * inside its range that is not a round number.  Nothing without effects. */
+static void fill_insert(bm_fx_slot_model *s, unsigned which, bool bypass)
+{
+    memset(s, 0, sizeof *s);
+    if (bm_fx_count() == 0) return;
+    const bm_fx_desc *d = bm_fx_at(which % bm_fx_count());
+    bm_strlcpy(s->type, d->type, sizeof s->type);
+    s->bypass = bypass;
+    for (unsigned k = 0; k < d->n_params && k < BM_FX_MAX_PARAMS; k++) {
+        const bm_fx_param_desc *p = &d->params[k];
+        s->params[k] = p->min + (p->max - p->min) * (float)(k + 1) / (float)(d->n_params + 2);
+        if (!strcmp(p->kind, "bool") || !strcmp(p->kind, "enum")) s->params[k] = roundf(s->params[k]);
+    }
+}
+
+static void check_same_inserts(const bm_fx_slot_model *x, const bm_fx_slot_model *y)
+{
+    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++) {
+        BM_CHECK_STR(x[i].type, y[i].type);
+        if (!x[i].type[0]) {
+            BM_CHECK(!y[i].bypass);
+            continue;
+        }
+        BM_CHECK(x[i].bypass == y[i].bypass);
+        const bm_fx_desc *d = bm_fx_find(x[i].type);
+        BM_REQUIRE(d);
+        for (unsigned k = 0; k < d->n_params && k < BM_FX_MAX_PARAMS; k++)
+            BM_CHECK(x[i].params[k] == y[i].params[k]);
+    }
+}
 
 /* A model in which every field differs from its default. */
 static void fill_model(bm_model *m)
@@ -57,6 +90,12 @@ static void fill_model(bm_model *m)
     }
     m->master.gain_db = 1.7f;
     m->master.mute = true;
+    for (uint32_t i = 0; i < m->n_tracks; i++)
+        fill_insert(&m->tracks[i].inserts[i % BM_MAX_INSERTS], i, (i & 1) != 0);
+    fill_insert(&m->tracks[0].inserts[BM_MAX_INSERTS - 1], 1, true);
+    fill_insert(&m->buses[1].inserts[0], 2, false);
+    fill_insert(&m->master.inserts[0], 0, true);
+    fill_insert(&m->master.inserts[BM_MAX_INSERTS - 1], 1, false);
 
     bm_midi_mapping *mp = m->mappings;
     memset(mp, 0, 4 * sizeof *mp);
@@ -110,6 +149,7 @@ static void check_same(const bm_model *a, const bm_model *b)
         BM_CHECK_STR(x->name, y->name);
         BM_CHECK(x->gain_db == y->gain_db && x->pan == y->pan);
         BM_CHECK(x->mute == y->mute && x->solo == y->solo);
+        check_same_inserts(x->inserts, y->inserts);
     }
     BM_REQUIRE(a->n_tracks == b->n_tracks);
     for (uint32_t i = 0; i < a->n_tracks; i++) {
@@ -128,8 +168,10 @@ static void check_same(const bm_model *a, const bm_model *b)
             const bm_send_model *p = &x->sends[a->buses[k].slot], *q = &y->sends[b->buses[k].slot];
             BM_CHECK(p->level_db == q->level_db && p->pre_fader == q->pre_fader);
         }
+        check_same_inserts(x->inserts, y->inserts);
     }
     BM_CHECK(a->master.gain_db == b->master.gain_db && a->master.mute == b->master.mute);
+    check_same_inserts(a->master.inserts, b->master.inserts);
 
     BM_REQUIRE(a->n_mappings == b->n_mappings);
     for (uint32_t i = 0; i < a->n_mappings; i++) {
@@ -243,6 +285,15 @@ BM_TEST(full_and_empty_models)
         f.a->mappings[i].strip_id = f.a->tracks[i % BM_MAX_TRACKS].id;
     }
     f.a->n_mappings = BM_MAX_MIDI_MAPPINGS;
+    /* Every insert slot holds the effect with the most parameters. */
+    unsigned most = 0;
+    for (unsigned i = 1; i < bm_fx_count(); i++)
+        if (bm_fx_at(i)->n_params > bm_fx_at(most)->n_params) most = i;
+    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) {
+        for (uint32_t i = 0; i < f.a->n_tracks; i++) fill_insert(&f.a->tracks[i].inserts[k], most, true);
+        for (uint32_t i = 0; i < f.a->n_buses; i++) fill_insert(&f.a->buses[i].inserts[k], most, false);
+        fill_insert(&f.a->master.inserts[k], most, true);
+    }
     BM_CHECK_EQ_I(bm_session_save(f.dir, f.a), BM_OK);
     BM_CHECK_EQ_I(bm_session_load(f.dir, f.b), BM_OK);
     check_same(f.a, f.b);

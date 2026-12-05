@@ -310,6 +310,67 @@ static bool read_settings(reader *r, const bm_json *v)
     return true;
 }
 
+/*
+ * A strip's "inserts".  Malformed is damaged; an effect this BreadMix does
+ * not have leaves its slot empty, like a send to a bus that is not there.
+ * Missing parameters take their default, extra ones are left out, and
+ * values are limited as bm_app limits them (bm_model_insert_clamp).
+ */
+static bool read_inserts(reader *r, const bm_json *obj, const char *strip,
+                         bm_fx_slot_model *inserts)
+{
+    const bm_json *v = bm_json_get(obj, "inserts");
+    if (!v) return true;
+    if (!want(r, v, BM_JSON_ARRAY, "\"inserts\"")) return false;
+    if (bm_json_len(v) > BM_MAX_INSERTS)
+        return damaged(r, "\"%s\" has more than %d inserts", strip, BM_MAX_INSERTS);
+    for (size_t i = 0; i < bm_json_len(v); i++) {
+        const bm_json *sv = bm_json_at(v, i);
+        bm_fx_slot_model *slot = &inserts[i];
+        memset(slot, 0, sizeof *slot);
+        if (bm_json_typeof(sv) == BM_JSON_NULL) continue;
+        if (!want(r, sv, BM_JSON_OBJECT, "an insert")) return false;
+
+        const char *type = bm_json_str(bm_json_get(sv, "type"), NULL);
+        if (!type) return damaged(r, "insert %u of \"%s\" has no valid \"type\"",
+                                  (unsigned)i + 1, strip);
+        bool bypass = false;
+        if (!read_bool(r, sv, "bypass", &bypass)) return false;
+        const bm_json *pv = bm_json_get(sv, "params");
+        if (pv) {
+            if (!want(r, pv, BM_JSON_ARRAY, "\"params\"")) return false;
+            if (bm_json_len(pv) > BM_FX_MAX_PARAMS)
+                return damaged(r, "insert %u of \"%s\" has more than %d parameters",
+                               (unsigned)i + 1, strip, BM_FX_MAX_PARAMS);
+            for (size_t k = 0; k < bm_json_len(pv); k++)
+                if (!want(r, bm_json_at(pv, k), BM_JSON_NUMBER, "an insert's parameter"))
+                    return false;
+        }
+
+        if (!*type) continue;   /* empty, as null */
+        const bm_fx_desc *d = bm_fx_find(type);
+        if (!d || !bm_strlcpy(slot->type, d->type, sizeof slot->type)) {
+            memset(slot, 0, sizeof *slot);
+            bm_log(BM_LOG_WARN, "%s: insert %u of \"%s\" is an effect this BreadMix does not "
+                   "have (\"%.64s\"): left out", r->path, (unsigned)i + 1, strip, type);
+            continue;
+        }
+        slot->bypass = bypass;
+        const unsigned n = d->n_params < BM_FX_MAX_PARAMS ? d->n_params : BM_FX_MAX_PARAMS;
+        for (unsigned k = 0; k < n; k++) {
+            const bm_json *x = bm_json_at(pv, k);   /* NULL beyond the end */
+            double val = x ? bm_json_num(x, 0.0) : (double)d->params[k].def;
+            val = val < -1e30 ? -1e30 : val > 1e30 ? 1e30 : val;
+            slot->params[k] = bm_model_insert_clamp(d, k, (float)val);
+        }
+        if (pv && bm_json_len(pv) > n)
+            bm_log(BM_LOG_WARN, "%s: insert %u of \"%s\" (%s) has %u parameters too many: "
+                   "left out", r->path, (unsigned)i + 1, strip, d->type,
+                   (unsigned)(bm_json_len(pv) - n));
+    }
+    return true;
+}
+
 /* A strip's id: present, and nobody else's. */
 static bool read_strip_id(reader *r, const bm_json *v, const char *what, uint32_t *id)
 {
@@ -347,7 +408,8 @@ static bool read_buses(reader *r, const bm_json *v)
         }
         if (!read_name(r, bv, b->name) || !read_level(r, bv, "gain", BM_PARAM_GAIN, &b->gain_db) ||
             !read_level(r, bv, "pan", BM_PARAM_PAN, &b->pan) ||
-            !read_bool(r, bv, "mute", &b->mute) || !read_bool(r, bv, "solo", &b->solo))
+            !read_bool(r, bv, "mute", &b->mute) || !read_bool(r, bv, "solo", &b->solo) ||
+            !read_inserts(r, bv, b->name, b->inserts))
             return false;
     }
     return true;
@@ -415,7 +477,8 @@ static bool read_tracks(reader *r, const bm_json *v)
             !read_bool(r, tv, "mute", &t->mute) || !read_bool(r, tv, "solo", &t->solo) ||
             !read_bool(r, tv, "arm", &t->rec_arm) ||
             !read_bool(r, tv, "to_master", &t->to_master) ||
-            !read_sends(r, bm_json_get(tv, "sends"), t))
+            !read_sends(r, bm_json_get(tv, "sends"), t) ||
+            !read_inserts(r, tv, t->name, t->inserts))
             return false;
         /* Its group (absent or 0: the master).  The buses are read. */
         uint32_t group = 0;
@@ -510,7 +573,8 @@ static bool read_model(reader *r, const bm_json *root)
     const bm_json *master = bm_json_get(root, "master");
     if (master && (!want(r, master, BM_JSON_OBJECT, "\"master\"") ||
                    !read_level(r, master, "gain", BM_PARAM_GAIN, &m->master.gain_db) ||
-                   !read_bool(r, master, "mute", &m->master.mute)))
+                   !read_bool(r, master, "mute", &m->master.mute) ||
+                   !read_inserts(r, master, "Master", m->master.inserts)))
         return false;
     const bm_json *midi = bm_json_get(root, "midi");
     if (midi && !want(r, midi, BM_JSON_OBJECT, "\"midi\"")) return false;

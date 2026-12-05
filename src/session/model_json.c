@@ -147,6 +147,8 @@ void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *
         bm_json_end_object(o);
     }
     bm_json_end_array(o);
+    bm_json_key(o, "inserts");
+    bm_json_put_inserts(o, t->inserts);
     bm_json_end_object(o);
 }
 
@@ -160,6 +162,8 @@ void bm_json_put_bus(bm_json_out *o, const bm_bus_model *b)
     put_key_float(o, "pan", b->pan);
     put_key_bool(o, "mute", b->mute);
     put_key_bool(o, "solo", b->solo);
+    bm_json_key(o, "inserts");
+    bm_json_put_inserts(o, b->inserts);
     bm_json_end_object(o);
 }
 
@@ -168,7 +172,74 @@ void bm_json_put_master(bm_json_out *o, const bm_master_model *master)
     bm_json_begin_object(o);
     put_key_float(o, "gain", master->gain_db);
     put_key_bool(o, "mute", master->mute);
+    bm_json_key(o, "inserts");
+    bm_json_put_inserts(o, master->inserts);
     bm_json_end_object(o);
+}
+
+/* The parameters of an effect that a slot can hold. */
+static unsigned fx_params(const bm_fx_desc *d)
+{
+    return d->n_params < BM_FX_MAX_PARAMS ? d->n_params : BM_FX_MAX_PARAMS;
+}
+
+void bm_json_put_inserts(bm_json_out *o, const bm_fx_slot_model *inserts)
+{
+    bm_json_begin_array(o);
+    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++) {
+        const bm_fx_slot_model *s = &inserts[i];
+        const bm_fx_desc *d = s->type[0] ? bm_fx_find(s->type) : NULL;
+        if (!d) {
+            bm_json_put_null(o);
+            continue;
+        }
+        bm_json_begin_object(o);
+        put_key_str(o, "type", d->type);
+        put_key_bool(o, "bypass", s->bypass);
+        bm_json_key(o, "params");
+        bm_json_begin_array(o);
+        for (unsigned k = 0; k < fx_params(d); k++) bm_json_put_float(o, s->params[k]);
+        bm_json_end_array(o);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+}
+
+/* A text of the registry; NULL is "". */
+static void put_key_text(bm_json_out *o, const char *key, const char *v)
+{
+    put_key_str(o, key, v ? v : "");
+}
+
+void bm_json_put_fx_registry(bm_json_out *o)
+{
+    bm_json_begin_array(o);
+    for (unsigned i = 0; i < bm_fx_count(); i++) {
+        const bm_fx_desc *d = bm_fx_at(i);
+        if (!d || !d->type || !d->type[0]) continue;
+        bm_json_begin_object(o);
+        put_key_text(o, "type", d->type);
+        put_key_text(o, "label", d->label);
+        bm_json_key(o, "params");
+        bm_json_begin_array(o);
+        for (unsigned k = 0; d->params && k < fx_params(d); k++) {
+            const bm_fx_param_desc *p = &d->params[k];
+            bm_json_begin_object(o);
+            put_key_text(o, "id", p->id);
+            put_key_text(o, "label", p->label);
+            put_key_text(o, "unit", p->unit);
+            put_key_text(o, "kind", p->kind);
+            put_key_text(o, "options", p->options);
+            put_key_float(o, "min", p->min);
+            put_key_float(o, "max", p->max);
+            put_key_float(o, "def", p->def);
+            put_key_float(o, "step", p->step);
+            bm_json_end_object(o);
+        }
+        bm_json_end_array(o);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
 }
 
 void bm_json_put_target(bm_json_out *o, uint8_t kind, uint32_t strip_id, uint8_t param,

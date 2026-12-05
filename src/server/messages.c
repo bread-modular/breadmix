@@ -77,6 +77,8 @@ void bm_msg_hello(bm_server *s, const bm_conn *c)
     key_uint(o, "meter_hz", BM_METER_RATE_HZ);
     key_int(o, "meter_floor_db", -120);
     bm_json_end_object(o);
+    bm_json_key(o, "fx");
+    bm_json_put_fx_registry(o);
     char root[BM_PATH_LEN];
     bm_app_get_sessions_root(s->app, root, sizeof root);
     key_str(o, "sessions_root", root);

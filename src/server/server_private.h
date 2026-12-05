@@ -235,6 +235,9 @@ void bm_server_pump(bm_server *s);
 /* The message in s->json to every client (except one; NULL = none). */
 void bm_server_broadcast(bm_server *s, bm_topic topic, const bm_conn *except);
 uint32_t bm_server_ws_count(const bm_server *s);
+/* `state` to every client, also when it is the same as the last one: for
+ * changes that bm_app reports with no event (inserts).  Pump first. */
+void bm_server_broadcast_state(bm_server *s);
 
 /* ---- messages.c: each writes one whole message to s->json ------------------- */
 

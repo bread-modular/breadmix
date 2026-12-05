@@ -131,8 +131,50 @@ It is not recorded.
 
 Solo and mute change what you hear, not what is recorded.
 
-**Inserts.** Each strip shows 4 empty slots for effects. There are no effects yet
-([ROADMAP.md](ROADMAP.md#3-effects-later)).
+**Inserts (effects).** Every strip, the buses and the master too, has 4 slots for
+effects. The sound goes through them from the first to the last, before mute,
+fader and pan. On a track they come after the point where it is recorded: takes
+are recorded dry, and the effects are heard on the live input and on the take
+when it plays.
+
+| Effect | What it does |
+|---|---|
+| Filter | a low cut and a high cut, each with its own switch, frequency, resonance and slope (12, 24 or 48 dB/oct) |
+| Limiter | look-ahead peak limiter: drive, ceiling, release, automatic release. Nothing passes the ceiling. |
+| Multiband dynamics | three bands with adjustable splits, each compressed on its own |
+| Compressor | a compressor that can be mixed with the dry signal (parallel compression). It starts fully wet: only the compressed sound, like an ordinary compressor. It is not the Glue compressor. |
+| Glue compressor | a bus compressor that holds a mix together: range, dry / wet, side-chain high pass, soft clip |
+
+- The INSERTS section of a strip sits between pan and the fader. A full slot
+  shows a power dot and the effect's name; an empty one a dashed **+**. Click
+  the INSERTS caption to fold or unfold it on every strip (it starts folded in
+  windows less than 860 pixels tall). Folded, the slots are four small marks:
+  amber = an effect works there, outlined = bypassed, dashed = empty.
+- Click a slot (or press Enter on it) to open the insert editor at the bottom of
+  the mixer. On a phone or a window less than 560 pixels tall it covers the
+  mixer, with a back arrow. Drag its top edge to make it taller. Esc or **×**
+  closes it; the buttons **1** to **4** in its header go to the strip's other
+  slots.
+- An empty slot: the editor lists the effects; click one to put it in. It starts
+  with its default settings.
+- A full slot: **ON / BYPASSED** switches the effect out and in (the power dot
+  on the strip does the same); bypassed, the sound passes it unchanged and its
+  settings stay. **Replace…** puts another effect there (the settings of this
+  one are lost). **Remove** empties the slot; it asks first.
+- The knobs of the editor work like the strip's (drag, Shift for fine steps, the
+  wheel, the arrow keys, Home and End, double-click or a click on the knob's
+  name for the default, click the value to type one). On / off settings are
+  buttons, a choice of up to four is a row of buttons. The graphs follow the
+  settings: the filter's curve with points to drag, the compressors' and the
+  limiter's curves, the multiband's bands with their split points to drag, and
+  the strip's level over the last 10 seconds. There is no gain-reduction meter.
+- Everything can be changed at any time, also while recording or playing, and
+  is heard at once; a knob moves the sound smoothly, without clicks. Inserts
+  belong to the mixer: they are the same in LIVE and in a take, a take's
+  automation does not record them, and every open page shows a change at once.
+- The effects are saved with the session. Sessions from before there were
+  effects open with empty slots. A session that names an effect this BreadMix
+  does not have opens with that slot empty (the log says which).
 
 **Meters.** A track has an input meter (what is recorded) and an output meter
 (after the fader). CLIP lights when a level is above full scale. An input that
@@ -416,7 +458,7 @@ What AUTOMATION does elsewhere:
 
 ```
 ~/BreadMix/Friday rehearsal/
-  session.json            mixer, MIDI bindings, sound card settings
+  session.json            mixer (with its effects), MIDI bindings, sound card settings
   session.json.bak        the version before
   takes/
     0001/
