@@ -98,11 +98,14 @@ static void compressor_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n
     const float k0 = x->half_knee.cur, kd = fx_ramp_d(&x->half_knee);
     const float att = x->att, rel = x->rel;
     float gr = x->gr;
+    const uint32_t dch = fx_det_ch(b, ch);
+    const float *det[FX_MAX_CH];
+    for (uint32_t c = 0; c < dch; c++) det[c] = fx_det(b, io, c);
     for (uint32_t i = 0; i < n; i++) {
         const float k = (float)(at + i + 1);
         float pk = 0.0f;
-        for (uint32_t c = 0; c < ch; c++) {
-            float a = fabsf(io[c][i]);
+        for (uint32_t c = 0; c < dch; c++) {
+            float a = fabsf(det[c][i]);
             if (a > pk) pk = a;
         }
         const float lvl = FX_DB_PER_LOG2 * fx_log2(pk + 1e-10f);
@@ -122,7 +125,7 @@ static void compressor_clear(fx_base *b)
 }
 
 static const fx_ops compressor_ops = { compressor_tick, compressor_run, compressor_clear, NULL, NULL };
-static const bm_processor_vtbl compressor_vt = FX_VTBL("compressor");
+static const bm_processor_vtbl compressor_vt = FX_VTBL_KEYED("compressor");
 
 bm_processor *bm_fx_compressor_create(void)
 {

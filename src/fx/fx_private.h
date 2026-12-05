@@ -66,6 +66,11 @@ struct fx_base {
     uint32_t          tick_pos;          /* frames into the current tick; FX_TICK = tick due */
     uint32_t          latency;
     bool              prepared;
+    /* What the detector of a device with a side-chain input reads in the
+     * current run(): key[c] for c < key_ch, aligned with io; key_ch 0 =
+     * io itself (no key).  Set by fx_process / fx_process_keyed. */
+    const float      *key[FX_MAX_CH];
+    uint32_t          key_ch;
 };
 
 /* Every device's create function. */
@@ -91,12 +96,31 @@ fx_base *fx_new(size_t size, const bm_fx_desc *desc, const fx_ops *ops,
 int      fx_prepare(bm_processor *p, const bm_proc_setup *setup);
 void     fx_reset(bm_processor *p);
 void     fx_process(bm_processor *p, bm_sample_t *const *io, uint32_t channels, uint32_t nframes);
+void     fx_process_keyed(bm_processor *p, bm_sample_t *const *io, uint32_t channels,
+                          const bm_sample_t *const *key, uint32_t key_channels, uint32_t nframes);
 void     fx_set_param(bm_processor *p, uint32_t param, float value);
 uint32_t fx_latency(bm_processor *p);
 void     fx_destroy(bm_processor *p);
 
 /* A vtable of the shared functions. */
-#define FX_VTBL(name) { name, fx_prepare, fx_reset, fx_process, fx_set_param, fx_latency, fx_destroy }
+#define FX_VTBL(name) { name, fx_prepare, fx_reset, fx_process, fx_set_param, fx_latency, fx_destroy, NULL }
+/* The same for a device whose detector can listen to an external side-chain
+ * (bm_fx_sidechain): its run() reads the detector through fx_det. */
+#define FX_VTBL_KEYED(name) \
+    { name, fx_prepare, fx_reset, fx_process, fx_set_param, fx_latency, fx_destroy, fx_process_keyed }
+
+/* RT, in run() of a device with a side-chain input: how many channels its
+ * detector reads, and channel c of them: the key while there is one, else
+ * io itself. */
+static inline uint32_t fx_det_ch(const fx_base *b, uint32_t ch)
+{
+    return b->key_ch ? b->key_ch : ch;
+}
+
+static inline const float *fx_det(const fx_base *b, float *const *io, uint32_t c)
+{
+    return b->key_ch ? b->key[c] : io[c];
+}
 
 /* ---- small helpers -------------------------------------------------------- */
 

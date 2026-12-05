@@ -316,7 +316,36 @@ static bool read_settings(reader *r, const bm_json *v)
  * Missing parameters take their default, extra ones are left out, and
  * values are limited as bm_app limits them (bm_model_insert_clamp).
  */
-static bool read_inserts(reader *r, const bm_json *obj, const char *strip,
+/*
+ * An insert's "sidechain": {"on": bool, "track": id}, both optional (off,
+ * none).  Malformed is damaged.  A track that is not in the session is
+ * kept (it keys silence, as after the track was removed), and its id is
+ * never given to a new strip.  On a track's insert, or for an effect with
+ * no side-chain input, it is left out with a warning.
+ */
+static bool read_sidechain(reader *r, const bm_json *sv, const char *strip, unsigned slot,
+                           bool keyable, bm_fx_slot_model *out)
+{
+    const bm_json *v = bm_json_get(sv, "sidechain");
+    if (!v) return true;
+    if (!want(r, v, BM_JSON_OBJECT, "\"sidechain\"")) return false;
+    bool on = false;
+    uint32_t track = 0;
+    if (!read_bool(r, v, "on", &on) || !read_uint(r, v, "track", 0, BM_SESSION_MAX_ID, &track))
+        return false;
+    if (!keyable || !bm_fx_sidechain(bm_fx_find(out->type))) {
+        if (on || track)
+            bm_log(BM_LOG_WARN, "%s: insert %u of \"%s\" cannot have a side-chain: left out",
+                   r->path, slot + 1, strip);
+        return true;
+    }
+    out->sidechain = on;
+    out->key_track = track;
+    if (track > r->max_id) r->max_id = track;
+    return true;
+}
+
+static bool read_inserts(reader *r, const bm_json *obj, const char *strip, bool keyable,
                          bm_fx_slot_model *inserts)
 {
     const bm_json *v = bm_json_get(obj, "inserts");
@@ -363,6 +392,7 @@ static bool read_inserts(reader *r, const bm_json *obj, const char *strip,
             val = val < -1e30 ? -1e30 : val > 1e30 ? 1e30 : val;
             slot->params[k] = bm_model_insert_clamp(d, k, (float)val);
         }
+        if (!read_sidechain(r, sv, strip, (unsigned)i, keyable, slot)) return false;
         if (pv && bm_json_len(pv) > n)
             bm_log(BM_LOG_WARN, "%s: insert %u of \"%s\" (%s) has %u parameters too many: "
                    "left out", r->path, (unsigned)i + 1, strip, d->type,
@@ -409,7 +439,7 @@ static bool read_buses(reader *r, const bm_json *v)
         if (!read_name(r, bv, b->name) || !read_level(r, bv, "gain", BM_PARAM_GAIN, &b->gain_db) ||
             !read_level(r, bv, "pan", BM_PARAM_PAN, &b->pan) ||
             !read_bool(r, bv, "mute", &b->mute) || !read_bool(r, bv, "solo", &b->solo) ||
-            !read_inserts(r, bv, b->name, b->inserts))
+            !read_inserts(r, bv, b->name, true, b->inserts))
             return false;
     }
     return true;
@@ -478,7 +508,7 @@ static bool read_tracks(reader *r, const bm_json *v)
             !read_bool(r, tv, "arm", &t->rec_arm) ||
             !read_bool(r, tv, "to_master", &t->to_master) ||
             !read_sends(r, bm_json_get(tv, "sends"), t) ||
-            !read_inserts(r, tv, t->name, t->inserts))
+            !read_inserts(r, tv, t->name, false, t->inserts))
             return false;
         /* Its group (absent or 0: the master).  The buses are read. */
         uint32_t group = 0;
@@ -574,8 +604,10 @@ static bool read_model(reader *r, const bm_json *root)
     if (master && (!want(r, master, BM_JSON_OBJECT, "\"master\"") ||
                    !read_level(r, master, "gain", BM_PARAM_GAIN, &m->master.gain_db) ||
                    !read_bool(r, master, "mute", &m->master.mute) ||
-                   !read_inserts(r, master, "Master", m->master.inserts)))
+                   !read_inserts(r, master, "Master", true, m->master.inserts)))
         return false;
+    /* a side-chain's track that is gone keeps its id from new strips */
+    if (r->max_id >= m->next_id) m->next_id = r->max_id + 1;
     const bm_json *midi = bm_json_get(root, "midi");
     if (midi && !want(r, midi, BM_JSON_OBJECT, "\"midi\"")) return false;
     return read_mappings(r, bm_json_get(midi, "mappings"));

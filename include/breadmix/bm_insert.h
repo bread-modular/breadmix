@@ -15,6 +15,13 @@
  *
  * A processor works in place on planar float blocks of the strip's channel
  * count (1 or 2 for a track, 2 for a bus and the master).
+ *
+ * External side-chain (added after v1).  A dynamics processor on a bus or
+ * the master can have its detector listen to a track instead of to its own
+ * input: the processor implements process_keyed, and the mixer calls it
+ * instead of process for as long as BM_CTL_INSERT_KEY keys the slot
+ * (docs/ARCHITECTURE.md, section 12).  The key is only listened to: it is
+ * never added to the audio.
  */
 #ifndef BREADMIX_BM_INSERT_H
 #define BREADMIX_BM_INSERT_H
@@ -65,6 +72,22 @@ typedef struct bm_processor_vtbl {
     /* control.  Only after the RT thread has given the processor back
      * (BM_EVT_INSERT_RETIRED) or before it ever saw it. */
     void (*destroy)(bm_processor *p);
+
+    /*
+     * RT, optional: NULL = the processor has no side-chain input (it always
+     * listens to itself).  Like process(), but whatever the processor
+     * measures (its detector) is taken from `key` instead of from io:
+     * key[c] for c < key_channels (1 or 2, whatever `channels` is), nframes
+     * samples each, read-only and never the same memory as io; key frame i
+     * is the same instant as io frame i.  The audio that is processed is
+     * still io.  The host calls this instead of process() while the slot is
+     * keyed and process() otherwise; a change between the two is not a
+     * reset (the detector's state goes on).  Bit for bit the same as
+     * process() would give when key holds the same samples as io.
+     */
+    void (*process_keyed)(bm_processor *p, bm_sample_t *const *io, uint32_t channels,
+                          const bm_sample_t *const *key, uint32_t key_channels,
+                          uint32_t nframes);
 } bm_processor_vtbl;
 
 /* Every processor struct starts with this. */

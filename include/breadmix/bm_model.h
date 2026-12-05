@@ -55,6 +55,13 @@ typedef struct bm_input_ref {
 typedef struct bm_fx_slot_model {
     char  type[BM_ID_LEN];        /* "" = empty; zero-filled after the name */
     bool  bypass;
+    /* External side-chain (bus and master slots, effects with
+     * bm_fx_sidechain): on = the detector listens to the track key_track
+     * (its id; 0 = none chosen), after the track's inserts and before its
+     * fader, instead of to the slot's input.  A track that is not there
+     * keys silence.  key_track is kept while the switch is off. */
+    bool     sidechain;
+    uint32_t key_track;
     float params[BM_FX_MAX_PARAMS];
 } bm_fx_slot_model;
 

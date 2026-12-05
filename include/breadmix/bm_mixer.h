@@ -115,8 +115,8 @@ void bm_mixer_destroy(bm_mixer *m);
 /*
  * GLUE, RT.  Applies one control message: BM_CTL_PARAM,
  * BM_CTL_TRACK_CONFIG, BM_CTL_BUS_CONFIG, BM_CTL_TRACK_OUTPUT,
- * BM_CTL_INSERT_SET, BM_CTL_INSERT_BYPASS, BM_CTL_INSERT_PARAM.  Other
- * types, parameters the
+ * BM_CTL_INSERT_SET, BM_CTL_INSERT_BYPASS, BM_CTL_INSERT_PARAM,
+ * BM_CTL_INSERT_KEY.  Other types, parameters the
  * mixer does not use (BM_PARAM_SOURCE, BM_PARAM_REC_ARM), parameters of a
  * strip that is switched off and out-of-range slots are ignored.
  *
@@ -168,6 +168,19 @@ void bm_mixer_destroy(bm_mixer *m);
  * after the CONFIG, in the same group).  Switching a strip on or off does
  * not touch its slots: whoever removes a strip empties them.  The output
  * of the inserts is sanitised like every strip input (see the top).
+ *
+ * Side-chains.  BM_CTL_INSERT_KEY keys an insert slot of a bus or the
+ * master by a track slot: in every segment the processor's process_keyed
+ * gets, besides the slot's own input, the track's signal of the same frames
+ * after the track's inserts and before its mute, fader and pan (the
+ * track's channel count; silence while the slot holds no track or the
+ * track has nothing to give).  The key is listened to only: it reaches no
+ * sum, no meter and no output.  BM_KEY_SILENT keys it by silence,
+ * BM_KEY_SELF (the state after BM_CTL_INSERT_SET) lets the processor
+ * listen to its own input, and so does a processor without process_keyed.
+ * A key outlives a track switched off and on in its slot (the controller
+ * keeps it in step), a strip switched off and on, and a bypass.  Tracks
+ * cannot be keyed.
  *
  * Returns NULL, or for BM_CTL_INSERT_SET the processor that left the slot
  * (the engine sends it back to the control side to be destroyed; for a

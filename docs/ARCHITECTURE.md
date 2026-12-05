@@ -136,7 +136,8 @@ them.
 ```
  track:   source ─> [inserts] ─┬─> direct gate ─> fader ─> pan ─┬─> to_master ─> master sum, or its group's sum
                                │                                └─> send k, post-fader ─> send gate k ─┐
-                               └─> send k, pre-fader (centre pan) ──────────────────> send gate k ─────┤
+                               ├─> send k, pre-fader (centre pan) ──────────────────> send gate k ─────┤
+                               └─> key: only to the detector of a bus / master insert keyed by it (12.1)
                                                                                                        ▼
  bus k:   sum of sends k ─> [inserts] ─> bus gate ─> fader ─> balance ─────────────────────────> master sum
  group g: sum of its members' outputs ─> [inserts] ─> bus gate ─> fader ─> balance ──────────> master sum
@@ -305,8 +306,9 @@ feeds it.
   ignored by the mixer; `state` lists no such send.
 - **Flat.** A group is never in a group and never sends anywhere but the
   master. The mixer mixes every track before any bus, so a group's sum is
-  complete when it is processed; there is no ordering problem and no
-  sidechain from one strip to another.
+  complete when it is processed; there is no ordering problem. For the
+  same reason a side-chain key (section 12.1) is always a track's: it is
+  complete before any bus, group or master insert runs.
 - **Moving a track** in, out or between groups (`BM_CTL_TRACK_OUTPUT`) is a
   crossover: the old place's switch ramps down while the new one's ramps
   up, in 20 ms like `to_master`. The track's source, takes, values and sends
@@ -863,6 +865,9 @@ typedef struct bm_processor_vtbl {
     void     (*set_param)(bm_processor *, uint32_t param, float v); /* RT */
     uint32_t (*latency_frames)(bm_processor *);
     void     (*destroy)(bm_processor *);                            /* control */
+    void     (*process_keyed)(bm_processor *, bm_sample_t *const *io,
+                              uint32_t channels, const bm_sample_t *const *key,
+                              uint32_t key_channels, uint32_t nframes); /* RT; NULL: none */
 } bm_processor_vtbl;
 ```
 
@@ -881,6 +886,33 @@ itself. Their parameters are numbered by their place in the descriptor;
 `set_param` clamps and smooths, the output does not depend on the block size,
 and the limiter's latency is constant (5 ms). Design notes and measurements:
 [notes/fx-effects.md](notes/fx-effects.md).
+
+### 12.1 External side-chain
+
+A compressor (`compressor`, `glue`: `bm_fx_sidechain`) in an insert slot of
+a bus, a group or the master can be keyed by a track: its detector listens
+to the track instead of to its own input; the audio path is unchanged.
+
+- **Tap and routing.** The key is the track's signal after its own inserts
+  and before its mute, fader, pan, sends and output: a muted kick still
+  keys. The mixer copies it into a key buffer of the slot and hands it to
+  `process_keyed`; it goes to no sum, send, meter or output, so nothing is
+  heard twice and routing does not change.
+- **Timing.** Every track is mixed before any bus and the master in each
+  segment of a block, so key frame *i* is the same instant as audio frame
+  *i*, at any block size and wherever stamped changes cut the block, live
+  and offline (the renderer uses the same mixer). No ordering, no cycle,
+  no added latency. Tracks cannot be keyed: that would need an order of
+  tracks and a refusal of cycles, and is left out.
+- **Control.** `BM_CTL_INSERT_KEY` (value: a track slot, `BM_KEY_SELF`,
+  `BM_KEY_SILENT`); `BM_CTL_INSERT_SET` leaves a slot `BM_KEY_SELF`.
+  The model stores the switch and the track's **id**
+  (`bm_fx_slot_model.sidechain`, `.key_track`); `bm_app_insert_sidechain`
+  changes them and `bm_app` sends the key after every processor it hands
+  over and whenever tracks come and go (remove, undo / redo, open, engine
+  start). A track that is gone keys silence; its id stays in the slot.
+- Notes, measurements and the coordination with the insert and group work:
+  [notes/sc-sidechain.md](notes/sc-sidechain.md).
 
 ## 13. Orchestration
 
@@ -1181,7 +1213,8 @@ Taken with groups:
 24. **Group mute is a bus mute; group solo solos the members** (5.1, 5.3):
     muting a group leaves its members' sends (their reverb) on, as on a
     console; soloing it is soloing its members, with their reverb.
-25. **Flat and by id.** No group in a group, no sidechain; membership is
+25. **Flat and by id.** No group in a group, and a side-chain keys a bus,
+    group or the master by a track only (12.1); membership is
     stored per track as a group id, independent of the page's layout.
 
 ## 18. The arrangement view (phase i)

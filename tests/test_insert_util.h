@@ -24,12 +24,15 @@ typedef enum ti_mode {
     TI_REAL = 0,      /* the effect itself */
     TI_ZERO,          /* silence out */
     TI_NEGATE,        /* the input, its sign turned */
-    TI_NAN            /* not a number out */
+    TI_NAN,           /* not a number out */
+    TI_DUCK           /* keyed: the input x (1 - |key|), the louder key
+                       * channel; unkeyed: the input as it is */
 } ti_mode;
 
 typedef struct ti_counts {
     atomic_uint created, prepared, destroyed, resets, params;
     atomic_uint process_calls;
+    atomic_uint keyed_calls;      /* of them, process_keyed */
     atomic_uint bad;              /* calls against the contract */
     atomic_uint max_frames;       /* largest nframes seen */
     atomic_uint min_frames;       /* smallest (0 = none yet) */
@@ -58,6 +61,7 @@ static inline void ti_counts_init(ti_counts *c)
     atomic_init(&c->resets, 0);
     atomic_init(&c->params, 0);
     atomic_init(&c->process_calls, 0);
+    atomic_init(&c->keyed_calls, 0);
     atomic_init(&c->bad, 0);
     atomic_init(&c->max_frames, 0);
     atomic_init(&c->min_frames, 0);
@@ -98,17 +102,23 @@ static inline void ti_reset(bm_processor *bp)
     p->inner->vt->reset(p->inner);
 }
 
-static inline void ti_process(bm_processor *bp, bm_sample_t *const *io, uint32_t channels,
-                              uint32_t nframes)
+/* process (key NULL) and process_keyed: the key goes to the effect's own
+ * process_keyed, or is not heard by one that has none. */
+static inline void ti_process_any(bm_processor *bp, bm_sample_t *const *io, uint32_t channels,
+                                  const bm_sample_t *const *key, uint32_t key_channels,
+                                  uint32_t nframes)
 {
     ti_proc *p = (ti_proc *)bp;
     ti_counts *c = p->c;
     if (!p->prepared || atomic_load(&p->destroyed) || channels != p->channels ||
-        nframes == 0 || nframes > p->max_block) {
+        nframes == 0 || nframes > p->max_block ||
+        (key && (key_channels < 1 || key_channels > 2 || !key[0] ||
+                 (key_channels > 1 && !key[1]) || key[0] == io[0]))) {
         atomic_fetch_add(&c->bad, 1);
         return;
     }
     atomic_fetch_add(&c->process_calls, 1);
+    if (key) atomic_fetch_add(&c->keyed_calls, 1);
     atomic_fetch_or(&c->channels_seen, 1u << channels);
     unsigned m = atomic_load(&c->max_frames);
     while (nframes > m && !atomic_compare_exchange_weak(&c->max_frames, &m, nframes)) {
@@ -118,7 +128,10 @@ static inline void ti_process(bm_processor *bp, bm_sample_t *const *io, uint32_t
     }
     switch (p->mode) {
     case TI_REAL:
-        p->inner->vt->process(p->inner, io, channels, nframes);
+        if (key && p->inner->vt->process_keyed)
+            p->inner->vt->process_keyed(p->inner, io, channels, key, key_channels, nframes);
+        else
+            p->inner->vt->process(p->inner, io, channels, nframes);
         break;
     case TI_ZERO:
         for (uint32_t ch = 0; ch < channels; ch++) memset(io[ch], 0, nframes * sizeof(float));
@@ -131,7 +144,29 @@ static inline void ti_process(bm_processor *bp, bm_sample_t *const *io, uint32_t
         for (uint32_t ch = 0; ch < channels; ch++)
             for (uint32_t i = 0; i < nframes; i++) io[ch][i] = nanf("");
         break;
+    case TI_DUCK:
+        if (!key) break;
+        for (uint32_t i = 0; i < nframes; i++) {
+            float k = fabsf(key[0][i]);
+            if (key_channels > 1 && fabsf(key[1][i]) > k) k = fabsf(key[1][i]);
+            const float g = k >= 1.0f ? 0.0f : 1.0f - k;
+            for (uint32_t ch = 0; ch < channels; ch++) io[ch][i] *= g;
+        }
+        break;
     }
+}
+
+static inline void ti_process(bm_processor *bp, bm_sample_t *const *io, uint32_t channels,
+                              uint32_t nframes)
+{
+    ti_process_any(bp, io, channels, NULL, 0, nframes);
+}
+
+static inline void ti_process_keyed(bm_processor *bp, bm_sample_t *const *io, uint32_t channels,
+                                    const bm_sample_t *const *key, uint32_t key_channels,
+                                    uint32_t nframes)
+{
+    ti_process_any(bp, io, channels, key, key_channels, nframes);
 }
 
 static inline void ti_set_param(bm_processor *bp, uint32_t param, float value)
@@ -162,6 +197,7 @@ static inline void ti_destroy(bm_processor *bp)
 
 static const bm_processor_vtbl ti_vtbl = {
     "test-wrapper", ti_prepare, ti_reset, ti_process, ti_set_param, ti_latency, ti_destroy,
+    ti_process_keyed,
 };
 
 /* The factory: `user` is a ti_counts. */

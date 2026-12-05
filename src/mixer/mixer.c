@@ -23,6 +23,16 @@
  * Segments.  A block is mixed in segments that end where a frame-stamped
  * change is due, so such a change starts on its exact sample.
  *
+ * Side-chains.  Every insert slot of a bus or the master can be keyed by a
+ * track (BM_CTL_INSERT_KEY); it has a key buffer of its own (KEY_SLOTS of
+ * them).  In each segment the tracks are mixed before the buses and the
+ * master, so when a track has run its inserts its signal is copied into the
+ * key buffer of every slot it keys (track.key_dst), and the key buffer of
+ * a slot whose track had nothing to give is silence.  The keyed processor
+ * then gets io and key for the very same frames.  The key goes nowhere
+ * else: no sum, no meter.  A track never keys a track, so there is no
+ * order to work out and no cycle to refuse.
+ *
  * Denormals and garbage.  A strip's input (after its inserts) passes
  * through sane(): anything below BM_MIX_FLOOR, above BM_MIX_CEIL or NaN
  * becomes 0.  A coefficient is 0 or at least COEF_FLOOR, at both ends of
@@ -64,6 +74,10 @@
 enum { ST_OFF = 0, ST_ON = 1, ST_CLOSING = 2 };
 
 #define NO_GROUP 0xFFu                 /* track.group: the master */
+
+/* Insert slots that can be keyed: those of the buses, then the master's. */
+#define KEY_MASTER0 (BM_MAX_BUSES * BM_MAX_INSERTS)
+#define KEY_SLOTS   (KEY_MASTER0 + BM_MAX_INSERTS)
 
 /* ------------------------------------------------------------------------
  * A smoothed gain coefficient
@@ -367,6 +381,7 @@ typedef struct track {
     coef     send[BM_MAX_BUSES][2];    /* source side -> bus side */
     bm_insert_chain chain;
     uint8_t  fx_ch[BM_MAX_INSERTS];    /* channels when the slot got its processor */
+    uint64_t key_dst;                  /* bit d: it keys insert slot d (KEY_*) */
     meter    in[2], out[2];
 } track;
 
@@ -399,6 +414,11 @@ struct bm_mixer {
     bool     any_track_solo, any_bus_solo;
     uint32_t bus_mask;                 /* bit k: bus k is not ST_OFF */
 
+    /* side-chains, per keyable insert slot (KEY_*) */
+    uint32_t key[KEY_SLOTS];           /* track slot, BM_KEY_SELF or BM_KEY_SILENT */
+    uint8_t  key_ch[KEY_SLOTS];        /* channels in kbuf this segment */
+    uint64_t keyed;                    /* bit d: key[d] is not BM_KEY_SELF */
+
     /* stamped changes waiting for their sample, in frame order */
     bm_ctl_msg  pend[BM_MIX_MAX_TIMED];
     uint32_t    pend_head, pend_n;
@@ -413,6 +433,7 @@ struct bm_mixer {
     float *tout[2];                    /* ... and its post-fader output */
     float *bsum[BM_MAX_BUSES][2];
     float *msum[2];
+    float *kbuf[KEY_SLOTS][2];         /* the key of each keyable slot */
 };
 
 void bm_mixer_pan_gains(uint32_t channels, float pan, float *left, float *right)
@@ -844,7 +865,7 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
     m->cfg = *cfg;
 
     const size_t n = cfg->block_frames;
-    const size_t bufs = 4 + 2 * BM_MAX_BUSES + 2;
+    const size_t bufs = 4 + 2 * BM_MAX_BUSES + 2 + 2 * KEY_SLOTS;
     m->mem = malloc(bufs * n * sizeof *m->mem);
     if (!m->mem) {
         free(m);
@@ -858,6 +879,11 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
         for (uint32_t s = 0; s < 2; s++, p += n) m->bsum[k][s] = p;
     for (uint32_t s = 0; s < 2; s++, p += n) m->msum[s] = p;
+    for (uint32_t d = 0; d < KEY_SLOTS; d++) {
+        for (uint32_t s = 0; s < 2; s++, p += n) m->kbuf[d][s] = p;
+        m->key[d] = BM_KEY_SELF;
+        m->key_ch[d] = 1;
+    }
 
     const uint64_t rate = cfg->sample_rate;
     m->ramp = (int32_t)(rate * BM_MIX_RAMP_MS / 1000u);
@@ -935,6 +961,28 @@ static bm_insert_chain *chain_of(bm_mixer *m, const bm_ctl_msg *msg)
     }
 }
 
+/* The keyable slot a message is about: KEY_SLOTS for none (a track, a
+ * strip or slot out of range). */
+static uint32_t key_slot_of(const bm_ctl_msg *msg)
+{
+    if (msg->index >= BM_MAX_INSERTS) return KEY_SLOTS;
+    if (msg->strip_kind == BM_STRIP_BUS && msg->strip < BM_MAX_BUSES)
+        return (uint32_t)msg->strip * BM_MAX_INSERTS + msg->index;
+    if (msg->strip_kind == BM_STRIP_MASTER) return KEY_MASTER0 + msg->index;
+    return KEY_SLOTS;
+}
+
+/* Slot d listens to `src` (a track slot, BM_KEY_SELF or BM_KEY_SILENT). */
+static void key_assign(bm_mixer *m, uint32_t d, uint32_t src)
+{
+    const uint64_t bit = (uint64_t)1 << d;
+    if (m->key[d] < BM_MAX_TRACKS) m->trk[m->key[d]].key_dst &= ~bit;
+    m->key[d] = src;
+    if (src < BM_MAX_TRACKS) m->trk[src].key_dst |= bit;
+    if (src == BM_KEY_SELF) m->keyed &= ~bit;
+    else m->keyed |= bit;
+}
+
 void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
 {
     switch (msg->type) {
@@ -976,7 +1024,18 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
         bm_insert_chain *c = chain_of(m, msg);
         if (!c || msg->index >= BM_MAX_INSERTS) return msg->data.ptr;
         if (msg->strip_kind == BM_STRIP_TRACK) m->trk[msg->strip].fx_ch[msg->index] = m->trk[msg->strip].channels;
+        /* A new processor starts by listening to itself. */
+        const uint32_t d = key_slot_of(msg);
+        if (d < KEY_SLOTS) key_assign(m, d, BM_KEY_SELF);
         return bm_insert_chain_set(c, msg->index, msg->data.ptr);
+    }
+
+    case BM_CTL_INSERT_KEY: {
+        const uint32_t d = key_slot_of(msg);
+        const uint32_t src = msg->value.u;
+        if (d < KEY_SLOTS && (src < BM_MAX_TRACKS || src == BM_KEY_SELF || src == BM_KEY_SILENT))
+            key_assign(m, d, src);
+        break;
     }
 
     case BM_CTL_INSERT_BYPASS: {
@@ -1040,6 +1099,15 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
         for (uint32_t c = 0; c < nch; c++) k_sanitize(m->tin[c], n);
     }
 
+    /* What it keys hears it here: after its inserts, before anything that
+     * decides whether it is heard. */
+    for (uint64_t dst = t->key_dst; dst; dst &= dst - 1) {
+        uint32_t d = 0;
+        while (!((dst >> d) & 1u)) d++;
+        for (uint32_t c = 0; c < nch; c++) memcpy(m->kbuf[d][c], m->tin[c], (size_t)n * sizeof(float));
+        m->key_ch[d] = (uint8_t)nch;
+    }
+
     /* A mono track feeds both sides from its one channel. */
     const float *const x[2] = { m->tin[0], nch == 2 ? m->tin[1] : m->tin[0] };
 
@@ -1066,9 +1134,28 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
     }
 }
 
+/* The inserts of a bus or the master (keyable slots d0 .. d0 + 3), in
+ * order, in place: a keyed slot whose processor has a side-chain input
+ * listens to its key. */
+static void chain_run(bm_mixer *m, bm_insert_chain *c, uint32_t d0, bm_sample_t *const *io,
+                      uint32_t n)
+{
+    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++) {
+        bm_processor *p = c->slot[i].proc;
+        if (!p || c->slot[i].bypass) continue;
+        const uint32_t d = d0 + i;
+        if (((m->keyed >> d) & 1u) && p->vt->process_keyed) {
+            const bm_sample_t *const key[2] = { m->kbuf[d][0], m->kbuf[d][1] };
+            p->vt->process_keyed(p, io, 2, key, m->key_ch[d], n);
+        } else {
+            p->vt->process(p, io, 2, n);
+        }
+    }
+}
+
 static void mix_bus(bm_mixer *m, bus *b, uint32_t k, uint32_t n)
 {
-    bm_insert_chain_process(&b->chain, m->bsum[k], 2, n);
+    chain_run(m, &b->chain, k * BM_MAX_INSERTS, m->bsum[k], n);
     for (uint32_t s = 0; s < 2; s++) {
         float *x = m->bsum[k][s];
         const coef *c = &b->out[s];
@@ -1097,6 +1184,15 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
             memset(m->bsum[k][0], 0, bytes);
             memset(m->bsum[k][1], 0, bytes);
         }
+    /* A key is silence unless its track has something to give (mix_track
+     * copies it in). */
+    for (uint64_t keyed = m->keyed; keyed; keyed &= keyed - 1) {
+        uint32_t d = 0;
+        while (!((keyed >> d) & 1u)) d++;
+        memset(m->kbuf[d][0], 0, bytes);
+        memset(m->kbuf[d][1], 0, bytes);
+        m->key_ch[d] = 1;
+    }
 
     bool closed = false;
     for (uint32_t i = 0; i < BM_MAX_TRACKS; i++) {
@@ -1122,7 +1218,7 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
     }
     if (closed) update_all(m, m->ramp_fast);   /* sends to a bus that is gone */
 
-    bm_insert_chain_process(&m->mst.chain, m->msum, 2, n);
+    chain_run(m, &m->mst.chain, KEY_MASTER0, m->msum, n);
     bm_sample_t *const out[2] = { io->out_left, io->out_right };
     for (uint32_t s = 0; s < 2; s++) {
         float *x = m->msum[s];

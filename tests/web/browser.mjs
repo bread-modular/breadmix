@@ -302,6 +302,41 @@ try {
     is(await sent("insert_param").then((l) => l.at(-1)), { strip: "master", id: 0, slot: 0, param: 1, value: 1 }, "the master is id 0");
     await f.shot(join(shots, "insert-glue.png"));
   });
+  await step("inserts: a compressor on the master or a bus keyed by a track: switch, source, removed track; none on a track", async () => {
+    const room = await id(7), scOf = `breadmix.mock.state.master.inserts[0].sidechain`;
+    const scView = `[document.querySelector("#fxEditor .tg.sc").textContent, document.querySelector("#fxEditor .tg.sc").getAttribute("aria-pressed"), document.querySelector("#fxEditor .scsrc").value, document.querySelector("#fxEditor .schint").textContent]`;
+    await f.until(`document.querySelector("#fxEditor .dname").textContent === "Glue compressor" && !!document.querySelector("#fxEditor .sccard")`, "the master's glue has a side-chain");
+    is(await f.eval(scView), ["SELF", "false", "0", "Off: compresses by its own input."], "off, no track");
+    is(await f.eval(`[...document.querySelector("#fxEditor .scsrc").options].map((o) => o.text).slice(0, 3)`), ["Choose a track…", "Kick", "Snare top"], "the tracks to choose from");
+    await f.eval("breadmix.mock.received.length = 0");
+    await f.eval(`(() => { const s = document.querySelector("#fxEditor .scsrc"); s.value = "${room}"; s.dispatchEvent(new Event("change")); })()`);
+    await f.until(`${scOf}?.on === true && ${scOf}.track === ${room}`, "keyed by Room");
+    is(await sent("insert_sidechain"), [{ strip: "master", id: 0, slot: 0, on: true, track: room }], "insert_sidechain");
+    await shows(`[...${scView}, document.querySelector("${slot("#master", 1)}").classList.contains("keyed")]`, ["EXTERNAL", "true", String(room), "Ducks by Room: heard only by the detector, before its fader.", true], "shown, the slot marked");
+    await f.shot(join(shots, "insert-sidechain.png"));
+    await f.click("#fxEditor .tg.sc");
+    await f.until(`${scOf}?.on === false`, "the switch off");
+    is(await daemon("master.inserts[0].sidechain.track"), room, "the track kept for next time");
+    await shows(scView, ["SELF", "false", String(room), "Off: compresses by its own input."], "off, its track still shown");
+    await f.click("#fxEditor .tg.sc");
+    await f.until(`${scOf}?.on === true`, "on again");
+    // another page removes the track: the slot keeps it and says so; the switch still works
+    await f.eval(`breadmix.mock.ops["track.remove"]({ id: ${room} })`);
+    await shows(`[document.querySelector("#fxEditor .scsrc").selectedOptions[0].text, document.querySelector("#fxEditor .schint").textContent, document.querySelector("#fxEditor .schint").classList.contains("warn")]`,
+      ["A removed track", "Its track was removed: it hears silence and does not compress.", true], "the removed track");
+    await f.click("#fxEditor .tg.sc");
+    await f.until(`${scOf}?.on === false && ${scOf}.track === ${room}`, "off, with the removed track's id");
+    await f.eval(`breadmix.mock.ops["track.add"]({ name: "Room" })`);       // eight tracks again for the steps after
+    // a bus's compressor has one, a track's has none
+    await f.eval(`breadmix.mock.ops.insert_set({ strip: "bus", id: ${await daemon("buses[1].id")}, slot: 2, type: "compressor" })`);
+    await f.click(`${slot("#buses .strip:nth-of-type(2)", 3)} .fxopen`);
+    await f.until(`document.querySelector("#fxEditor .dpath").textContent === "Bus 2 · insert 3" && !!document.querySelector("#fxEditor .sccard")`, "the bus's compressor has a side-chain");
+    await f.eval(`breadmix.mock.ops.insert_set({ strip: "track", id: ${await id(2)}, slot: 3, type: "compressor" })`);
+    await f.click(`${slot("#tracks .strip:nth-of-type(3)", 4)} .fxopen`);
+    await f.until(`document.querySelector("#fxEditor .dpath").textContent === "Snare btm · insert 4" && document.querySelectorAll("#fxEditor .kn").length === 7`, "the track's compressor");
+    ok(!(await f.eval(`!!document.querySelector("#fxEditor .sccard")`)), "no side-chain on a track");
+    is(await f.eval(`breadmix.client.call("insert_sidechain", { strip: "track", id: ${await id(2)}, slot: 3, on: true, track: ${await id(0)} }).then(() => "ack", (e) => e.code)`), "invalid", "refused on a track");
+  });
   // (the driver's Enter does not activate a button: activeElement.click() is the click a key makes, detail 0)
   await step("inserts: keys: Enter on a slot opens the editor, Tab moves inside it, Escape closes it and gives the focus back", async () => {
     await f.key("Escape");
@@ -730,6 +765,24 @@ try {
     const bars = `[...document.querySelectorAll("#tracks .strip.group .vmeter .fill")].map((n) => n.style.transform).join()`, a = await f.eval(bars);
     await sleep(400);
     ok(a !== await f.eval(bars), "its meter moves with its tracks");
+  });
+  await step("groups: a compressor on the group keyed by its kick (external side-chain)", async () => {
+    const g = await group(), kick = await f.eval(`breadmix.mock.state.tracks.find((t) => t.name === "Kick").id`);
+    const gslot = (i) => slot("#tracks .strip.group", i), scOf = `breadmix.mock.state.buses.find((b) => b.id === ${g}).inserts[0]`;
+    await f.eval(`breadmix.mock.ops.insert_set({ strip: "bus", id: ${g}, slot: 0, type: "compressor" })`);
+    await f.click(`${gslot(1)} .fxopen`);
+    await f.until(`document.querySelector("#fxEditor .dpath").textContent === "Drums · insert 1" && !!document.querySelector("#fxEditor .sccard")`, "the group's compressor has a side-chain");
+    await f.eval("breadmix.mock.received.length = 0");
+    await f.eval(`(() => { const s = document.querySelector("#fxEditor .scsrc"); s.value = "${kick}"; s.dispatchEvent(new Event("change")); })()`);
+    await f.until(`${scOf}.sidechain?.on === true && ${scOf}.sidechain.track === ${kick}`, "keyed by the kick");
+    is(await sent("insert_sidechain"), [{ strip: "bus", id: g, slot: 0, on: true, track: kick }], "the group by its id, the kick by its id");
+    await shows(`[document.querySelector("#fxEditor .tg.sc").textContent, document.querySelector("#fxEditor .schint").textContent, document.querySelector("${gslot(1)}").classList.contains("keyed")]`,
+      ["EXTERNAL", "Ducks by Kick: heard only by the detector, before its fader.", true], "shown, the group's slot marked");
+    is(await inGroup(g), ["Kick", "Snare top", "Snare btm"], "the kick stays where it is heard: in the group");
+    await f.shot(join(shots, "group-sidechain.png"));
+    await f.key("Escape");
+    await f.until(`document.getElementById("fxEditor").hidden`, "closed");
+    await f.eval(`breadmix.mock.ops.insert_set({ strip: "bus", id: ${g}, slot: 0, type: "" })`);
   });
   await step("groups: the button hides and shows the tracks, after a reload too; nothing is sent", async () => {
     const g = await group(), disc = "#tracks .strip.group .gdisc";

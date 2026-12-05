@@ -36,7 +36,7 @@ export const FX = [
     P("hc_on", "High cut", "", "bool", 0, 1, 0, 1), P("hc_f", "High cut frequency", "Hz", "log", 10, 20000, 16000), P("hc_q", "High cut resonance", "Q", "log", 0.5, 6, 0.7071),
     P("hc_slope", "High cut slope", "", "enum", 0, 2, 0, 1, SLOPES),
   ] },
-  { type: "glue", label: "Glue compressor", params: [
+  { type: "glue", label: "Glue compressor", sidechain: true, params: [
     P("thr", "Threshold", "dB", "lin", -40, 0, -10, 0.1), P("ratio", "Ratio", "", "enum", 0, 2, 0, 1, "2,4,10"),
     P("att", "Attack (ms)", "", "enum", 0, 6, 5, 1, ".01,.1,.3,1,3,10,30"), P("rel", "Release (s)", "", "enum", 0, 6, 6, 1, ".1,.2,.4,.6,.8,1.2,A"),
     P("makeup", "Make-up", "dB", "lin", 0, 20, 0, 0.1), P("range", "Range (max reduction)", "dB", "lin", 1, 40, 40, 0.5),
@@ -47,7 +47,7 @@ export const FX = [
     P("auto", "Auto release", "", "bool", 0, 1, 1, 1), P("la", "Look-ahead", "ms", "lin", 0, 5, 1.5, 0.1),
   ] },
   // as src/fx/compressor.c has it: a standard compressor, fully wet; less mix = parallel compression
-  { type: "compressor", label: "Compressor", params: [
+  { type: "compressor", label: "Compressor", sidechain: true, params: [
     P("threshold", "Threshold", "dB", "lin", -60, 0, -18, 0.1), P("ratio", "Ratio", ":1", "log", 1, 20, 4), P("knee", "Knee", "dB", "lin", 0, 24, 6, 0.5),
     P("attack", "Attack", "ms", "log", 0.1, 200, 10), P("release", "Release", "ms", "log", 5, 2000, 100),
     P("makeup", "Make-up", "dB", "lin", 0, 36, 0, 0.1), P("mix", "Mix", "%", "lin", 0, 100, 100, 1),
@@ -540,6 +540,20 @@ export class MockServer {
       const x = this.#effect(m);
       if (typeof m.bypass !== "boolean") throw new Fail("bad_request", `"bypass" must be true or false`);
       x.bypass = m.bypass;
+      this.#changedAfterAck();
+    },
+    // A compressor on a bus or the master keyed by a track (by id; 0 = none); "track" missing = the
+    // one it has.  A track's id is kept when the track goes, as breadmixd keeps it.
+    "insert_sidechain": (m) => {
+      if (m.strip === "track") throw new Fail("invalid", "only a bus or the master has side-chains");
+      const x = this.#effect(m);
+      if (!FX.find((d) => d.type === x.type)?.sidechain) throw new Fail("invalid", `"${x.type}" has no side-chain input`);
+      if (typeof m.on !== "boolean") throw new Fail("bad_request", `"on" must be true or false`);
+      const track = m.track === undefined ? x.sidechain?.track ?? 0 : m.track;
+      if (!Number.isInteger(track) || track < 0) throw new Fail("invalid", `"track" is a track's id, or 0 for none`);
+      if (track && !this.state.tracks.some((t) => t.id === track) && track !== x.sidechain?.track) throw new Fail("not_found", `there is no track ${track}`);
+      if (m.on || track) x.sidechain = { on: m.on, track };
+      else delete x.sidechain;
       this.#changedAfterAck();
     },
     "insert_param": (m) => {

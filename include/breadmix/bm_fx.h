@@ -40,6 +40,10 @@
  * On a stereo strip the detectors of the dynamics devices are linked (one
  * gain for both channels); the filters run per channel.
  *
+ * External side-chain: the detectors of "compressor" and "glue" can listen
+ * to a key instead of to their input (process_keyed in bm_insert.h,
+ * bm_fx_sidechain below): on a bus or the master, the kick ducks the rest.
+ *
  * Using a device (bm_insert.h has the threads of each call):
  *
  *   bm_processor *p = bm_fx_create("limiter");     control: defaults set
@@ -103,6 +107,17 @@ const bm_fx_desc *bm_fx_at(unsigned i);
 
 /* The device of this type name; NULL for an unknown name or NULL. */
 const bm_fx_desc *bm_fx_find(const char *type);
+
+/*
+ * True when the device's detector can listen to an external side-chain:
+ * its processors have process_keyed (bm_insert.h).  "compressor" and
+ * "glue".  Keyed, the detector reads the key instead of the input (a
+ * stereo key linked as a stereo input is, a mono key alone); the audio,
+ * and everything else of the device (the glue's side-chain high pass
+ * included, which then filters the key), stay as they are.  False for
+ * NULL and for a descriptor not of the registry.
+ */
+bool bm_fx_sidechain(const bm_fx_desc *desc);
 
 /*
  * Control.  A new processor of this type with every parameter at its

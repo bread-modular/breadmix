@@ -57,7 +57,7 @@ static void toy_param(bm_processor *p, uint32_t i, float v)
 }
 
 static const bm_processor_vtbl toy_vt = {
-    "toy", NULL, toy_reset, toy_process, toy_param, NULL, NULL,
+    "toy", NULL, toy_reset, toy_process, toy_param, NULL, NULL, NULL,
 };
 
 static void toy_init(toy *t, float gain, float offset, uint32_t channels)

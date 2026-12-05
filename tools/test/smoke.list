@@ -87,3 +87,10 @@ test_app_groups
 test_server_groups
 test_session_groups
 test_render_groups
+
+## Duck a bus, a group or the master by a kick (external side-chain): measured, heard once, the key never heard; removed, undone, saved and opened; offline the same
+test_fx_sidechain
+test_mixer_sidechain
+test_app_sidechain
+test_server_sidechain
+test_render_sidechain
