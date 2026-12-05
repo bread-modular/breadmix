@@ -187,10 +187,12 @@ svg.knob { width: 34px; height: 34px; flex: 0 0 34px; cursor: ns-resize; touch-a
 .cap.fold::after { content: "\25b8"; }
 body.fx-open .cap.fold::after { content: "\25be"; }
 
-/* insert slots (inserts.js): a power dot and the effect's name; folded, a row of small marks
-   (amber: an effect works there, outlined: bypassed, dashed: empty) that open the editor too */
+/* Occupied insert positions and one Add button. Folded, the effects are marks. */
 .slots { display: flex; gap: 3px; padding: 3px 0 1px; }
-body.fx-open .slots { display: grid; grid-template-columns: minmax(0, 1fr); padding: 3px 0; }
+body.fx-open .slots { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; padding: 3px 0; }
+body.fx-open #tracks .slots { min-height: var(--track-fx-height, 0); }
+.fxused { display: flex; flex: 1 1 auto; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+body.fx-open .fxused { display: grid; grid-auto-rows: var(--fx-row, 22px); max-height: calc(4 * var(--fx-row, 22px) + 9px); overflow-x: hidden; overflow-y: auto; }
 .fxslot { position: relative; display: flex; align-items: center; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); }
 body.fx-open .fxslot { height: 22px; padding-left: 4px; }
 .fxopen { flex: 1 1 auto; align-self: stretch; min-width: 0; display: flex; align-items: center; border: 0; background: none; padding: 0 5px; cursor: pointer; text-align: left; border-radius: 5px; }
@@ -203,7 +205,9 @@ body.fx-open .fxslot { height: 22px; padding-left: 4px; }
 .fxslot.unknown .fxname { color: var(--warning); }
 .fxslot.sel { border-color: var(--accent); background: var(--surface-2); border-style: solid; }
 .fxopen:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-dim); }
-body:not(.fx-open) .fxslot { flex: 1 1 0; height: 10px; border-radius: 3px; }
+body:not(.fx-open) .fxslot { flex: 1 1 0; min-width: 8px; height: 10px; border-radius: 3px; }
+body:not(.fx-open) .fxslot.free { flex: 0 0 24px; }
+body:not(.fx-open) .fxslot.free .fxname { display: inline; }
 body:not(.fx-open) .fxslot .pwr, body:not(.fx-open) .fxslot .fxname { display: none; }
 body:not(.fx-open) .fxslot:not(.free) { background: var(--accent); border-color: var(--accent); }
 body:not(.fx-open) .fxslot.byp { background: transparent; border-color: var(--accent-dim); }
@@ -377,8 +381,8 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .dback { display: none; }
 .dpath { font-size: 11px; letter-spacing: 0.12em; color: var(--text-muted); font-weight: 700; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; max-width: none; }
 .fxnav { flex: 0 0 auto; }
-.fxnav button { min-width: 24px; position: relative; font-variant-numeric: tabular-nums; }
-.fxnav button.used:not(.sel)::after { content: ""; position: absolute; right: 2px; top: 2px; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.fxnav .fxposition { min-width: 0; max-width: 9rem; }
+.fxnav .fxnavadd { min-width: 28px; }
 .fxidentity { display: flex; flex-direction: column; min-width: 0; }
 .dname { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .dhint { color: var(--text-muted); font-size: 11px; flex: 1 1 120px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -510,7 +514,7 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
   .fxhead .fxnav { grid-area: nav; justify-self: start; }
   .fxhead .fxacts { grid-area: actions; }
   .fxhead .dhint { display: none; }
-  .fxhead .tg, .fxhead .mini, #fxEditor .dback, .fxhead .fxnav button { height: 40px; }
+  .fxhead .tg, .fxhead .mini, #fxEditor .dback, .fxhead .fxnav :is(select, button) { height: 40px; }
   .fxhead .fxnav button { min-width: 38px; }
   .fxhead .mini { padding-inline: 7px; }
   .fxhead .fxacts { gap: 4px; }
@@ -717,11 +721,14 @@ dialog::backdrop { background: #0009; }
   .mini { height: 28px; padding: 0 9px; }
   .seg button { height: 28px; }
   .mb { height: 32px; }
+  body.fx-open .slots { --fx-row: 30px; }
   body.fx-open .fxslot { height: 30px; }
-  body:not(.fx-open) .fxslot { height: 18px; }
+  body:not(.fx-open) .fxslot { height: 24px; }
+  body:not(.fx-open) .fxslot.free { flex-basis: 32px; }
   .pwr { width: 18px; height: 18px; }
   .kn svg.knob { width: 44px; height: 44px; flex-basis: 44px; }
-  .fxnav button { min-width: 32px; }
+  .fxnav :is(select, button) { min-height: 36px; }
+  .fxnav .fxnavadd { min-width: 36px; }
   .mitem { padding: 11px 10px; }
   .btn { height: 38px; }
   body { -webkit-touch-callout: none; }

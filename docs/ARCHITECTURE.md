@@ -44,7 +44,7 @@ development machine).
   alone. With a take selected the tracks are that take, with none their
   live inputs. No overdubbing: the transport is
   either recording or playing, never both.
-- **Insert effects**: every strip has four insert slots with a fixed
+- **Insert effects**: every strip has a grow-on-demand chain with a fixed
   block-processing interface (section 12), not automated.
 
 ## 2. Hard rules
@@ -871,13 +871,19 @@ typedef struct bm_processor_vtbl {
 } bm_processor_vtbl;
 ```
 
-Every strip owns a `bm_insert_chain` of `BM_MAX_INSERTS` (4) slots, processed
-in order, in place, on the strip's channel count. Where the chain sits is
-shown in section 5. The mixer calls `bm_insert_chain_process` at that point
-for every strip from day one (an empty chain costs four pointer tests), so
-adding an effect later means writing a `bm_processor` and nothing else. The
-control messages (`BM_CTL_INSERT_SET`, `_BYPASS`, `_PARAM`) and the hand-over
-of retired processors already exist and are tested.
+Every strip owns a `bm_insert_chain` of occupied nodes in ascending slot
+order. The mixer claims and returns nodes from one pool shared by all strips,
+allocated and touched at mixer creation. The audio thread neither allocates
+nor frees processors; the control queue installs prepared processors and the
+retirement event hands old ones back. Empty positions cost no per-block work.
+
+There are 32 addressable positions per strip. The session model retains the
+four original positions inline and stores only occupied later positions in a
+128-entry shared pool. The model remains independently copyable for undo,
+autosave and export. A full pool rejects an addition without changing the
+chain, and clearing an insert gives the entry back. The mixer pool has room
+for all original positions plus those 128 entries. Restore sends removals
+before additions so the transition also fits at capacity.
 
 The built-in effects (`bm_fx.h`, `src/fx/`) are such processors: a registry
 of five mastering devices (`filter`, `limiter`, `multiband`, `compressor`,
@@ -895,8 +901,8 @@ to the track instead of to its own input; the audio path is unchanged.
 
 - **Tap and routing.** The key is the track's signal after its own inserts
   and before its mute, fader, pan, sends and output: a muted kick still
-  keys. The mixer copies it into a key buffer of the slot and hands it to
-  `process_keyed`; it goes to no sum, send, meter or output, so nothing is
+  keys. The mixer copies it once into the source track's key buffer and hands
+  it to all `process_keyed` listeners; it goes to no sum, send, meter or output, so nothing is
   heard twice and routing does not change.
 - **Timing.** Every track is mixed before any bus and the master in each
   segment of a block, so key frame *i* is the same instant as audio frame

@@ -400,7 +400,7 @@ BM_TEST(message_basics)
     BM_CHECK(tc_num(v, "client") >= 1);
     BM_CHECK_NEAR(tc_num(v, "limits.tracks"), 64, 0);
     BM_CHECK_NEAR(tc_num(v, "limits.buses"), 8, 0);
-    BM_CHECK_NEAR(tc_num(v, "limits.inserts"), 4, 0);
+    BM_CHECK_NEAR(tc_num(v, "limits.inserts"), BM_MAX_INSERTS, 0);
     BM_CHECK_NEAR(tc_num(v, "limits.gain_min_db"), -60, 0);
     BM_CHECK_NEAR(tc_num(v, "limits.gain_max_db"), 12, 0);
     BM_CHECK_NEAR(tc_num(v, "limits.fader_taper"), 2, 0);

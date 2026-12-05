@@ -63,10 +63,10 @@ static void write_model(bm_json_out *o, const bm_model *m)
     bm_json_end_array(o);
     bm_json_key(o, "buses");
     bm_json_begin_array(o);
-    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, &m->buses[i]);
+    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, m, &m->buses[i]);
     bm_json_end_array(o);
     bm_json_key(o, "master");
-    bm_json_put_master(o, &m->master);
+    bm_json_put_master(o, m);
     bm_json_key(o, "midi");
     bm_json_begin_object(o);
     bm_json_key(o, "mappings");
@@ -345,8 +345,8 @@ static bool read_sidechain(reader *r, const bm_json *sv, const char *strip, unsi
     return true;
 }
 
-static bool read_inserts(reader *r, const bm_json *obj, const char *strip, bool keyable,
-                         bm_fx_slot_model *inserts)
+static bool read_inserts(reader *r, const bm_json *obj, const char *strip, bm_strip_kind kind,
+                         uint32_t index)
 {
     const bm_json *v = bm_json_get(obj, "inserts");
     if (!v) return true;
@@ -355,8 +355,6 @@ static bool read_inserts(reader *r, const bm_json *obj, const char *strip, bool 
         return damaged(r, "\"%s\" has more than %d inserts", strip, BM_MAX_INSERTS);
     for (size_t i = 0; i < bm_json_len(v); i++) {
         const bm_json *sv = bm_json_at(v, i);
-        bm_fx_slot_model *slot = &inserts[i];
-        memset(slot, 0, sizeof *slot);
         if (bm_json_typeof(sv) == BM_JSON_NULL) continue;
         if (!want(r, sv, BM_JSON_OBJECT, "an insert")) return false;
 
@@ -378,8 +376,8 @@ static bool read_inserts(reader *r, const bm_json *obj, const char *strip, bool 
 
         if (!*type) continue;   /* empty, as null */
         const bm_fx_desc *d = bm_fx_find(type);
+        bm_fx_slot_model effect = { 0 }, *slot = &effect;
         if (!d || !bm_strlcpy(slot->type, d->type, sizeof slot->type)) {
-            memset(slot, 0, sizeof *slot);
             bm_log(BM_LOG_WARN, "%s: insert %u of \"%s\" is an effect this BreadMix does not "
                    "have (\"%.64s\"): left out", r->path, (unsigned)i + 1, strip, type);
             continue;
@@ -392,7 +390,10 @@ static bool read_inserts(reader *r, const bm_json *obj, const char *strip, bool 
             val = val < -1e30 ? -1e30 : val > 1e30 ? 1e30 : val;
             slot->params[k] = bm_model_insert_clamp(d, k, (float)val);
         }
-        if (!read_sidechain(r, sv, strip, (unsigned)i, keyable, slot)) return false;
+        if (!read_sidechain(r, sv, strip, (unsigned)i, kind != BM_STRIP_TRACK, slot)) return false;
+        if (bm_model_insert_store(r->m, kind, index, (uint32_t)i, slot) != BM_OK)
+            return damaged(r, "more than %d occupied insert positions beyond slot %d in the session",
+                           BM_EXTRA_INSERTS, BM_INLINE_INSERTS);
         if (pv && bm_json_len(pv) > n)
             bm_log(BM_LOG_WARN, "%s: insert %u of \"%s\" (%s) has %u parameters too many: "
                    "left out", r->path, (unsigned)i + 1, strip, d->type,
@@ -439,7 +440,7 @@ static bool read_buses(reader *r, const bm_json *v)
         if (!read_name(r, bv, b->name) || !read_level(r, bv, "gain", BM_PARAM_GAIN, &b->gain_db) ||
             !read_level(r, bv, "pan", BM_PARAM_PAN, &b->pan) ||
             !read_bool(r, bv, "mute", &b->mute) || !read_bool(r, bv, "solo", &b->solo) ||
-            !read_inserts(r, bv, b->name, true, b->inserts))
+            !read_inserts(r, bv, b->name, BM_STRIP_BUS, (uint32_t)at))
             return false;
     }
     return true;
@@ -508,7 +509,7 @@ static bool read_tracks(reader *r, const bm_json *v)
             !read_bool(r, tv, "arm", &t->rec_arm) ||
             !read_bool(r, tv, "to_master", &t->to_master) ||
             !read_sends(r, bm_json_get(tv, "sends"), t) ||
-            !read_inserts(r, tv, t->name, false, t->inserts))
+            !read_inserts(r, tv, t->name, BM_STRIP_TRACK, (uint32_t)at))
             return false;
         /* Its group (absent or 0: the master).  The buses are read. */
         uint32_t group = 0;
@@ -604,7 +605,7 @@ static bool read_model(reader *r, const bm_json *root)
     if (master && (!want(r, master, BM_JSON_OBJECT, "\"master\"") ||
                    !read_level(r, master, "gain", BM_PARAM_GAIN, &m->master.gain_db) ||
                    !read_bool(r, master, "mute", &m->master.mute) ||
-                   !read_inserts(r, master, "Master", true, m->master.inserts)))
+                   !read_inserts(r, master, "Master", BM_STRIP_MASTER, 0)))
         return false;
     /* a side-chain's track that is gone keeps its id from new strips */
     if (r->max_id >= m->next_id) m->next_id = r->max_id + 1;

@@ -225,10 +225,10 @@ void bm_msg_state(bm_server *s)
     bm_json_end_array(o);
     bm_json_key(o, "buses");
     bm_json_begin_array(o);
-    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, &m->buses[i]);
+    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, m, &m->buses[i]);
     bm_json_end_array(o);
     bm_json_key(o, "master");
-    bm_json_put_master(o, &m->master);
+    bm_json_put_master(o, m);
     bm_json_end_object(o);
 }
 

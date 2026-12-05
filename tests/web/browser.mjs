@@ -182,7 +182,7 @@ try {
   });
 
   // ---- insert slots and their editor at the bottom of the mixer (inserts.js); the mock offers the 32bit Master's effects
-  const slot = (strip, i) => `${strip} .fxslot:nth-child(${i})`, kickSlot = (i) => slot("#tracks .strip:first-of-type", i);
+  const slot = (strip, i) => `${strip} .fxslot[data-slot='${i - 1}']`, kickSlot = (i) => slot("#tracks .strip:first-of-type", i);
   const sent = (op) => f.eval(`breadmix.mock.received.filter((m) => m?.op === "${op}").map(({ op, seq, ...m }) => m)`);
   const page = (text) => f.eval(`(() => {
     const s = document.querySelector("#fxEditor .fxpagesel");
@@ -200,7 +200,7 @@ try {
     await f.click(`${kickSlot(2)} .fxopen`);
     await f.until(`!document.getElementById("fxEditor").hidden && document.querySelectorAll("#fxEditor .fxpick").length === 5`, "the list of effects");
     is(await f.eval(`[...document.querySelectorAll("#fxEditor .fxpick b")].map((n) => n.textContent)`), ["Filter", "Glue compressor", "Limiter", "Compressor", "Multiband"], "the effects of hello.fx");
-    is(await f.eval(`[document.querySelector("${kickSlot(2)}").classList.contains("sel"), document.querySelector("#fxEditor .dpath").textContent, document.querySelector("#fxEditor .fxnav .sel").textContent]`), [true, "Kick · insert 2", "2"], "the slot is the selected one");
+    is(await f.eval(`[document.querySelector("${kickSlot(2)}").classList.contains("sel"), document.querySelector("#fxEditor .dpath").textContent, document.querySelector("#fxEditor .fxposition").value]`), [true, "Kick · insert 2", "1"], "the slot is the selected one");
     const ed = await rect("#fxEditor"), mixer = await rect("#mixer"), side = await rect("#side");
     ok(mixer.bottom <= ed.top + 1 && ed.bottom <= 1080 && ed.left >= 0 && ed.right <= side.left, `the editor under the mixer: ${JSON.stringify(ed)}`);
     ok(ed.height >= 240 && ed.height <= 401, `editor height ${ed.height}`);
@@ -279,7 +279,7 @@ try {
     await f.until(`breadmix.mock.state.tracks[0].inserts[1] === null && document.querySelector("${kickSlot(2)}").classList.contains("free") && document.querySelectorAll("#fxEditor .fxpick").length === 5 && !document.getElementById("fxEditor").hidden`, "removed, the list again");
   });
   await step("inserts: slot buttons, the graphs' points and splits, a bus and the master", async () => {
-    await f.click("#fxEditor .fxnav button:nth-child(1)");
+    await f.eval(`(() => { const n = document.querySelector("#fxEditor .fxposition"); n.value = "0"; n.dispatchEvent(new Event("change")); })()`);
     await f.until(`document.querySelector("#fxEditor .dname").textContent === "Filter" && !!document.querySelector("#fxEditor .chart circle.dot")`, "the filter of slot 1");
     await f.eval("breadmix.mock.received.length = 0");
     const dot = await f.eval(`(() => { const r = document.querySelector("#fxEditor .chart circle.dot").getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`);
@@ -337,10 +337,14 @@ try {
     await f.eval(`breadmix.mock.ops["track.add"]({ name: "Room" })`);       // eight tracks again for the steps after
     // a bus's compressor has one, a track's has none
     await f.eval(`breadmix.mock.ops.insert_set({ strip: "bus", id: ${await daemon("buses[1].id")}, slot: 2, type: "compressor" })`);
-    await f.click(`${slot("#buses .strip:nth-of-type(2)", 3)} .fxopen`);
+    const busFx = `${slot("#buses .strip:nth-of-type(2)", 3)} .fxopen`;
+    await f.until(`!!document.querySelector("${busFx}")`, "the bus insert row arrived");
+    await f.click(busFx);
     await f.until(`document.querySelector("#fxEditor .dpath").textContent === "Bus 2 · insert 3" && !!document.querySelector("#fxEditor .sccard")`, "the bus's compressor has a side-chain");
     await f.eval(`breadmix.mock.ops.insert_set({ strip: "track", id: ${await id(2)}, slot: 3, type: "compressor" })`);
-    await f.click(`${slot("#tracks .strip:nth-of-type(3)", 4)} .fxopen`);
+    const trackFx = `${slot("#tracks .strip:nth-of-type(3)", 4)} .fxopen`;
+    await f.until(`!!document.querySelector("${trackFx}")`, "the track insert row arrived");
+    await f.click(trackFx);
     await f.until(`document.querySelector("#fxEditor .dpath").textContent === "Snare btm · insert 4" && document.querySelectorAll("#fxEditor .kn").length === 7`, "the track's compressor");
     ok(!(await f.eval(`!!document.querySelector("#fxEditor .sccard")`)), "no side-chain on a track");
     is(await f.eval(`breadmix.client.call("insert_sidechain", { strip: "track", id: ${await id(2)}, slot: 3, on: true, track: ${await id(0)} }).then(() => "ack", (e) => e.code)`), "invalid", "refused on a track");
@@ -373,7 +377,7 @@ try {
     await f.eval("breadmix.learn.setMode(false)");
     const { id: tmp } = await f.eval(`breadmix.mock.ops["track.add"]({ name: "Temp" })`);
     await f.eval(`breadmix.mock.ops.insert_set({ strip: "track", id: ${tmp}, slot: 3, type: "glue" })`);
-    await f.until(`document.querySelectorAll("#tracks .strip").length === 9 && !!document.querySelector("#tracks .strip:nth-of-type(9) .fxslot:nth-child(4) .pwr")`, "the new strip's glue");
+    await f.until(`document.querySelectorAll("#tracks .strip").length === 9 && !!document.querySelector("#tracks .strip:nth-of-type(9) .fxslot[data-slot='3'] .pwr")`, "the new strip's glue");
     await f.eval(`document.querySelector("#tracks .strip:nth-of-type(9)").scrollIntoView()`);
     await f.click(`${slot("#tracks .strip:nth-of-type(9)", 4)} .fxopen`);
     await f.until(`document.querySelector("#fxEditor .dpath").textContent === "Temp · insert 4"`);
@@ -926,8 +930,8 @@ try {
     is(await f.eval(`document.querySelector("${fxb}").title`), `Kit: ${label}. Click to edit the inserts below`, "its title lists the effects");
     await f.click(fxb);
     await f.until(`!${ed}.hidden && ${ed}.getBoundingClientRect().height > 150`, "the editor");
-    is(await f.eval(`(() => { const e = ${ed}.getBoundingClientRect(), a = document.getElementById("arrange").getBoundingClientRect(); return [document.body.classList.contains("view-arrange"), document.getElementById("mixer").hidden, e.top >= a.bottom, document.querySelector("#fxEditor .dpath").textContent, document.querySelector("#fxEditor .dname").textContent, document.querySelector("#fxEditor .fxnav .sel").textContent, document.querySelector("${fxb}").getAttribute("aria-expanded")]; })()`),
-      [true, true, true, "Kit · insert 2", label, "2", "true"], "under the arrangement, the group's effect, the mixer not shown");
+    is(await f.eval(`(() => { const e = ${ed}.getBoundingClientRect(), a = document.getElementById("arrange").getBoundingClientRect(); return [document.body.classList.contains("view-arrange"), document.getElementById("mixer").hidden, e.top >= a.bottom, document.querySelector("#fxEditor .dpath").textContent, document.querySelector("#fxEditor .dname").textContent, document.querySelector("#fxEditor .fxposition").value, document.querySelector("${fxb}").getAttribute("aria-expanded")]; })()`),
+      [true, true, true, "Kit · insert 2", label, "1", "true"], "under the arrangement, the group's effect, the mixer not shown");
     ok(await f.eval(`breadmix.arrange.rows.length > 0 && document.getElementById("arrScroll").clientHeight > 150`), "the lanes above it");
     await f.click("#fxEditor .fxclose");
     await f.until(`${ed}.hidden && document.querySelector("${fxb}").getAttribute("aria-expanded") === "false"`, "closed");
@@ -943,7 +947,7 @@ try {
     await f.until(`${ed}.hidden`, "FX again closes it");
     await f.click(fxb);
     await f.click("#viewMixer");
-    await f.until(`!${ed}.hidden && document.querySelector("#tracks .strip.group .fxslot.sel") === document.querySelectorAll("#tracks .strip.group .fxslot")[1]`, "the same editor in the mixer, on the group's slot");
+    await f.until(`!${ed}.hidden && document.querySelector("#tracks .strip.group .fxslot.sel")?.dataset.slot === "1"`, "the same editor in the mixer, on the group's slot");
     await f.click("#fxEditor .fxclose");
     await f.click("#viewArrange");
     await f.eval(`breadmix.run("insert_set", { strip: "bus", id: ${g}, slot: 1, type: "" }, "Insert")`);
@@ -1063,7 +1067,7 @@ try {
   await step("inserts on a laptop: the editor fits under the mixer; its top edge sets its height, a double-click the default", async () => {
     await load("tracks=8", 1366, 700);
     await sleep(300);
-    is(await f.eval(`[...document.querySelectorAll("#master .fxslot")].map((n) => n.classList.contains("free") ? "-" : "x").join("")`), "xx--", "folded: the marks");
+    is(await f.eval(`[...document.querySelectorAll("#master .fxslot")].map((n) => n.classList.contains("free") ? "-" : "x").join("")`), "xx-", "folded: the marks and one add control");
     await f.click(`${slot("#master", 1)} .fxopen`);
     await f.until(`!document.getElementById("fxEditor").hidden && document.querySelector("#fxEditor .dname").textContent === "Glue compressor"`, "the master's glue");
     await sleep(200);
@@ -1096,16 +1100,25 @@ try {
     is(await daemon("tracks[0].inserts[0].params[2]"), q0, "under the slop");
     await f.drag(k, 0, -40, { type: "touch", steps: 10 }); await sleep(100);
     ok(await daemon("tracks[0].inserts[0].params[2]") > q0 * 1.3, "dragged");
-    // a dense effect: the pager brings the desired band into view
-    await f.click("#fxEditor .fxnav button:nth-child(3)", { type: "touch" });
-    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 5`, "the empty slot 3");
+    // The fifth insert: use Add without leaving the compact settings pager.
+    for (const i of [1, 2, 3])
+      await f.eval(`breadmix.mock.ops.insert_set({ strip: "track", id: ${await id(0)}, slot: ${i}, type: "filter" })`);
+    await f.until(`document.querySelectorAll("#fxEditor .fxposition option").length === 4`, "four occupied slots");
+    await f.click("#fxEditor .fxnavadd", { type: "touch" });
+    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 5`, "the empty fifth slot");
     await f.click(`#fxEditor .fxpick[data-type="multiband"]`, { type: "touch" });
     await f.until(`document.querySelectorAll('#fxEditor [data-page$=" band"]').length === 3`, "the bands");
     const hi = `${knob("hi_gain")} svg.knob`;
     await page("High band");
     await f.drag(hi, 0, -40, { type: "touch", steps: 10 }); await sleep(100);
-    ok(await daemon("tracks[0].inserts[2].params[21]") > 1, "the high band's gain");
+    ok(await daemon("tracks[0].inserts[4].params[21]") > 1, "the high band's gain");
     await f.shot(join(shots, "insert-phone-bands.png"));
+    await f.click("#fxEditor .fxnavadd", { type: "touch" });
+    await f.until(`document.querySelector("#fxEditor .dpath").textContent.endsWith("insert 6")`, "sixth slot");
+    await f.click(`#fxEditor .fxpick[data-type="limiter"]`, { type: "touch" });
+    await f.until(`breadmix.mock.state.tracks[0].inserts[5]?.type === "limiter"`, "sixth effect installed");
+    await f.eval(`breadmix.mock.ops.insert_set({ strip: "track", id: ${await id(0)}, slot: 2, type: "" })`);
+    await f.until(`![...document.querySelectorAll("#fxEditor .fxposition option")].some((n) => n.value === "2")`, "the hole is hidden without renumbering slot six");
     await f.click("#fxEditor .dback", { type: "touch" });
     await f.until(`document.getElementById("fxEditor").hidden`, "back to the mixer");
   });
@@ -1191,12 +1204,12 @@ try {
     await f.until(`(${pathOf(".fxhistory .hgr")}) && ${readout} === "GR 0.0 dB"`, "actual reduction and recovery");
     ok(await f.eval(`(${pathOf(".fxhistory .hin")}) && (${pathOf(".fxhistory .hout")})`), "actual input and output paths");
     await f.until(`!(${pathOf(".fxhistory .hgr")}) && ${readout} === "GR —"`, "cleared after 250 ms without data");
-    await f.eval('breadmix.mock.ops.insert_set({strip:"master",id:0,slot:2,type:"compressor"})');
+    await f.eval('breadmix.mock.ops.insert_set({strip:"master",id:0,slot:5,type:"compressor"})');
     const oldSeq = await f.eval(`breadmix.mock.received.filter(m=>m.op==="insert.watch").at(-1).seq`);
-    await open(2); await waitWatch(2);
+    await open(5); await waitWatch(5);
     await f.until(`!!(${preview})`, "compressor timing path");
     const timing = await f.eval(preview);
-    await f.eval('breadmix.mock.ops.insert_param({strip:"master",id:0,slot:2,param:3,value:150})');
+    await f.eval('breadmix.mock.ops.insert_param({strip:"master",id:0,slot:5,param:3,value:150})');
     await f.until(`(${preview}) !== ${JSON.stringify(timing)}`, "compressor attack reshapes timing preview");
     const dot = `document.querySelector("#fxEditor circle.working-point")`;
     await inject(meter("compressor", 99, 52800, { seq: oldSeq }), meter("compressor", 99, 52800, { slot: 1 }));
@@ -1213,14 +1226,14 @@ try {
     await f.click("#fxEditor .fxpow");
     await f.until(`!${dot} && ${readout} === "Bypassed" && breadmix.mock.received.at(-1)?.op === "insert.watch" && breadmix.mock.received.at(-1)?.strip === null`, "bypass clears and unsubscribes");
     await f.click("#fxEditor .fxpow");
-    await f.until(`breadmix.mock.received.at(-1)?.slot === 2 && breadmix.mock.received.at(-1)?.op === "insert.watch"`, "enable subscribes again");
+    await f.until(`breadmix.mock.received.at(-1)?.slot === 5 && breadmix.mock.received.at(-1)?.op === "insert.watch"`, "enable subscribes again");
     await inject(meter("compressor", 7, 100800));
     await f.until(`!!${dot}`, "point before disconnect");
     await f.eval("(breadmix.mock.down = true, breadmix.mock.drop())");
     await f.until(`!${dot} && document.querySelector("#fxEditor").inert`, "connection loss clears");
     const droppedSeq = await f.eval(`breadmix.mock.received.filter(m=>m.op==="insert.watch").at(-1).seq`);
     await f.eval("breadmix.mock.down = false");
-    await f.until(`breadmix.mock.received.some(m=>m.op==="insert.watch"&&m.slot===2&&m.seq>${droppedSeq})`, "reconnect renews the watch");
+    await f.until(`breadmix.mock.received.some(m=>m.op==="insert.watch"&&m.slot===5&&m.seq>${droppedSeq})`, "reconnect renews the watch");
   });
   await step("empty session: no tracks, stopped engine", async () => {
     await load("tracks=0&session=0&engine=0", 1366, 768);

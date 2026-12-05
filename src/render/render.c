@@ -54,7 +54,6 @@
 #define AUTO_SEND   8
 
 #define STATE_MAX      2048            /* parameters in the log's state */
-#define FX_MAX         ((BM_MAX_TRACKS + BM_MAX_BUSES + 1u) * BM_MAX_INSERTS)
 #define TIMED_LIMIT    (BM_MIX_MAX_TIMED / 2u)
 #define SETTLE_BLOCKS  64u             /* a mixer settles in 20 ms; this is plenty */
 
@@ -89,7 +88,7 @@ struct bm_render {
     /* parameters the log does not reach: muted lanes, edits, a stem's */
     uint16_t    fixed_track[BM_MAX_TRACKS], fixed_bus[BM_MAX_BUSES], fixed_master;
 
-    bm_processor *fx[FX_MAX];          /* the insert effects in the mixer */
+    bm_processor *fx[BM_INSERT_CAPACITY];          /* the insert effects in the mixer */
     uint32_t    n_fx;
 
     bm_sample_t *audio;                /* tf.n_chans x BM_RENDER_BLOCK */
@@ -439,12 +438,12 @@ static void put_strip(bm_render *r, bm_strip_kind kind, uint16_t slot, const str
  * it.  An effect that cannot be made fails the render, with a problem text.
  */
 static int add_inserts(bm_render *r, const bm_render_spec *spec, bm_strip_kind kind,
-                       uint16_t slot, uint32_t channels, const bm_fx_slot_model *ins,
+                       uint16_t slot, uint32_t channels, uint32_t index,
                        const char *name, bm_render_info *info)
 {
     for (uint32_t i = 0; i < BM_MAX_INSERTS; i++) {
-        const bm_fx_slot_model *s = &ins[i];
-        if (s->type[0] == '\0' || s->bypass) continue;
+        const bm_fx_slot_model *s = bm_model_insert_at(spec->model, kind, index, i);
+        if (!s || s->bypass) continue;
         const bm_fx_desc *desc = bm_fx_find(s->type);
         int rc = BM_OK;
         bm_processor *p = NULL;
@@ -469,7 +468,6 @@ static int add_inserts(bm_render *r, const bm_render_spec *spec, bm_strip_kind k
         if (p->vt->set_param)
             for (uint32_t k = 0; k < desc->n_params; k++) p->vt->set_param(p, k, s->params[k]);
         if (p->vt->reset) p->vt->reset(p);
-        r->fx[r->n_fx++] = p;
         bm_ctl_msg m = { 0 };
         m.frame = BM_FRAME_NOW;
         m.type = BM_CTL_INSERT_SET;
@@ -477,7 +475,12 @@ static int add_inserts(bm_render *r, const bm_render_spec *spec, bm_strip_kind k
         m.strip = slot;
         m.index = (uint8_t)i;
         m.data.ptr = p;
-        (void)bm_mixer_rt_apply(r->mx, &m);   /* an empty slot: nothing comes back */
+        if (bm_mixer_rt_apply(r->mx, &m)) {   /* fresh mixer: no old processor */
+            if (p->vt->destroy) p->vt->destroy(p);
+            snprintf(info->problem, sizeof info->problem, "insert %u of %s: no room", (unsigned)i + 1, name);
+            return BM_ERR_FULL;
+        }
+        r->fx[r->n_fx++] = p;
         /* An external side-chain, as bm_app keys it: the track's slot, or
          * silence when the track is not in the model. */
         if (kind != BM_STRIP_TRACK && s->sidechain && bm_fx_sidechain(desc)) {
@@ -502,16 +505,16 @@ static int add_all_inserts(bm_render *r, const bm_render_spec *spec, bm_render_i
         if (spec->target == BM_RENDER_TRACK && (int)t->slot != r->target_slot) continue;
         char name[BM_NAME_LEN + 16];
         snprintf(name, sizeof name, "track \"%s\"", t->name);
-        rc = add_inserts(r, spec, BM_STRIP_TRACK, t->slot, t->channels, t->inserts, name, info);
+        rc = add_inserts(r, spec, BM_STRIP_TRACK, t->slot, t->channels, i, name, info);
     }
     if (spec->target == BM_RENDER_TRACK) return rc;
     for (uint32_t i = 0; rc == BM_OK && i < model->n_buses; i++) {
         const bm_bus_model *b = &model->buses[i];
         char name[BM_NAME_LEN + 16];
         snprintf(name, sizeof name, "bus \"%s\"", b->name);
-        rc = add_inserts(r, spec, BM_STRIP_BUS, b->slot, 2, b->inserts, name, info);
+        rc = add_inserts(r, spec, BM_STRIP_BUS, b->slot, 2, i, name, info);
     }
-    if (rc == BM_OK) rc = add_inserts(r, spec, BM_STRIP_MASTER, 0, 2, model->master.inserts,
+    if (rc == BM_OK) rc = add_inserts(r, spec, BM_STRIP_MASTER, 0, 2, 0,
                                       "the master", info);
     return rc;
 }
@@ -523,17 +526,21 @@ static bool hears_inserts(const bm_render *r, const bm_render_spec *spec)
     for (uint32_t i = 0; i < model->n_tracks; i++) {
         if (spec->target == BM_RENDER_TRACK && (int)model->tracks[i].slot != r->target_slot)
             continue;
-        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
-            if (model->tracks[i].inserts[k].type[0] && !model->tracks[i].inserts[k].bypass)
-                return true;
+        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) {
+            const bm_fx_slot_model *s = bm_model_insert_at(model, BM_STRIP_TRACK, i, k);
+            if (s && !s->bypass) return true;
+        }
     }
     if (spec->target == BM_RENDER_TRACK) return false;
     for (uint32_t i = 0; i < model->n_buses; i++)
-        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
-            if (model->buses[i].inserts[k].type[0] && !model->buses[i].inserts[k].bypass)
-                return true;
-    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
-        if (model->master.inserts[k].type[0] && !model->master.inserts[k].bypass) return true;
+        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) {
+            const bm_fx_slot_model *s = bm_model_insert_at(model, BM_STRIP_BUS, i, k);
+            if (s && !s->bypass) return true;
+        }
+    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) {
+        const bm_fx_slot_model *s = bm_model_insert_at(model, BM_STRIP_MASTER, 0, k);
+        if (s && !s->bypass) return true;
+    }
     return false;
 }
 

@@ -384,7 +384,7 @@ section 3 with stereo meters.
 4. Pan: a bipolar knob (arc from the top), caption "PAN", no value box
    (the value, "L 30", "C", "R 12", is in the knob's tooltip and aria text).
    On a track, **MST** sits on the same row, right of the knob.
-5. Inserts: the caption "INSERTS" over the strip's four slots (section 9).
+5. Inserts: the caption "INSERTS" over the strip's occupied slots and Add control (section 9).
    Collapsible; collapsed by default when the window is shorter than 860 px
    (the reference's breakpoint).
 6. Fader section: caption "LEVEL" with the held output peak; the fader; to
@@ -578,17 +578,17 @@ only for lanes in sight; redrawn when something changed, not all the time.
 
 ## 9. The insert slots and their editor
 
-Every strip, tracks, buses and the master alike, has four insert slots
+Tracks, buses, groups and the master show their occupied insert positions
 (`state.*.inserts`), and the effects there are those the daemon lists in
 `hello.fx`. The page draws them from the descriptors, so an effect it does
 not know still gets its controls.
 
 **Slots.** In the strip, under "INSERTS", in the shape of the reference's
 `.slot`: a `.pwr` dot (amber: the effect works; empty: bypassed, its name at
-0.45) and the effect's name, 22 px high. An empty slot is a dashed outline
-with a `+`. Folded (short windows) the slots are a row of four 10 px marks:
-amber where an effect works, outlined in `--accent-dim` where it is
-bypassed, dashed where the slot is empty; they open the editor too. The slot
+0.45) and the effect's name, 22 px high. Holes have no rows; one dashed
+`+` opens the next insert position. Long chains scroll above that button.
+Folded (short windows), effects are shown as 10 px marks: amber where an
+effect works, outlined in `--accent-dim` where it is bypassed. The slot
 shown in the editor has the reference's selected look (`--accent` border,
 `--surface-2`), and its strip the amber underline of `.shead.sel`.
 
@@ -597,7 +597,7 @@ radius 8, margin `0 12px 10px`, `clamp(240px, 38vh, 400px)` high; its upper
 edge is a grip for the height (kept in the browser; double-click: back to
 the default). The mixer above it scrolls when the strips need more room. The
 header (`.dhead`) starts with **Bypass**: a pressed toggle means the insert is
-bypassed, not enabled. The strip, slot, effect name and actions follow it. Esc
+bypassed, not enabled. The strip, compact slot chooser, Add button, effect name and actions follow it. Esc
 closes the editor; Tab goes round its visible controls. Below 760 px of width
 or 560 px of height it covers the mixer under the transport bar, with a way
 back. Neither layout scrolls. Wide/tall panels pin the graphs beside named

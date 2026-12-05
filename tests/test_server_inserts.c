@@ -144,11 +144,11 @@ static unsigned n_params(const bm_fx_desc *d)
     return d->n_params < BM_FX_MAX_PARAMS ? d->n_params : BM_FX_MAX_PARAMS;
 }
 
-/* `inserts` of a strip in a state: BM_MAX_INSERTS entries, all null. */
+/* `inserts` of a strip in a state: BM_INLINE_INSERTS entries, all null. */
 static bool all_null(const bm_json *list)
 {
-    if (bm_json_typeof(list) != BM_JSON_ARRAY || bm_json_len(list) != BM_MAX_INSERTS) return false;
-    for (size_t i = 0; i < BM_MAX_INSERTS; i++)
+    if (bm_json_typeof(list) != BM_JSON_ARRAY || bm_json_len(list) != BM_INLINE_INSERTS) return false;
+    for (size_t i = 0; i < BM_INLINE_INSERTS; i++)
         if (bm_json_typeof(bm_json_at(list, i)) != BM_JSON_NULL) return false;
     return true;
 }
@@ -402,7 +402,7 @@ BM_TEST(commands_check_their_members)
         { "\"op\":\"insert_set\",\"strip\":\"track\",\"id\":%u,\"slot\":0,\"type\":null", "bad_request" },
         { "\"op\":\"insert_set\",\"strip\":\"tape\",\"id\":%u,\"slot\":0,\"type\":\"%s\"", "invalid" },
         { "\"op\":\"insert_set\",\"strip\":\"track\",\"id\":%u,\"slot\":-1,\"type\":\"%s\"", "invalid" },
-        { "\"op\":\"insert_set\",\"strip\":\"track\",\"id\":%u,\"slot\":4,\"type\":\"%s\"", "invalid" },
+        { "\"op\":\"insert_set\",\"strip\":\"track\",\"id\":%u,\"slot\":32,\"type\":\"%s\"", "invalid" },
         { "\"op\":\"insert_set\",\"strip\":\"track\",\"id\":%u,\"slot\":1e30,\"type\":\"%s\"", "invalid" },
         { "\"op\":\"insert_set\",\"strip\":\"track\",\"id\":%u,\"slot\":0,\"type\":\"%s?\"", "invalid" },
         { "\"op\":\"insert_set\",\"strip\":\"track\",\"id\":%u,\"slot\":0,\"type\":\"%s\\u0000\"", "invalid" },
@@ -739,7 +739,66 @@ BM_TEST(the_compressor_is_not_the_glue_compressor)
     teardown(&f);
 }
 
-BM_TEST_MAIN("server_inserts", BM_CASE(effects_in_hello_and_slots_in_state),
+/* The real DSP meter follows the stable position, not a node or its ordinal
+ * in the chain. Keep the same subscription while deleting an earlier insert
+ * and bypassing/re-enabling the watched one. */
+static bm_json *wait_fx_sample(tc_ws *a, int seq, bool active, double previous_stream)
+{
+    const uint64_t deadline = tc_ms() + 2500;
+    while (tc_ms() < deadline) {
+        bm_json *m = tc_wait(a, "insert.meter", 300);
+        if (!m) continue;
+        if (tc_num(m, "seq") == seq && bm_json_bool(tc_path(m, "active"), false) == active &&
+            (!active || (tc_num(m, "stream") > previous_stream && tc_num(m, "gr_db") > 1.0)))
+            return m;
+        bm_json_free(m);
+    }
+    return NULL;
+}
+
+BM_TEST(real_dynamics_meter_on_slot_six)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *a = tc_client(f.port);
+    BM_REQUIRE(a);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 4, "filter") == BM_OK);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 5, "compressor") == BM_OK);
+    BM_REQUIRE(bm_app_insert_param(f.app, BM_STRIP_MASTER, 0, 5, 0, -40.0f) == BM_OK);
+    BM_REQUIRE(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 5, true, f.track[0]) == BM_OK);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"insert.watch\",\"strip\":\"master\",\"slot\":5"), "ack");
+    const int seq = a->seq;
+    bm_json *m = wait_fx_sample(a, seq, true, 0);
+    BM_REQUIRE(m);
+    BM_CHECK_EQ_I((int)tc_num(m, "slot"), 5);
+    BM_CHECK_STR(tc_str(m, "type"), "compressor");
+    BM_CHECK(tc_num(m, "frame") > 0 && tc_num(m, "detector_db") > -20.0);
+    double stream = tc_num(m, "stream");
+    bm_json_free(m);
+
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 4, "") == BM_OK);
+    m = wait_fx_sample(a, seq, true, stream);
+    BM_REQUIRE(m);
+    BM_CHECK_EQ_I((int)tc_num(m, "slot"), 5);
+    stream = tc_num(m, "stream");
+    bm_json_free(m);
+
+    BM_REQUIRE(bm_app_insert_bypass(f.app, BM_STRIP_MASTER, 0, 5, true) == BM_OK);
+    m = wait_fx_sample(a, seq, false, 0);
+    BM_REQUIRE(m);
+    BM_CHECK_EQ_I((int)tc_num(m, "slot"), 5);
+    bm_json_free(m);
+    BM_REQUIRE(bm_app_insert_bypass(f.app, BM_STRIP_MASTER, 0, 5, false) == BM_OK);
+    m = wait_fx_sample(a, seq, true, stream);
+    BM_REQUIRE(m);
+    BM_CHECK_EQ_I((int)tc_num(m, "slot"), 5);
+    bm_json_free(m);
+    tc_ws_free(a);
+    teardown(&f);
+}
+
+BM_TEST_MAIN("server_inserts",
+             BM_CASE(real_dynamics_meter_on_slot_six), BM_CASE(effects_in_hello_and_slots_in_state),
              BM_CASE(every_client_hears_of_a_change), BM_CASE(commands_check_their_members),
              BM_CASE(a_dragged_knob_leaves_the_meters_alone),
              BM_CASE(inserts_are_kept_with_the_session),

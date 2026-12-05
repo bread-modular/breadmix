@@ -6,7 +6,7 @@
  * shape they will have, so adding one later touches no mixer code.
  *
  * Every strip (track, bus, master) owns one bm_insert_chain of
- * BM_MAX_INSERTS slots, processed in slot order:
+ * Occupied slots, processed in slot order:
  *
  *   track    source -> [inserts] -> mute -> fader -> pan -> sends, master
  *            (the recorder taps the source BEFORE the inserts: takes are dry)
@@ -107,16 +107,31 @@ struct bm_processor {
 };
 
 typedef struct bm_insert_slot {
-    bm_processor *proc;     /* NULL = empty */
+    struct bm_insert_slot *next;
+    bm_processor *proc;
+    uint32_t      key;        /* mixer routing metadata */
+    uint8_t       index;
+    uint8_t       channels;   /* mixer channel count at install */
     bool          bypass;
 } bm_insert_slot;
 
+/* Shared by every chain in a mixer. Realtime insertion/removal only moves
+ * nodes between the free list and the sorted occupied lists. */
+typedef struct bm_insert_pool {
+    bm_insert_slot *free;
+    bm_insert_slot nodes[BM_INSERT_CAPACITY];
+} bm_insert_pool;
+
 typedef struct bm_insert_chain {
-    bm_insert_slot slot[BM_MAX_INSERTS];
+    bm_insert_pool *pool;
+    bm_insert_slot *head;
 } bm_insert_chain;
 
-/* All slots empty. */
-void bm_insert_chain_init(bm_insert_chain *c);
+void bm_insert_pool_init(bm_insert_pool *pool);
+void bm_insert_chain_init(bm_insert_chain *c, bm_insert_pool *pool);
+
+/* RT. Occupied position, or NULL. */
+bm_insert_slot *bm_insert_chain_find(bm_insert_chain *c, uint32_t slot);
 
 /* RT.  Runs every occupied, non-bypassed slot in order, in place. */
 void bm_insert_chain_process(bm_insert_chain *c, bm_sample_t *const *io,
@@ -125,7 +140,7 @@ void bm_insert_chain_process(bm_insert_chain *c, bm_sample_t *const *io,
 /*
  * RT.  Puts `proc` (may be NULL) into a slot and returns what was there
  * (may be NULL); the caller sends that back to the control side to be
- * destroyed.  An invalid slot returns `proc` itself: nothing was installed
+ * destroyed.  An invalid slot or exhausted pool returns `proc` itself: nothing was installed
  * and the caller retires it.
  */
 bm_processor *bm_insert_chain_set(bm_insert_chain *c, uint32_t slot, bm_processor *proc);

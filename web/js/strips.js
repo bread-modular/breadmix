@@ -75,10 +75,24 @@ export class Mixer {
   }
 
   // A state that changed the insert slots and nothing else.
-  inserts() { for (const s of this.strips.values()) s.inserts.update(); }
+  inserts() {
+    let resize = false;
+    for (const s of this.strips.values()) {
+      const rows = s.inserts.rows;
+      s.inserts.update();
+      resize ||= rows !== s.inserts.rows;
+    }
+    if (resize) this.layout();
+  }
 
   // Buses stay beside the master at the right edge while there is room for both.
   layout() {
+    // Line up the faders with the tallest *occupied* track chain, not a
+    // fixed bank of empty position buttons. Longer chains scroll in place.
+    const rows = Math.max(1, ...this.order.tracks.filter((s) => !s.root.hidden).map((s) => s.inserts.rows));
+    const h = `calc(${rows} * var(--fx-row, 22px) + ${3 * (rows - 1) + 6}px)`;
+    if (this.tracks.style.getPropertyValue("--track-fx-height") !== h)
+      this.tracks.style.setProperty("--track-fx-height", h);
     // buses and the master have fewer sections: their faders get the height of the tracks', so all scales line up
     const fad = this.order.tracks.find((s) => !s.root.hidden)?.root.querySelector(".sec.fad").offsetHeight;
     if (fad) this.root.style.setProperty("--fad-h", `${fad}px`); else this.root.style.removeProperty("--fad-h");

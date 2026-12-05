@@ -51,15 +51,10 @@
  * over it (a take that is finished, an error). */
 #define APP_EVENT_RESERVE 64
 
-/* Insert slots of all strips, flat: those of track slot t at
- * t * BM_MAX_INSERTS, then the buses', then the master's. */
-#define FX_TRACK0  0u
+/* Virtual insert addresses; the live table and plan store occupied entries only. */
 #define FX_BUS0    (BM_MAX_TRACKS * BM_MAX_INSERTS)
 #define FX_MASTER0 (FX_BUS0 + BM_MAX_BUSES * BM_MAX_INSERTS)
 #define FX_SLOTS   (FX_MASTER0 + BM_MAX_INSERTS)
-/* Of those, the ones that can be keyed (side-chains): the buses' and the
- * master's, FX_BUS0 .. FX_SLOTS - 1. */
-#define FX_KEYED   (FX_SLOTS - FX_BUS0)
 
 /* Transport housekeeping (see "Transport" below). */
 #define READY_WAIT_MS      10u     /* a locate may hold the lock this long */
@@ -204,16 +199,12 @@ struct bm_app {
      * control queue is read.  fx_owned: every processor handed to it and
      * not given back yet.  fx_plan: the change being made. */
     struct fx_live     *fx_live;
+    uint32_t            fx_live_n;
     bm_processor      **fx_owned;
     uint32_t            fx_owned_n, fx_owned_cap;
     struct fx_plan     *fx_plan;
     bm_processor     *(*fx_create)(void *user, const char *type);   /* NULL: bm_fx_create */
     void               *fx_user;
-    /* The key of every keyable slot (flat index - FX_BUS0) as the realtime
-     * side has it once the queue is read: a track slot, BM_KEY_SELF or
-     * BM_KEY_SILENT.  Under `lock`. */
-    uint32_t            key_live[FX_KEYED];
-
     /* Messages that belong together (a strip and its values), collected
      * under vlock and pushed as one: group_begin_v / group_end_v. */
     bm_ctl_msg  *group;
@@ -283,7 +274,7 @@ static void notice_locked(bm_app *a, bm_log_level level, const char *fmt, ...)
  * block, so wait for it a little; before the stream starts nobody reads. */
 /* A full mixer restore has room to enqueue as a single transaction. */
 #define GROUP_MAX (3u + BM_MAX_TRACKS * (10u + 2u * BM_MAX_BUSES) + BM_MAX_BUSES * 6u + \
-                   2u * FX_SLOTS)
+                   3u * BM_INSERT_CAPACITY + BM_INSERT_CAPACITY)
 
 static bool push_v(bm_app *a, const bm_ctl_msg *m)
 {
@@ -497,6 +488,8 @@ static void sync_all_v(bm_app *a)
  * --------------------------------------------------------------------- */
 
 typedef struct fx_live {
+    uint32_t          address;
+    uint32_t          key;          /* as sent; BM_KEY_SELF, SILENT or track slot */
     bm_processor     *proc;         /* NULL = empty */
     const bm_fx_desc *desc;         /* of proc */
     uint32_t          strip_id;     /* the strip it was made for (0: master) */
@@ -507,17 +500,60 @@ typedef struct fx_live {
 
 enum { FX_NONE = 0, FX_CLEAR, FX_REPLACE, FX_BYPASS };
 
+typedef struct fx_change {
+    uint32_t      address, key;
+    bm_processor *made;
+    uint8_t       what;
+    bool          sent, key_sent;
+} fx_change;
+
 typedef struct fx_plan {
-    uint8_t       what[FX_SLOTS];
-    bm_processor *made[FX_SLOTS];
-    bool          sent[FX_SLOTS];   /* fx_push_v: the queue took it */
-    uint32_t      lo, hi;           /* the slots it covers */
-    uint32_t      n_made;
-    /* keys_push_v: the key each keyable slot has once the messages are
-     * read; `keys` = there is something to commit. */
-    uint32_t      key[FX_KEYED];
-    bool          keys;
+    /* Union of the old and new occupied positions. */
+    fx_change entries[2u * BM_INSERT_CAPACITY];
+    uint32_t  n;
 } fx_plan;
+
+static uint32_t fx_live_lower(const bm_app *a, uint32_t address)
+{
+    uint32_t lo = 0, hi = a->fx_live_n;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (a->fx_live[mid].address < address) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static fx_live *fx_live_at(const bm_app *a, uint32_t address)
+{
+    const uint32_t i = fx_live_lower(a, address);
+    return i < a->fx_live_n && a->fx_live[i].address == address ? &a->fx_live[i] : NULL;
+}
+
+static void fx_live_remove(bm_app *a, uint32_t address)
+{
+    fx_live *l = fx_live_at(a, address);
+    if (!l) return;
+    const uint32_t i = (uint32_t)(l - a->fx_live);
+    a->fx_live_n--;
+    memmove(l, l + 1, (a->fx_live_n - i) * sizeof *l);
+}
+
+/* Removals precede additions; the model's shared capacity also bounds this table. */
+static void fx_live_store(bm_app *a, uint32_t address, bm_processor *p, const bm_fx_desc *desc,
+                          uint32_t strip_id, uint8_t channels, const bm_fx_slot_model *s)
+{
+    const uint32_t i = fx_live_lower(a, address);
+    fx_live *l = &a->fx_live[i];
+    if (i == a->fx_live_n || l->address != address) {
+        memmove(l + 1, l, (a->fx_live_n - i) * sizeof *l);
+        a->fx_live_n++;
+    }
+    *l = (fx_live){ .address = address, .key = BM_KEY_SELF, .proc = p, .desc = desc,
+                    .strip_id = strip_id, .channels = channels, .bypass = s->bypass };
+    memcpy(l->params, s->params, sizeof l->params);
+    a->fx_owned[a->fx_owned_n++] = p;
+}
 
 /* The strip at a flat index, in a model: its kind, realtime slot, insert. */
 static void fx_where(uint32_t i, bm_strip_kind *kind, uint16_t *slot, uint8_t *ins)
@@ -537,7 +573,7 @@ static void fx_where(uint32_t i, bm_strip_kind *kind, uint16_t *slot, uint8_t *i
 
 static uint32_t fx_index(bm_strip_kind kind, uint16_t slot, uint32_t ins)
 {
-    if (kind == BM_STRIP_TRACK) return FX_TRACK0 + slot * BM_MAX_INSERTS + ins;
+    if (kind == BM_STRIP_TRACK) return slot * BM_MAX_INSERTS + ins;
     if (kind == BM_STRIP_BUS) return FX_BUS0 + slot * BM_MAX_INSERTS + ins;
     return FX_MASTER0 + ins;
 }
@@ -563,21 +599,20 @@ static fx_want fx_wanted(const bm_model *m, uint32_t i)
     if (kind == BM_STRIP_TRACK) {
         const int t = bm_model_find_track_slot(m, slot);
         if (t < 0) return w;
-        w.s = &m->tracks[t].inserts[ins];
+        w.s = bm_model_insert_at(m, kind, (uint32_t)t, ins);
         w.strip_id = m->tracks[t].id;
         w.channels = m->tracks[t].channels;
         w.name = m->tracks[t].name;
     } else if (kind == BM_STRIP_BUS) {
         const int b = bm_model_find_bus_slot(m, slot);
         if (b < 0) return w;
-        w.s = &m->buses[b].inserts[ins];
+        w.s = bm_model_insert_at(m, kind, (uint32_t)b, ins);
         w.strip_id = m->buses[b].id;
         w.name = m->buses[b].name;
     } else {
-        w.s = &m->master.inserts[ins];
+        w.s = bm_model_insert_at(m, kind, 0, ins);
     }
-    if (w.s->type[0] == '\0') w.s = NULL;
-    else w.desc = bm_fx_find(w.s->type);
+    if (w.s) w.desc = bm_fx_find(w.s->type);
     return w;
 }
 
@@ -625,7 +660,7 @@ static bm_processor *fx_make_locked(bm_app *a, const bm_fx_slot_model *s, const 
 static bool fx_own_reserve(bm_app *a, uint32_t more)
 {
     if (a->fx_owned_n + more <= a->fx_owned_cap) return true;
-    uint32_t cap = a->fx_owned_cap ? a->fx_owned_cap : FX_SLOTS;
+    uint32_t cap = a->fx_owned_cap ? a->fx_owned_cap : BM_INSERT_CAPACITY;
     while (cap < a->fx_owned_n + more) cap *= 2;
     bm_processor **n = realloc(a->fx_owned, cap * sizeof *n);
     if (!n) return false;
@@ -658,13 +693,12 @@ static void fx_release_all_locked(bm_app *a)
 {
     for (uint32_t k = 0; k < a->fx_owned_n; k++) fx_destroy(a->fx_owned[k]);
     a->fx_owned_n = 0;
-    if (a->fx_live) memset(a->fx_live, 0, FX_SLOTS * sizeof *a->fx_live);
-    for (uint32_t k = 0; k < FX_KEYED; k++) a->key_live[k] = BM_KEY_SELF;
+    a->fx_live_n = 0;
 }
 
 static bool fx_live_matches(const fx_live *l, const fx_want *w)
 {
-    return l->proc && l->desc == w->desc && l->strip_id == w->strip_id &&
+    return l && l->desc == w->desc && l->strip_id == w->strip_id &&
            l->channels == w->channels &&
            memcmp(l->params, w->s->params, sizeof l->params) == 0;
 }
@@ -673,74 +707,52 @@ static bool fx_live_matches(const fx_live *l, const fx_want *w)
  * Compares the model `m` with fx_live for flat slots lo .. hi - 1 and makes
  * the processors that are needed (only while there is an engine).
  * `channels`, when not 0, is the channel count the strip will have (a
- * track about to change between mono and stereo).  Returns
- * the number of effects that could not be made; each is told as a notice
- * unless `quiet_at` is that slot (the caller reports it), and *err_at gets
- * its error.  `lock` is held; `m` does not change meanwhile.
+ * track about to change between mono and stereo). A processor that could
+ * not be made is reported in a notice. `lock` is held.
  */
-static uint32_t fx_plan_locked(bm_app *a, const bm_model *m, uint32_t lo, uint32_t hi,
-                               uint32_t quiet_at, int *err_at, uint8_t channels)
+static void fx_plan_locked(bm_app *a, const bm_model *m, uint32_t lo, uint32_t hi, uint8_t channels)
 {
     fx_plan *pl = a->fx_plan;
-    pl->lo = lo;
-    pl->hi = hi;
-    pl->n_made = 0;
-    uint32_t failed = 0;
-    if (err_at) *err_at = BM_OK;
+    pl->n = 0;
+    if (!a->engine) return;
+    uint32_t n_made = 0;
     for (uint32_t i = lo; i < hi; i++) {
-        pl->what[i] = FX_NONE;
-        pl->made[i] = NULL;
-        pl->sent[i] = false;
-        if (!a->engine || !a->fx_live) continue;
-        const fx_live *l = &a->fx_live[i];
+        const fx_live *l = fx_live_at(a, i);
         fx_want w = fx_wanted(m, i);
+        if (!l && !w.s) continue;
         if (channels) w.channels = channels;
+        fx_change *c = &pl->entries[pl->n++];
+        *c = (fx_change){ .address = i };
         if (!w.s) {
-            if (l->proc) pl->what[i] = FX_CLEAR;
-            continue;
-        }
-        if (fx_live_matches(l, &w)) {
-            if (l->bypass != w.s->bypass) pl->what[i] = FX_BYPASS;
-            continue;
-        }
-        int err;
-        bm_processor *p = fx_make_locked(a, w.s, w.desc, w.channels, &err);
-        if (p) {
-            pl->what[i] = FX_REPLACE;
-            pl->made[i] = p;
-            pl->n_made++;
-            continue;
-        }
-        /* The old processor belongs to another effect or strip: out. */
-        if (l->proc) pl->what[i] = FX_CLEAR;
-        failed++;
-        if (i == quiet_at) {
-            if (err_at) *err_at = err;
-            continue;
-        }
-        bm_strip_kind kind;
-        uint16_t slot;
-        uint8_t ins;
-        fx_where(i, &kind, &slot, &ins);
-        notice_locked(a, BM_LOG_WARN, "Insert %u of %s%s%s (%s) is not running: %s",
-                      (unsigned)ins + 1, kind == BM_STRIP_MASTER ? "" : "\"", w.name,
-                      kind == BM_STRIP_MASTER ? "" : "\"", w.s->type,
-                      w.desc ? bm_strerror(err) : "this version does not have that effect");
-    }
-    if (pl->n_made && !fx_own_reserve(a, pl->n_made)) {
-        for (uint32_t i = lo; i < hi; i++)
-            if (pl->made[i]) {
-                fx_destroy(pl->made[i]);
-                pl->made[i] = NULL;
-                pl->what[i] = a->fx_live[i].proc ? FX_CLEAR : FX_NONE;
-                failed++;
-                if (err_at && i == quiet_at) *err_at = BM_ERR_NOMEM;
+            c->what = FX_CLEAR;
+        } else if (fx_live_matches(l, &w)) {
+            if (l->bypass != w.s->bypass) c->what = FX_BYPASS;
+        } else {
+            int err;
+            c->made = fx_make_locked(a, w.s, w.desc, w.channels, &err);
+            if (c->made) {
+                c->what = FX_REPLACE;
+                n_made++;
+            } else {
+                if (l) c->what = FX_CLEAR;   /* old processor no longer fits */
+                const bool master = i >= FX_MASTER0;
+                notice_locked(a, BM_LOG_WARN, "Insert %u of %s%s%s (%s) is not running: %s",
+                              (unsigned)(i % BM_MAX_INSERTS) + 1, master ? "" : "\"", w.name,
+                              master ? "" : "\"", w.s->type,
+                              w.desc ? bm_strerror(err) : "this version does not have that effect");
             }
-        pl->n_made = 0;
-        notice_locked(a, BM_LOG_WARN, "Insert effects are not running: %s",
-                      bm_strerror(BM_ERR_NOMEM));
+        }
     }
-    return failed;
+    if (n_made && !fx_own_reserve(a, n_made)) {
+        for (uint32_t i = 0; i < pl->n; i++) {
+            fx_change *c = &pl->entries[i];
+            if (!c->made) continue;
+            fx_destroy(c->made);
+            c->made = NULL;
+            c->what = fx_live_at(a, c->address) ? FX_CLEAR : FX_NONE;
+        }
+        notice_locked(a, BM_LOG_WARN, "Insert effects are not running: %s", bm_strerror(BM_ERR_NOMEM));
+    }
 }
 
 static bool fx_push_set_v(bm_app *a, uint32_t i, bm_processor *p, bool bypass)
@@ -797,67 +809,49 @@ static bool fx_push_bypass_v(bm_app *a, uint32_t i, bool bypass)
 static void fx_push_v(bm_app *a, const bm_model *m)
 {
     fx_plan *pl = a->fx_plan;
-    for (uint32_t i = pl->lo; i < pl->hi; i++) {
-        switch (pl->what[i]) {
-        case FX_CLEAR:
-            pl->sent[i] = fx_push_set_v(a, i, NULL, false);
-            break;
-        case FX_REPLACE:
-            pl->sent[i] = fx_push_set_v(a, i, pl->made[i], fx_wanted(m, i).s->bypass);
-            break;
-        case FX_BYPASS:
-            pl->sent[i] = fx_push_bypass_v(a, i, fx_wanted(m, i).s->bypass);
-            break;
-        default:
-            break;
-        }
+    /* Free nodes before any additions, even when undo restores a completely
+     * different set of occupied positions at the shared capacity. */
+    for (uint32_t i = 0; i < pl->n; i++) {
+        fx_change *c = &pl->entries[i];
+        if (c->what == FX_CLEAR) c->sent = fx_push_set_v(a, c->address, NULL, false);
+    }
+    for (uint32_t i = 0; i < pl->n; i++) {
+        fx_change *c = &pl->entries[i];
+        if (c->what == FX_REPLACE)
+            c->sent = fx_push_set_v(a, c->address, c->made, fx_wanted(m, c->address).s->bypass);
+        else if (c->what == FX_BYPASS)
+            c->sent = fx_push_bypass_v(a, c->address, fx_wanted(m, c->address).s->bypass);
     }
 }
 
-/* The messages went: fx_live follows the model.  A processor whose
- * message did not go is destroyed (the audio thread never saw it). */
+/* Commit only what was sent; otherwise the audio thread never saw `made`. */
 static void fx_commit_locked(bm_app *a, const bm_model *m)
 {
     fx_plan *pl = a->fx_plan;
-    for (uint32_t i = pl->lo; i < pl->hi; i++) {
-        fx_live *l = &a->fx_live[i];
-        const uint8_t what = pl->what[i];
-        if (what == FX_NONE) continue;
-        if (!pl->sent[i]) {
-            fx_destroy(pl->made[i]);
-        } else if (what == FX_CLEAR) {
-            memset(l, 0, sizeof *l);
-        } else {
-            const fx_want w = fx_wanted(m, i);
-            if (what == FX_REPLACE) {
-                a->fx_owned[a->fx_owned_n++] = pl->made[i];   /* reserved */
-                l->proc = pl->made[i];
-                l->desc = w.desc;
-                l->strip_id = w.strip_id;
-                l->channels = w.channels;
-                memcpy(l->params, w.s->params, sizeof l->params);
-            }
-            l->bypass = w.s->bypass;
-        }
-        pl->what[i] = FX_NONE;
-        pl->made[i] = NULL;
+    for (uint32_t i = 0; i < pl->n; i++) {
+        const fx_change *c = &pl->entries[i];
+        if (c->sent && c->what == FX_CLEAR) fx_live_remove(a, c->address);
     }
-    pl->n_made = 0;
-    if (pl->keys) memcpy(a->key_live, pl->key, sizeof a->key_live);
-    pl->keys = false;
+    for (uint32_t i = 0; i < pl->n; i++) {
+        const fx_change *c = &pl->entries[i];
+        if (!c->sent) {
+            fx_destroy(c->made);
+        } else if (c->what == FX_REPLACE) {
+            const fx_want w = fx_wanted(m, c->address);
+            fx_live_store(a, c->address, c->made, w.desc, w.strip_id, w.channels, w.s);
+        } else if (c->what == FX_BYPASS) {
+            fx_live_at(a, c->address)->bypass = fx_wanted(m, c->address).s->bypass;
+        }
+        if (c->key_sent) fx_live_at(a, c->address)->key = c->key;
+    }
+    pl->n = 0;
 }
 
-/* Nothing was sent: what was made goes. */
 static void fx_discard_locked(bm_app *a)
 {
     fx_plan *pl = a->fx_plan;
-    for (uint32_t i = pl->lo; i < pl->hi; i++) {
-        fx_destroy(pl->made[i]);
-        pl->made[i] = NULL;
-        pl->what[i] = FX_NONE;
-    }
-    pl->n_made = 0;
-    pl->keys = false;
+    for (uint32_t i = 0; i < pl->n; i++) fx_destroy(pl->entries[i].made);
+    pl->n = 0;
 }
 
 /* ---- side-chains ----------------------------------------------------------
@@ -903,20 +897,30 @@ static bool push_key_v(bm_app *a, uint32_t i, uint32_t key)
 static void keys_push_v(bm_app *a, const bm_model *m)
 {
     fx_plan *pl = a->fx_plan;
-    if (!a->engine || !a->fx_live) return;
-    for (uint32_t i = FX_BUS0; i < FX_SLOTS; i++) {
-        uint32_t have = a->key_live[i - FX_BUS0];
-        bool proc = a->fx_live[i].proc != NULL;
-        if (i >= pl->lo && i < pl->hi && pl->sent[i] &&
-            (pl->what[i] == FX_CLEAR || pl->what[i] == FX_REPLACE)) {
-            have = BM_KEY_SELF;                 /* a new processor listens to itself */
-            proc = pl->what[i] == FX_REPLACE;
-        }
-        const uint32_t want = proc ? key_wanted(m, i) : have;
-        if (want != have && push_key_v(a, i, want)) have = want;
-        pl->key[i - FX_BUS0] = have;
+    if (!a->engine) return;
+    /* A key can change even when the plan is for another strip (e.g. its
+     * source track went away). Include those keyable live entries as well. */
+    const uint32_t planned = pl->n;
+    uint32_t j = 0;
+    for (uint32_t i = fx_live_lower(a, FX_BUS0); i < a->fx_live_n; i++) {
+        const uint32_t address = a->fx_live[i].address;
+        while (j < planned && pl->entries[j].address < address) j++;
+        if (j < planned && pl->entries[j].address == address) continue;
+        pl->entries[pl->n++] = (fx_change){ .address = address };
     }
-    pl->keys = true;
+    for (uint32_t i = 0; i < pl->n; i++) {
+        fx_change *c = &pl->entries[i];
+        if (c->address < FX_BUS0 || (c->sent && c->what == FX_CLEAR)) continue;
+        const fx_live *l = fx_live_at(a, c->address);
+        const bool replaced = c->sent && c->what == FX_REPLACE;
+        if (!l && !replaced) continue;
+        const uint32_t have = replaced ? BM_KEY_SELF : l->key;
+        const uint32_t want = key_wanted(m, c->address);
+        if (want != have && push_key_v(a, c->address, want)) {
+            c->key = want;
+            c->key_sent = true;
+        }
+    }
 }
 
 /* The flat slots of one strip. */
@@ -1196,6 +1200,8 @@ static bool mixer_equal(const bm_model *a, const bm_model *b)
 {
     return a->n_tracks == b->n_tracks && a->n_buses == b->n_buses && a->n_mappings == b->n_mappings &&
            a->master.gain_db == b->master.gain_db && a->master.mute == b->master.mute &&
+           a->n_extra_inserts == b->n_extra_inserts &&
+           memcmp(a->extra_inserts, b->extra_inserts, a->n_extra_inserts * sizeof a->extra_inserts[0]) == 0 &&
            memcmp(a->master.inserts, b->master.inserts, sizeof a->master.inserts) == 0 &&
            memcmp(a->tracks, b->tracks, a->n_tracks * sizeof a->tracks[0]) == 0 &&
            memcmp(a->buses, b->buses, a->n_buses * sizeof a->buses[0]) == 0 &&
@@ -2081,7 +2087,7 @@ static int engine_start_locked(bm_app *a)
     }
     if (rc == BM_OK) {
         /* The insert effects are made before vlock is taken. */
-        fx_plan_locked(a, &a->model, 0, FX_SLOTS, UINT32_MAX, NULL, 0);
+        fx_plan_locked(a, &a->model, 0, FX_SLOTS, 0);
         bm_mutex_lock(a->vlock);
         sync_all_v(a);
         fx_push_v(a, &a->model);
@@ -2364,8 +2370,7 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     a->automation_replay = true;
     atomic_init(&a->midi_off, false);
     a->group = malloc(GROUP_MAX * sizeof *a->group);    /* without it: one by one */
-    a->fx_live = calloc(FX_SLOTS, sizeof *a->fx_live);
-    for (uint32_t k = 0; k < FX_KEYED; k++) a->key_live[k] = BM_KEY_SELF;
+    a->fx_live = calloc(BM_INSERT_CAPACITY, sizeof *a->fx_live);
     a->fx_plan = calloc(1, sizeof *a->fx_plan);
     if (!a->fx_live || !a->fx_plan) {
         free(a->fx_live);
@@ -2632,7 +2637,7 @@ int bm_app_track_remove(bm_app *a, uint32_t id)
             /* Its insert effects go back with it (nothing is made here). */
             uint32_t lo, hi;
             fx_range(BM_STRIP_TRACK, slot, &lo, &hi);
-            fx_plan_locked(a, &a->model, lo, hi, UINT32_MAX, NULL, 0);
+            fx_plan_locked(a, &a->model, lo, hi, 0);
             group_begin_v(a);
             if (a->running) sync_track_gone_v(a, slot);
             fx_push_v(a, &a->model);
@@ -2661,7 +2666,7 @@ int bm_app_track_configure(bm_app *a, uint32_t id, const char *name,
         bm_tp_shown(&a->tp) != BM_TRANSPORT_RECORDING) {
         uint32_t lo, hi;
         fx_range(BM_STRIP_TRACK, a->model.tracks[found].slot, &lo, &hi);
-        fx_plan_locked(a, &a->model, lo, hi, UINT32_MAX, NULL, channels);
+        fx_plan_locked(a, &a->model, lo, hi, channels);
         fx = true;
     }
     int rc = structure_begin_v(a);
@@ -2770,7 +2775,7 @@ static int bus_remove(bm_app *a, uint32_t id, bool group_only)
                 a->mix_track[t].has &= (uint16_t)~(1u << (MIX_SEND + slot));
             uint32_t lo, hi;
             fx_range(BM_STRIP_BUS, slot, &lo, &hi);
-            fx_plan_locked(a, &a->model, lo, hi, UINT32_MAX, NULL, 0);
+            fx_plan_locked(a, &a->model, lo, hi, 0);
             if (a->running) {
                 group_begin_v(a);
                 for (uint32_t t = 0; t < a->model.n_tracks; t++)
@@ -3008,17 +3013,15 @@ int bm_app_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
 /* The model's slots of a strip, its realtime slot and channel count.
  * `lock` or `vlock`. */
 static int insert_locate(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
-                         bm_fx_slot_model **slots, uint16_t *rt_slot, uint8_t *channels)
+                         uint32_t *index, uint16_t *rt_slot, uint8_t *channels)
 {
     if (kind != BM_STRIP_TRACK && kind != BM_STRIP_BUS && kind != BM_STRIP_MASTER)
         return BM_ERR_INVALID;
-    uint32_t index;
-    const int rc = locate_strip(a, kind, strip_id, &index, rt_slot);
+    const int rc = locate_strip(a, kind, strip_id, index, rt_slot);
     if (rc != BM_OK) return rc;
     if (ins >= BM_MAX_INSERTS) return BM_ERR_INVALID;
-    *slots = bm_model_inserts(&a->model, kind, index);
-    *channels = kind == BM_STRIP_TRACK ? a->model.tracks[index].channels : 2;
-    return *slots ? BM_OK : BM_ERR_INVALID;
+    *channels = kind == BM_STRIP_TRACK ? a->model.tracks[*index].channels : 2;
+    return BM_OK;
 }
 
 /* The effect of a type name, as the model may hold it; NULL when unknown
@@ -3045,13 +3048,19 @@ int bm_app_insert_set(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
     take_learned_locked(a);
-    bm_fx_slot_model *slots = NULL;
+    uint32_t index = 0;
     uint16_t rt_slot = 0;
     uint8_t channels = 2;
-    int rc = insert_locate(a, kind, strip_id, ins, &slots, &rt_slot, &channels);
-    if (rc != BM_OK || strcmp(slots[ins].type, next.type) == 0) {
+    int rc = insert_locate(a, kind, strip_id, ins, &index, &rt_slot, &channels);
+    const bm_fx_slot_model *old = rc == BM_OK ? bm_model_insert_at(&a->model, kind, index, ins) : NULL;
+    if (rc != BM_OK || (old ? strcmp(old->type, next.type) == 0 : clear)) {
         bm_mutex_unlock(a->lock);
         return rc;                      /* the same effect: nothing changes */
+    }
+
+    if (!old && ins >= BM_INLINE_INSERTS && a->model.n_extra_inserts == BM_EXTRA_INSERTS) {
+        bm_mutex_unlock(a->lock);
+        return BM_ERR_FULL;
     }
 
     /* The new processor is made before vlock is taken. */
@@ -3072,27 +3081,21 @@ int bm_app_insert_set(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t
 
     bm_mutex_lock(a->vlock);
     bm_model *before = history_copy_v(a);
-    fx_live *l = &a->fx_live[fi];
+    fx_live *l = fx_live_at(a, fi);
     if (a->model.session_dir[0] && !before) {
         rc = BM_ERR_NOMEM;
-    } else if (a->rt_open && (p || l->proc) && !fx_push_set_v(a, fi, p, false)) {
+    } else if (p && !l && a->fx_live_n == BM_INSERT_CAPACITY) {
+        rc = BM_ERR_FULL;
+    } else if (a->rt_open && (p || l) && !fx_push_set_v(a, fi, p, false)) {
         rc = BM_ERR_FULL;               /* the audio thread never saw p */
     } else {
-        slots[ins] = next;
-        if (a->rt_open) {
-            /* the slot's new processor (or none) listens to itself, and
-             * so does the new effect in the model */
-            if (fi >= FX_BUS0 && (p || l->proc)) a->key_live[fi - FX_BUS0] = BM_KEY_SELF;
-            memset(l, 0, sizeof *l);
-            if (p) {
-                a->fx_owned[a->fx_owned_n++] = p;     /* reserved above */
-                l->proc = p;
-                l->desc = desc;
-                l->strip_id = kind == BM_STRIP_MASTER ? 0 : strip_id;
-                l->channels = channels;
-                memcpy(l->params, next.params, sizeof l->params);
-                p = NULL;
-            }
+        /* Room was checked above, and nothing can change the pool under lock. */
+        (void)bm_model_insert_store(&a->model, kind, index, ins, &next);
+        if (p) {
+            fx_live_store(a, fi, p, desc, kind == BM_STRIP_MASTER ? 0 : strip_id, channels, &next);
+            p = NULL;
+        } else if (l) {
+            fx_live_remove(a, fi);
         }
         history_mixer_v(a, before);
         before = NULL;
@@ -3111,23 +3114,26 @@ int bm_app_insert_bypass(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint3
     drain_engine_events_locked(a);
     take_learned_locked(a);
     bm_mutex_lock(a->vlock);
-    bm_fx_slot_model *slots = NULL;
+    uint32_t index = 0;
     uint16_t rt_slot = 0;
     uint8_t channels = 2;
-    int rc = insert_locate(a, kind, strip_id, ins, &slots, &rt_slot, &channels);
-    if (rc == BM_OK && slots[ins].type[0] == '\0') rc = BM_ERR_INVALID;
-    if (rc == BM_OK && slots[ins].bypass != bypass) {
+    int rc = insert_locate(a, kind, strip_id, ins, &index, &rt_slot, &channels);
+    const bm_fx_slot_model *s = rc == BM_OK ? bm_model_insert_at(&a->model, kind, index, ins) : NULL;
+    if (rc == BM_OK && !s) rc = BM_ERR_INVALID;
+    if (rc == BM_OK && s->bypass != bypass) {
         const uint32_t fi = fx_index(kind, rt_slot, ins);
-        fx_live *l = &a->fx_live[fi];
+        fx_live *l = fx_live_at(a, fi);
         bm_model *before = history_copy_v(a);
         if (a->model.session_dir[0] && !before) {
             rc = BM_ERR_NOMEM;
-        } else if (a->rt_open && l->proc && !fx_push_bypass_v(a, fi, bypass)) {
+        } else if (a->rt_open && l && !fx_push_bypass_v(a, fi, bypass)) {
             rc = BM_ERR_FULL;
             free(before);
         } else {
-            slots[ins].bypass = bypass;
-            if (l->proc) l->bypass = bypass;
+            bm_fx_slot_model next = *s;
+            next.bypass = bypass;
+            (void)bm_model_insert_store(&a->model, kind, index, ins, &next);
+            if (l) l->bypass = bypass;
             history_mixer_v(a, before);
         }
     }
@@ -3140,19 +3146,19 @@ int bm_app_insert_bypass(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint3
 static int insert_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
                           uint32_t param, float value, bool record)
 {
-    bm_fx_slot_model *slots = NULL;
+    uint32_t index = 0;
     uint16_t rt_slot = 0;
     uint8_t channels = 2;
-    int rc = insert_locate(a, kind, strip_id, ins, &slots, &rt_slot, &channels);
+    int rc = insert_locate(a, kind, strip_id, ins, &index, &rt_slot, &channels);
     if (rc != BM_OK) return rc;
-    bm_fx_slot_model *s = &slots[ins];
-    const bm_fx_desc *desc = insert_desc(s->type);
+    const bm_fx_slot_model *s = bm_model_insert_at(&a->model, kind, index, ins);
+    const bm_fx_desc *desc = s ? insert_desc(s->type) : NULL;
     if (!desc || param >= desc->n_params) return BM_ERR_INVALID;
     const float v = bm_model_insert_clamp(desc, param, value);
     const float old = s->params[param];
     if (v == old) return BM_OK;
-    fx_live *l = &a->fx_live[fx_index(kind, rt_slot, ins)];
-    if (a->rt_open && l->proc && l->desc == desc) {
+    fx_live *l = fx_live_at(a, fx_index(kind, rt_slot, ins));
+    if (a->rt_open && l && l->desc == desc) {
         bm_ctl_msg m;
         memset(&m, 0, sizeof m);
         m.frame = BM_FRAME_NOW;
@@ -3165,7 +3171,9 @@ static int insert_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint
         if (!push_v(a, &m)) return BM_ERR_FULL;
         l->params[param] = v;
     }
-    s->params[param] = v;
+    bm_fx_slot_model next = *s;
+    next.params[param] = v;
+    (void)bm_model_insert_store(&a->model, kind, index, ins, &next);
     if (record) history_fx_param_v(a, kind, kind == BM_STRIP_MASTER ? 0 : strip_id, ins, param,
                                    old, v);
     return BM_OK;
@@ -3180,36 +3188,32 @@ int bm_app_insert_sidechain(bm_app *a, bm_strip_kind kind, uint32_t strip_id, ui
     drain_engine_events_locked(a);
     take_learned_locked(a);
     bm_mutex_lock(a->vlock);
-    bm_fx_slot_model *slots = NULL;
+    uint32_t index = 0;
     uint16_t rt_slot = 0;
     uint8_t channels = 2;
-    int rc = insert_locate(a, kind, strip_id, ins, &slots, &rt_slot, &channels);
-    if (rc == BM_OK && !bm_fx_sidechain(insert_desc(slots[ins].type))) rc = BM_ERR_INVALID;
-    /* a track that is gone may stay (its slot keeps it: off, on again) */
-    if (rc == BM_OK && track_id && track_id != slots[ins].key_track &&
-        bm_model_find_track(&a->model, track_id) < 0)
-        rc = BM_ERR_NOT_FOUND;
-    if (rc == BM_OK && (slots[ins].sidechain != on || slots[ins].key_track != track_id)) {
+    int rc = insert_locate(a, kind, strip_id, ins, &index, &rt_slot, &channels);
+    const bm_fx_slot_model *s = rc == BM_OK ? bm_model_insert_at(&a->model, kind, index, ins) : NULL;
+    if (rc == BM_OK && (!s || !bm_fx_sidechain(insert_desc(s->type)))) rc = BM_ERR_INVALID;
+    /* A track that is gone may stay selected: off, on again. */
+    const int t = rc == BM_OK && track_id ? bm_model_find_track(&a->model, track_id) : -1;
+    if (rc == BM_OK && track_id && track_id != s->key_track && t < 0) rc = BM_ERR_NOT_FOUND;
+    if (rc == BM_OK && (s->sidechain != on || s->key_track != track_id)) {
         const uint32_t fi = fx_index(kind, rt_slot, ins);
         bm_model *before = history_copy_v(a);
+        fx_live *l = fx_live_at(a, fi);
+        const uint32_t want = !on ? BM_KEY_SELF : t < 0 ? BM_KEY_SILENT : a->model.tracks[t].slot;
         if (a->model.session_dir[0] && !before) {
             rc = BM_ERR_NOMEM;
+        } else if (a->rt_open && l && want != l->key && !push_key_v(a, fi, want)) {
+            free(before);
+            rc = BM_ERR_FULL;
         } else {
-            const bm_fx_slot_model old = slots[ins];
-            slots[ins].sidechain = on;
-            slots[ins].key_track = track_id;
-            const uint32_t want = key_wanted(&a->model, fi);
-            uint32_t *have = &a->key_live[fi - FX_BUS0];
-            if (a->rt_open && a->fx_live[fi].proc && want != *have) {
-                if (push_key_v(a, fi, want)) {
-                    *have = want;
-                } else {
-                    slots[ins] = old;
-                    rc = BM_ERR_FULL;
-                }
-            }
-            if (rc == BM_OK) history_mixer_v(a, before);
-            else free(before);
+            bm_fx_slot_model next = *s;
+            next.sidechain = on;
+            next.key_track = track_id;
+            (void)bm_model_insert_store(&a->model, kind, index, ins, &next);
+            if (l) l->key = want;
+            history_mixer_v(a, before);
         }
     }
     bm_mutex_unlock(a->vlock);
@@ -3984,7 +3988,7 @@ static int restore_mixer_v(bm_app *a, bm_model *saved)
         }
         /* The insert effects the restored strips need.  Made under vlock:
          * an undo is rare and the moves of a controller may wait for it. */
-        fx_plan_locked(a, &a->model, 0, FX_SLOTS, UINT32_MAX, NULL, 0);
+        fx_plan_locked(a, &a->model, 0, FX_SLOTS, 0);
         group_begin_v(a);
         for (uint32_t i = 0; i < current->n_tracks; i++) {
             const uint16_t slot = current->tracks[i].slot;
@@ -4488,14 +4492,16 @@ bool bm_app_watch_insert_meters(bm_app *a,
         bm_ctlq *q = bm_engine_ctl_queue(a->engine);
         for (uint32_t i = 0; i < BM_INSERT_METER_WATCHES; i++) {
             const bm_insert_meter_request *r = &req[i];
-            bm_fx_slot_model *slots = NULL;
+            uint32_t index = 0;
             uint16_t rt_slot = 0;
             uint8_t channels;
             const char *type = NULL;
-            if (r->selection && insert_locate(a, r->kind, r->id, r->slot, &slots,
-                                              &rt_slot, &channels) == BM_OK && !slots[r->slot].bypass) {
-                const fx_live *live = &a->fx_live[fx_index(r->kind, rt_slot, r->slot)];
-                if (live->proc && live->proc->vt->process_metered) type = live->desc->type;
+            if (r->selection && insert_locate(a, r->kind, r->id, r->slot, &index,
+                                              &rt_slot, &channels) == BM_OK) {
+                const bm_fx_slot_model *slot = bm_model_insert_at(&a->model, r->kind, index, r->slot);
+                const fx_live *live = fx_live_at(a, fx_index(r->kind, rt_slot, r->slot));
+                if (slot && !slot->bypass && live && live->proc->vt->process_metered)
+                    type = live->desc->type;
             }
             uint64_t cookie = a->insert_meter_watch[i].cookie;
             const bm_insert_meter_request *old = &a->insert_meter_watch[i].req;

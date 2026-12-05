@@ -224,7 +224,7 @@ BM_TEST(model_insert_slots)
     memset(&zero, 0, sizeof zero);
     BM_CHECK(memcmp(m->master.inserts, &zero, sizeof zero) == 0);
     for (uint32_t b = 0; b < m->n_buses; b++)
-        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
+        for (uint32_t k = 0; k < BM_INLINE_INSERTS; k++)
             BM_CHECK(memcmp(&m->buses[b].inserts[k], &zero, sizeof zero) == 0);
 
     /* New strips come with empty slots, also where an old one was. */
@@ -232,7 +232,7 @@ BM_TEST(model_insert_slots)
     m->tracks[1].inserts[3].bypass = true;
     const int t = bm_model_add_track(m, "A", 2, NULL);
     BM_REQUIRE(t == 0);
-    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
+    for (uint32_t k = 0; k < BM_INLINE_INSERTS; k++)
         BM_CHECK(memcmp(&m->tracks[0].inserts[k], &zero, sizeof zero) == 0);
     const int t2 = bm_model_add_track(m, "B", 1, NULL);
     BM_REQUIRE(t2 == 1);

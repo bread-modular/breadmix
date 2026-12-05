@@ -88,7 +88,9 @@ static const bm_fx_slot_model *slot_of(fixture *f, bm_strip_kind kind, uint32_t 
                                        uint32_t ins)
 {
     bm_app_get_model(f->app, f->model);
-    return &bm_model_inserts_c(f->model, kind, index)[ins];
+    static const bm_fx_slot_model empty;
+    const bm_fx_slot_model *s = bm_model_insert_at(f->model, kind, index, ins);
+    return s ? s : &empty;
 }
 
 /* A value of parameter i of d other than its default. */
@@ -280,29 +282,29 @@ BM_TEST(strips_take_their_effects_along)
     BM_CHECK_EQ_I(bm_app_engine_start(f.app), BM_OK);
     run(&f, 1);
     const char *a = type_of(0), *b = type_of(1);
-    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++) {
+    for (uint32_t i = 0; i < 6; i++) {
         BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_TRACK, f.track[0], i, i & 1 ? a : b), BM_OK);
         BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_BUS, f.bus, i, a), BM_OK);
     }
     BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_TRACK, f.track[2], 1, a), BM_OK);
     run(&f, 2);
-    BM_CHECK_EQ_U(ti_alive(&f.c), 9);
+    BM_CHECK_EQ_U(ti_alive(&f.c), 13);
 
     /* Mono -> stereo: made again for two channels; the mono ones go. */
     BM_CHECK_EQ_I(bm_app_track_configure(f.app, f.track[0], NULL, 2, NULL), BM_OK);
-    BM_CHECK_EQ_U(atomic_load(&f.c.created), 13);
+    BM_CHECK_EQ_U(atomic_load(&f.c.created), 19);
     run(&f, 3);
-    BM_CHECK_EQ_U(ti_alive(&f.c), 9);
+    BM_CHECK_EQ_U(ti_alive(&f.c), 13);
     BM_CHECK(atomic_load(&f.c.channels_seen) & (1u << 2));
     /* A new name, or the same count again, keeps them. */
     BM_CHECK_EQ_I(bm_app_track_configure(f.app, f.track[0], "Renamed", 2, NULL), BM_OK);
-    BM_CHECK_EQ_U(atomic_load(&f.c.created), 13);
+    BM_CHECK_EQ_U(atomic_load(&f.c.created), 19);
     BM_CHECK_STR(slot_of(&f, BM_STRIP_TRACK, 0, 0)->type, b);
 
     /* Removed strips give theirs back. */
     BM_CHECK_EQ_I(bm_app_track_remove(f.app, f.track[0]), BM_OK);
     run(&f, 1);
-    BM_CHECK_EQ_U(ti_alive(&f.c), 5);
+    BM_CHECK_EQ_U(ti_alive(&f.c), 7);
     BM_CHECK_EQ_I(bm_app_bus_remove(f.app, f.bus), BM_OK);
     run(&f, 1);
     BM_CHECK_EQ_U(ti_alive(&f.c), 1);
@@ -421,7 +423,7 @@ BM_TEST(undo_and_redo_bring_effects_back)
     const bm_fx_desc *d = ti_type(0);
     bool undo, redo;
 
-    BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_TRACK, f.track[1], 1, d->type), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_TRACK, f.track[1], 7, d->type), BM_OK);
     bm_app_session_history(f.app, &undo, &redo);
     BM_CHECK(undo && !redo);
     run(&f, 1);
@@ -435,32 +437,32 @@ BM_TEST(undo_and_redo_bring_effects_back)
                                d->params[k].def >= d->params[k].max))
         k++;
     BM_REQUIRE(k < d->n_params);
-    const float def = slot_of(&f, BM_STRIP_TRACK, 1, 1)->params[k];
+    const float def = slot_of(&f, BM_STRIP_TRACK, 1, 7)->params[k];
     const float lo = d->params[k].min, hi = d->params[k].max;
     for (int i = 1; i <= 10; i++)
-        BM_CHECK_EQ_I(bm_app_insert_param(f.app, BM_STRIP_TRACK, f.track[1], 1, k,
+        BM_CHECK_EQ_I(bm_app_insert_param(f.app, BM_STRIP_TRACK, f.track[1], 7, k,
                                           lo + (hi - lo) * (float)i / 10.0f), BM_OK);
-    BM_CHECK(slot_of(&f, BM_STRIP_TRACK, 1, 1)->params[k] == hi);
+    BM_CHECK(slot_of(&f, BM_STRIP_TRACK, 1, 7)->params[k] == hi);
     BM_CHECK_EQ_I(bm_app_session_step(f.app, false), BM_OK);
-    BM_CHECK(slot_of(&f, BM_STRIP_TRACK, 1, 1)->params[k] == def);
+    BM_CHECK(slot_of(&f, BM_STRIP_TRACK, 1, 7)->params[k] == def);
     BM_CHECK_EQ_I(bm_app_session_step(f.app, true), BM_OK);
-    BM_CHECK(slot_of(&f, BM_STRIP_TRACK, 1, 1)->params[k] == hi);
-    BM_CHECK_EQ_I(bm_app_insert_bypass(f.app, BM_STRIP_TRACK, f.track[1], 1, true), BM_OK);
+    BM_CHECK(slot_of(&f, BM_STRIP_TRACK, 1, 7)->params[k] == hi);
+    BM_CHECK_EQ_I(bm_app_insert_bypass(f.app, BM_STRIP_TRACK, f.track[1], 7, true), BM_OK);
     run(&f, 1);
 
     /* Back to before the effect: the processor goes. */
     BM_CHECK_EQ_I(bm_app_session_step(f.app, false), BM_OK);      /* bypass */
-    BM_CHECK(!slot_of(&f, BM_STRIP_TRACK, 1, 1)->bypass);
+    BM_CHECK(!slot_of(&f, BM_STRIP_TRACK, 1, 7)->bypass);
     BM_CHECK_EQ_I(bm_app_session_step(f.app, false), BM_OK);      /* the knob */
     BM_CHECK_EQ_I(bm_app_session_step(f.app, false), BM_OK);      /* the effect */
-    BM_CHECK_EQ_U(slot_of(&f, BM_STRIP_TRACK, 1, 1)->type[0], '\0');
+    BM_CHECK_EQ_U(slot_of(&f, BM_STRIP_TRACK, 1, 7)->type[0], '\0');
     run(&f, 1);
     BM_CHECK_EQ_U(ti_alive(&f.c), 0);
     /* And forward again: a new one with the values it had. */
     BM_CHECK_EQ_I(bm_app_session_step(f.app, true), BM_OK);
     BM_CHECK_EQ_I(bm_app_session_step(f.app, true), BM_OK);
     BM_CHECK_EQ_I(bm_app_session_step(f.app, true), BM_OK);
-    const bm_fx_slot_model *s = slot_of(&f, BM_STRIP_TRACK, 1, 1);
+    const bm_fx_slot_model *s = slot_of(&f, BM_STRIP_TRACK, 1, 7);
     BM_CHECK_STR(s->type, d->type);
     BM_CHECK(s->params[k] == hi);
     BM_CHECK(s->bypass);
@@ -474,7 +476,7 @@ BM_TEST(undo_and_redo_bring_effects_back)
     BM_CHECK_EQ_I(bm_app_session_step(f.app, false), BM_OK);
     run(&f, 1);
     BM_CHECK_EQ_U(ti_alive(&f.c), 1);
-    BM_CHECK_STR(slot_of(&f, BM_STRIP_TRACK, 1, 1)->type, d->type);  /* back at its place */
+    BM_CHECK_STR(slot_of(&f, BM_STRIP_TRACK, 1, 7)->type, d->type);  /* back at its place */
 
     BM_CHECK_EQ_U(atomic_load(&f.c.bad), 0);
     BM_CHECK_EQ_I(bm_app_engine_stop(f.app), BM_OK);
@@ -555,10 +557,10 @@ BM_TEST(many_threads_and_a_running_stream)
     bm_app_get_model(f.app, f.model);
     unsigned occupied = 0;
     for (uint32_t i = 0; i < f.model->n_tracks; i++)
-        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) occupied += f.model->tracks[i].inserts[k].type[0] != 0;
+        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) occupied += bm_model_insert_at(f.model, BM_STRIP_TRACK, i, k) != NULL;
     for (uint32_t i = 0; i < f.model->n_buses; i++)
-        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) occupied += f.model->buses[i].inserts[k].type[0] != 0;
-    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) occupied += f.model->master.inserts[k].type[0] != 0;
+        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) occupied += bm_model_insert_at(f.model, BM_STRIP_BUS, i, k) != NULL;
+    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) occupied += bm_model_insert_at(f.model, BM_STRIP_MASTER, 0, k) != NULL;
     BM_CHECK_EQ_U(ti_alive(&f.c), occupied);
 
     BM_CHECK_EQ_I(bm_app_engine_stop(f.app), BM_OK);

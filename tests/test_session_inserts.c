@@ -42,7 +42,7 @@ static int load_text(fixture *f, const char *text)
 
 static bool all_empty(const bm_fx_slot_model *s)
 {
-    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++)
+    for (uint32_t i = 0; i < BM_INLINE_INSERTS; i++)
         if (s[i].type[0] || s[i].bypass) return false;
     return true;
 }
@@ -50,7 +50,7 @@ static bool all_empty(const bm_fx_slot_model *s)
 /* Slot by slot, member by member (struct copies need not copy padding). */
 static bool same_slots(const bm_fx_slot_model *a, const bm_fx_slot_model *b)
 {
-    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++) {
+    for (uint32_t i = 0; i < BM_INLINE_INSERTS; i++) {
         if (strcmp(a[i].type, b[i].type) != 0 || a[i].bypass != b[i].bypass) return false;
         for (unsigned k = 0; k < BM_FX_MAX_PARAMS; k++)
             if (a[i].params[k] != b[i].params[k]) return false;
@@ -95,8 +95,8 @@ BM_TEST(sessions_without_inserts)
                                bm_json_get(bm_json_at(bm_json_get(root, "buses"), 0), "inserts"),
                                bm_json_get(bm_json_get(root, "master"), "inserts") };
     for (size_t i = 0; i < BM_ARRAY_LEN(lists); i++) {
-        BM_CHECK_EQ_U(bm_json_len(lists[i]), BM_MAX_INSERTS);
-        for (size_t k = 0; k < BM_MAX_INSERTS; k++)
+        BM_CHECK_EQ_U(bm_json_len(lists[i]), BM_INLINE_INSERTS);
+        for (size_t k = 0; k < BM_INLINE_INSERTS; k++)
             BM_CHECK(bm_json_typeof(bm_json_at(lists[i], k)) == BM_JSON_NULL);
     }
     bm_json_free(root);
@@ -156,11 +156,11 @@ BM_TEST(inserts_are_read_as_far_as_they_make_sense)
     BM_CHECK_STR(b[0].type, d->type);
     for (unsigned k = 0; k < n; k++) BM_CHECK(b[0].params[k] == d->params[k].min);
     for (unsigned k = n; k < BM_FX_MAX_PARAMS; k++) BM_CHECK(b[0].params[k] == 0.0f);
-    for (uint32_t i = 1; i < BM_MAX_INSERTS; i++) BM_CHECK(!b[i].type[0]);
+    for (uint32_t i = 1; i < BM_INLINE_INSERTS; i++) BM_CHECK(!b[i].type[0]);
 
     const bm_fx_slot_model *m = f.m->master.inserts;
     BM_CHECK_STR(m[0].type, d->type);
-    for (uint32_t i = 1; i < BM_MAX_INSERTS; i++) BM_CHECK(!m[i].type[0]);
+    for (uint32_t i = 1; i < BM_INLINE_INSERTS; i++) BM_CHECK(!m[i].type[0]);
 
     /* What was read is written back as it is now, and read the same. */
     BM_CHECK_EQ_I(bm_session_save(f.dir, f.m), BM_OK);
@@ -212,7 +212,6 @@ BM_TEST(damaged_inserts)
     static const char *const bad[] = {
         "{\"format\":1,\"tracks\":[{\"id\":2,\"inserts\":{}}]}",
         "{\"format\":1,\"tracks\":[{\"id\":2,\"inserts\":\"%s\"}]}",
-        "{\"format\":1,\"tracks\":[{\"id\":2,\"inserts\":[null,null,null,null,null]}]}",
         "{\"format\":1,\"tracks\":[{\"id\":2,\"inserts\":[1]}]}",
         "{\"format\":1,\"tracks\":[{\"id\":2,\"inserts\":[\"%s\"]}]}",
         "{\"format\":1,\"tracks\":[{\"id\":2,\"inserts\":[[]]}]}",
@@ -230,7 +229,6 @@ BM_TEST(damaged_inserts)
         "{\"format\":1,\"tracks\":[{\"id\":2,\"inserts\":[{\"type\":\"nothing\",\"bypass\":\"no\"}]}]}",
         "{\"format\":1,\"buses\":[{\"id\":1,\"inserts\":[{\"type\":\"%s\",\"bypass\":null}]}]}",
         "{\"format\":1,\"buses\":[{\"id\":1,\"inserts\":7}]}",
-        "{\"format\":1,\"master\":{\"inserts\":[null,null,null,null,{\"type\":\"%s\"}]}}",
         "{\"format\":1,\"master\":{\"inserts\":[{\"type\":\"%s\",\"params\":[1,[2]]}]}}",
         "{\"format\":1,\"master\":{\"inserts\":null}}",
     };
@@ -247,6 +245,13 @@ BM_TEST(damaged_inserts)
         bm_test_checks_++;
         if (rc != BM_ERR_FORMAT) BM_FAIL_("%s -> %s", text, bm_strerror(rc));
     }
+
+    /* One position beyond the address guard, even if all entries are empty. */
+    size_t end = (size_t)snprintf(text, sizeof text, "{\"format\":1,\"master\":{\"inserts\":[");
+    for (unsigned k = 0; k <= BM_MAX_INSERTS; k++)
+        end += (size_t)snprintf(text + end, sizeof text - end, "%snull", k ? "," : "");
+    snprintf(text + end, sizeof text - end, "]}}");
+    BM_CHECK_EQ_I(load_text(&f, text), BM_ERR_FORMAT);
 
     /* More values than any effect can have. */
     size_t at = (size_t)snprintf(text, sizeof text,
@@ -273,7 +278,7 @@ BM_TEST(the_largest_session)
     while (bm_model_add_bus(m, NULL) >= 0) {}
     while (bm_model_add_track(m, NULL, 2, NULL) >= 0) {}
     BM_REQUIRE(m->n_tracks == BM_MAX_TRACKS && m->n_buses == BM_MAX_BUSES);
-    for (uint32_t s = 0; s < BM_MAX_INSERTS; s++) {
+    for (uint32_t s = 0; s < BM_INLINE_INSERTS; s++) {
         bm_fx_slot_model in;
         memset(&in, 0, sizeof in);
         bm_strlcpy(in.type, d->type, sizeof in.type);
@@ -285,6 +290,19 @@ BM_TEST(the_largest_session)
         for (uint32_t i = 0; i < m->n_buses; i++) m->buses[i].inserts[s] = in;
         m->master.inserts[s] = in;
     }
+    bm_fx_slot_model extra;
+    bm_model_insert_init(&extra, bm_fx_find("compressor"));
+    extra.bypass = true;
+    extra.sidechain = true;
+    extra.key_track = m->tracks[0].id;
+    BM_CHECK_EQ_I(bm_model_insert_store(m, BM_STRIP_MASTER, 0, BM_MAX_INSERTS - 1, &extra), BM_OK);
+    BM_CHECK_EQ_I(bm_model_insert_store(m, BM_STRIP_BUS, 0, 4, &extra), BM_OK);
+    extra.sidechain = false;
+    extra.key_track = 0;
+    for (uint32_t i = 0; i < BM_EXTRA_INSERTS - 2; i++)
+        BM_CHECK_EQ_I(bm_model_insert_store(m, BM_STRIP_TRACK, i % m->n_tracks, 5 + i / m->n_tracks,
+                                           &extra), BM_OK);
+    BM_CHECK_EQ_I(bm_model_insert_store(m, BM_STRIP_MASTER, 0, 4, &extra), BM_ERR_FULL);
     BM_CHECK_EQ_I(bm_session_save(f.dir, m), BM_OK);
     bm_fs_info info;
     BM_REQUIRE(bm_fs_stat(f.file, &info) == BM_OK);
@@ -298,6 +316,16 @@ BM_TEST(the_largest_session)
     for (uint32_t i = 0; i < m->n_buses; i++)
         BM_CHECK(same_slots(m->buses[i].inserts, b->buses[i].inserts));
     BM_CHECK(same_slots(m->master.inserts, b->master.inserts));
+    BM_CHECK_EQ_U(b->n_extra_inserts, BM_EXTRA_INSERTS);
+    const bm_fx_slot_model *keyed = bm_model_insert_at(b, BM_STRIP_MASTER, 0, BM_MAX_INSERTS - 1);
+    BM_REQUIRE(keyed);
+    BM_CHECK(keyed->sidechain && keyed->bypass);
+    BM_CHECK_EQ_U(keyed->key_track, m->tracks[0].id);
+    BM_CHECK(!bm_model_insert_at(b, BM_STRIP_MASTER, 0, 4));
+    BM_CHECK_EQ_I(bm_model_remove_track(b, b->tracks[0].id), BM_OK);
+    BM_CHECK(b->n_extra_inserts < BM_EXTRA_INSERTS);
+    BM_CHECK_EQ_I(bm_model_insert_store(b, BM_STRIP_MASTER, 0, 4, &extra), BM_OK);
+    BM_CHECK_EQ_U(m->n_extra_inserts, BM_EXTRA_INSERTS);
     free(b);
     teardown(&f);
 }

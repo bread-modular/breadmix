@@ -1106,10 +1106,8 @@ static int explain_insert(cmd *k, int rc, uint32_t slot, int64_t param)
     int i = k->kind == BM_STRIP_TRACK ? bm_model_find_track(m, k->strip_id)
           : k->kind == BM_STRIP_BUS   ? bm_model_find_bus(m, k->strip_id) : 0;
     if (i < 0) return explain(k, BM_ERR_NOT_FOUND, "there is no %s", strip);
-    const bm_fx_slot_model *in = k->kind == BM_STRIP_TRACK ? &m->tracks[i].inserts[slot]
-                               : k->kind == BM_STRIP_BUS   ? &m->buses[i].inserts[slot]
-                                                           : &m->master.inserts[slot];
-    if (!in->type[0])
+    const bm_fx_slot_model *in = bm_model_insert_at(m, k->kind, (uint32_t)i, slot);
+    if (!in)
         return explain(k, rc, "insert slot %u of %s is empty", (unsigned)slot, strip);
     const bm_fx_desc *d = bm_fx_find(in->type);
     if (d && param >= (int64_t)d->n_params)
@@ -1159,6 +1157,16 @@ static int cmd_insert_set(cmd *k)
         return explain(k, BM_ERR_INVALID, "there is no effect \"%.40s\"", type);
     rc = explain_insert(k, bm_app_insert_set(k->s->app, k->kind, k->strip_id, slot, type), slot,
                         -1);
+    if (rc == BM_ERR_FULL && *type && slot >= BM_INLINE_INSERTS) {
+        bm_app_get_model(k->s->app, k->s->model);
+        const bm_model *m = k->s->model;
+        const int i = k->kind == BM_STRIP_TRACK ? bm_model_find_track(m, k->strip_id)
+                    : k->kind == BM_STRIP_BUS ? bm_model_find_bus(m, k->strip_id) : 0;
+        if (i >= 0 && m->n_extra_inserts == BM_EXTRA_INSERTS &&
+            !bm_model_insert_at(m, k->kind, (uint32_t)i, slot))
+            return explain(k, rc, "this session already uses %d insert positions beyond slot %d; "
+                                  "remove one before adding another", BM_EXTRA_INSERTS, BM_INLINE_INSERTS);
+    }
     if (rc == BM_OK) k->then = THEN_STATE_ALL;
     return rc;
 }
@@ -1217,9 +1225,8 @@ static int cmd_insert_sidechain(cmd *k)
     const int i = k->kind == BM_STRIP_BUS ? bm_model_find_bus(m, k->strip_id) : 0;
     char buf[48];
     if (i < 0) return explain(k, BM_ERR_NOT_FOUND, "there is no %s", strip_words(k, buf, sizeof buf));
-    const bm_fx_slot_model *in = k->kind == BM_STRIP_BUS ? &m->buses[i].inserts[slot]
-                                                         : &m->master.inserts[slot];
-    uint32_t track = in->key_track;
+    const bm_fx_slot_model *in = bm_model_insert_at(m, k->kind, (uint32_t)i, slot);
+    uint32_t track = in ? in->key_track : 0;
     if (bm_json_get(k->msg, "track")) {
         int64_t t;
         rc = get_int(k, k->msg, "track", 0, UINT32_MAX, &t);
@@ -1227,7 +1234,7 @@ static int cmd_insert_sidechain(cmd *k)
         if (rc != BM_OK) return rc;
         track = (uint32_t)t;
     }
-    if (in->type[0] && !bm_fx_sidechain(bm_fx_find(in->type)))
+    if (in && !bm_fx_sidechain(bm_fx_find(in->type)))
         return explain(k, BM_ERR_INVALID, "\"%s\" has no side-chain input", in->type);
     rc = bm_app_insert_sidechain(k->s->app, k->kind, k->strip_id, slot, on, track);
     if (rc == BM_ERR_NOT_FOUND && bm_model_find_track(m, track) < 0)

@@ -102,7 +102,9 @@ BM_TEST(the_offline_key_is_the_frame_being_mixed)
     BM_CHECK(k[2 * 1000] != 0.0f && k[2 * 1000 + 1] != 0.0f);
 
     /* keyed by the kick: the dry mix times 1 - |kick| of the same frame */
-    key(&f.model->master.inserts[1], "glue", true, kick);
+    bm_fx_slot_model in;
+    key(&in, "glue", true, kick);
+    BM_CHECK_EQ_I(bm_model_insert_store(f.model, BM_STRIP_MASTER, 0, 8, &in), BM_OK);
     float *keyed = rt_render(&spec, 4096, &info, &rc);
     BM_REQUIRE(keyed);
     BM_CHECK_EQ_U(info.n_inserts, 1);
@@ -131,11 +133,14 @@ BM_TEST(the_offline_key_is_the_frame_being_mixed)
 
     /* off, a track that is not there, an effect with no side-chain input:
      * nothing is keyed (TI_DUCK leaves it alone) */
-    key(&f.model->master.inserts[1], "glue", false, kick);
+    key(&in, "glue", false, kick);
+    BM_CHECK_EQ_I(bm_model_insert_store(f.model, BM_STRIP_MASTER, 0, 8, &in), BM_OK);
     float *off = rt_render(&spec, 4096, &info, &rc);
-    key(&f.model->master.inserts[1], "glue", true, 9999);
+    key(&in, "glue", true, 9999);
+    BM_CHECK_EQ_I(bm_model_insert_store(f.model, BM_STRIP_MASTER, 0, 8, &in), BM_OK);
     float *gone = rt_render(&spec, 4096, &info, &rc);
-    key(&f.model->master.inserts[1], "limiter", true, kick);
+    key(&in, "limiter", true, kick);
+    BM_CHECK_EQ_I(bm_model_insert_store(f.model, BM_STRIP_MASTER, 0, 8, &in), BM_OK);
     float *lim = rt_render(&spec, 4096, &info, &rc);
     BM_REQUIRE(off && gone && lim);
     BM_CHECK_EQ_U(count_diff(off, dry, n), 0);
@@ -146,11 +151,12 @@ BM_TEST(the_offline_key_is_the_frame_being_mixed)
     free(lim);
 
     /* a bus keyed: the music through bus 2 only */
-    memset(f.model->master.inserts, 0, sizeof f.model->master.inserts);
+    BM_CHECK_EQ_I(bm_model_insert_store(f.model, BM_STRIP_MASTER, 0, 8, NULL), BM_OK);
     f.model->tracks[0].to_master = false;
     f.model->tracks[0].sends[f.model->buses[1].slot].level_db = 0.0f;
     float *bus_dry = rt_render(&spec, 4096, &info, &rc);
-    key(&f.model->buses[1].inserts[3], "compressor", true, kick);
+    key(&in, "compressor", true, kick);
+    BM_CHECK_EQ_I(bm_model_insert_store(f.model, BM_STRIP_BUS, 1, 4, &in), BM_OK);
     float *bus_keyed = rt_render(&spec, 4096, &info, &rc);
     BM_REQUIRE(bus_dry && bus_keyed);
     wrong = 0;
