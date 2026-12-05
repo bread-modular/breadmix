@@ -676,6 +676,257 @@ try {
     await shows(`[document.querySelector("#buses .sname").textContent, document.querySelector("#buses .fadfoot input").value]`, ["Changed meanwhile", "−33.0"], "resynchronised");
   });
 
+  // ---- group tracks (layout A): web/js/groups.js, group_model.js; the mock speaks breadmixd's contract (PROTOCOL.md 5.2.1)
+  await load("tracks=8", 1600, 900);
+  await sleep(400);
+  const names = `[...document.querySelectorAll("#tracks .strip:not([hidden]) .sname")].map((n) => n.textContent)`;
+  const item = (text) => f.eval(`(() => { const b = [...document.querySelectorAll(".popover .mitem")].find((x) => x.textContent === ${JSON.stringify(text)}); if (!b) return [...document.querySelectorAll(".popover .mitem")].map((x) => x.textContent).join(" | "); if (b.disabled) return "disabled"; b.click(); return true; })()`);
+  const items = () => f.eval(`[...document.querySelectorAll(".popover .mitem")].map((b) => (b.disabled ? "(" + b.textContent + ")" : b.textContent))`);
+  const group = () => f.eval(`breadmix.mock.state.buses.find((b) => b.role === "group")?.id ?? 0`);
+  const inGroup = (g) => f.eval(`breadmix.mock.state.tracks.filter((t) => t.group_id === ${g}).map((t) => t.name)`);
+  await step("groups: + Group makes one in a dialog: a name, check boxes for the tracks; at least one", async () => {
+    await f.click("#addGroup");
+    await f.until(`document.querySelector("dialog .gpick") && document.activeElement === document.querySelector("dialog input")`, "the dialog, its name field focused");
+    is(await f.eval(`[document.querySelector("dialog .dtitle").textContent, document.querySelector("dialog .gpick legend").textContent, document.querySelectorAll("dialog .gpick input[type=checkbox]:checked").length, document.querySelector("dialog input").placeholder]`), ["New group", "Tracks", 0, "Group 1"], "the dialog");
+    await f.key("Enter");
+    await f.until(`document.querySelector("dialog .derr").textContent === "Tick the tracks the group is for."`, "no track, no group");
+    await f.type("Drums");
+    await f.key("\uE004");                                                         // Tab: the tracks' boxes come next
+    is(await f.eval(`[document.activeElement.type, document.activeElement.closest("label").textContent]`), ["checkbox", "Kick"], "Tab goes to the first track");
+    for (let i = 1; i <= 3; i++) await f.click(`dialog .gpick label:nth-of-type(${i}) input`);
+    await f.shot(join(shots, "group-new.png"));
+    await f.eval(`document.querySelector("dialog input").focus()`);
+    await f.key("Enter");
+    await f.until(`!document.querySelector("dialog") && breadmix.mock.state.buses.some((b) => b.role === "group")`, "the group is made");
+    const g = await group();
+    is(await f.eval(`breadmix.mock.received.filter((x) => x?.op?.startsWith("group")).map(({ op, name, tracks }) => [op, name, tracks.length])`), [["group_create", "Drums", 3]], "one command");
+    is(await inGroup(g), ["Kick", "Snare top", "Snare btm"], "its tracks");
+    await shows(names, ["Drums", "Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room"], "the group's strip before its tracks");
+    is(await f.eval(`[...document.querySelectorAll("#tracks .strip.member")].map((s) => [s.querySelector(".sname").textContent, s.getAttribute("aria-label"), s.querySelector(".mb.mst").textContent])`),
+      [["Kick", "Kick, in group Drums", "GRP"], ["Snare top", "Snare top, in group Drums", "GRP"], ["Snare btm", "Snare btm, in group Drums", "GRP"]], "its tracks are marked; their main output goes to the group");
+    is(await f.eval(`document.querySelector("#tracks .strip:nth-of-type(5) .mb.mst").textContent`), "MST", "the others go to the master");
+    is(await f.eval(`[...document.querySelectorAll("#buses .strip .sname")].map((n) => n.textContent)`), ["Bus 1", "Bus 2"], "a group is not among the buses");
+    is(await f.eval(`[...document.querySelectorAll("#tracks .strip.member:first-of-type .sletter, #tracks .strip.track .sletter")].slice(0, 2).map((b) => b.textContent).join("")`), "AB", "no send to a group");
+    const fad = await f.eval(`[...document.querySelectorAll(".strip:not([hidden]) .fader")].map((n) => Math.round(n.getBoundingClientRect().top))`);
+    is([...new Set(fad)].length, 1, `faders line up ${fad}`);
+    await f.shot(join(shots, "group-mixer.png"));
+  });
+  await step("groups: the group's strip is a bus: level, balance, mute, solo, inserts, meter", async () => {
+    const g = await group(), sel = (p) => `#tracks .strip.group [data-map="bus:${g}:${p}"]`;
+    is(await f.eval(`[...document.querySelectorAll("#tracks .strip.group .cap > span:first-child")].map((n) => n.textContent)`), ["Balance", "Level"], "a bus's sections");
+    ok(await f.eval(`!!document.querySelector("#tracks .strip.group .inserts") && !document.querySelector("#tracks .strip.group .sendsec, #tracks .strip.group .mb.arm, #tracks .strip.group .sinput")`), "inserts; no sends, arm or input");
+    await f.drag(sel("gain"), 0, -30, { steps: 10 }); await sleep(100);
+    ok(await daemon(`buses.find((b) => b.id === ${g}).gain`) > 0, "level");
+    await f.click(`#tracks .strip.group .fadfoot input`); await f.type("-4"); await f.key("Enter"); await sleep(80);
+    is(await daemon(`buses.find((b) => b.id === ${g}).gain`), -4, "typed level");
+    await f.drag(sel("pan"), 0, -45); await sleep(80);
+    is(await daemon(`buses.find((b) => b.id === ${g}).pan`), 0.5, "balance");
+    await f.click(sel("mute")); await sleep(80);
+    is([await daemon(`buses.find((b) => b.id === ${g}).mute`), await f.eval(`document.querySelector("#tracks .strip.group").classList.contains("silent")`)], [true, true], "mute, and dimmed");
+    await f.click(sel("mute")); await f.click(sel("solo")); await sleep(80);
+    is([await daemon(`buses.find((b) => b.id === ${g}).solo`), await f.eval(`[...document.querySelectorAll("#buses .strip.silent")].length`), await f.eval(`!document.getElementById("soloOff").hidden`)], [true, 2, true], "solo: the buses are dimmed beside it");
+    await f.click("#soloOff"); await sleep(80);
+    is(await daemon(`buses.find((b) => b.id === ${g}).solo`), false, "SOLO clears it");
+    const bars = `[...document.querySelectorAll("#tracks .strip.group .vmeter .fill")].map((n) => n.style.transform).join()`, a = await f.eval(bars);
+    await sleep(400);
+    ok(a !== await f.eval(bars), "its meter moves with its tracks");
+  });
+  await step("groups: the button hides and shows the tracks, after a reload too; nothing is sent", async () => {
+    const g = await group(), disc = "#tracks .strip.group .gdisc";
+    await f.eval("breadmix.mock.received.length = 0");
+    is(await f.eval(`[document.querySelector("${disc}").textContent, document.querySelector("${disc}").getAttribute("aria-expanded"), document.querySelector("${disc}").getAttribute("aria-label"), document.querySelector("${disc}").getAttribute("aria-controls").split(" ").every((id) => document.getElementById(id)?.classList.contains("member"))]`),
+      ["3", "true", "Hide the 3 tracks of Drums", true], "the button says what it does and which strips it hides");
+    await f.click(disc);
+    await shows(names, ["Drums", "Hat", "Tom 1", "Tom 2", "Overheads", "Room"], "hidden");
+    is(await f.eval(`[document.querySelector("${disc}").getAttribute("aria-expanded"), document.querySelector("${disc}").getAttribute("aria-label")]`), ["false", "Show the 3 tracks of Drums"], "the button");
+    await f.shot(join(shots, "group-hidden.png"));
+    is(await f.eval(`breadmix.mock.received.filter((m) => m && m.op !== "ping" && m.op !== "takes.get").length`), 0, "nothing was sent");
+    is(await inGroup(g), ["Kick", "Snare top", "Snare btm"], "the group is as it was");
+    await load("tracks=8", 1600, 900);
+    await f.eval(`breadmix.mock.ops.group_create({ tracks: breadmix.mock.state.tracks.slice(0, 3).map((t) => t.id), name: "Drums" })`);
+    await shows(names, ["Drums", "Hat", "Tom 1", "Tom 2", "Overheads", "Room"], "still hidden after a reload");
+    // a real button, in the Tab order (the driver's Enter does not press buttons: a click does it here)
+    is(await f.eval(`(() => { const b = document.querySelector("${disc}"); b.focus(); return [b.tagName, b.type, b.tabIndex, document.activeElement === b]; })()`), ["BUTTON", "button", 0, true], "a button");
+    await f.click(disc);
+    await shows(names, ["Drums", "Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room"], "shown again");
+  });
+  await step("groups: into and out of a group from a track's menu; a track moves among its neighbours", async () => {
+    const g = await group(), head = (name) => f.eval(`(() => { const s = [...document.querySelectorAll("#tracks .strip")].find((x) => x.querySelector(".sname").textContent === ${JSON.stringify(name)}); s.querySelector(".shead").click(); return true; })()`);
+    await head("Hat");
+    is(await items(), ["Rename…", "Input…", "Move left", "Move right", "New group with this track…", "Into group Drums", "Remove track…"], "a track's menu");
+    is(await item("Into group Drums"), true);
+    await f.until(`breadmix.mock.state.tracks[3].group_id === ${g}`);
+    await shows(names, ["Drums", "Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room"], "Hat joins at its place");
+    await head("Kick");
+    is(await items(), ["Rename…", "Input…", "(Move left)", "Move right", "New group with this track…", "Out of group Drums", "Remove track…"], "the first of its group cannot leave it by moving");
+    is(await item("Move right"), true);
+    await shows(names, ["Drums", "Snare top", "Kick", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room"], "moved inside the group");
+    await head("Tom 1");
+    is(await item("Move left"), true);
+    await shows(names, ["Tom 1", "Drums", "Snare top", "Kick", "Snare btm", "Hat", "Tom 2", "Overheads", "Room"], "past the whole group");
+    // the mouse: Tom 1 dragged right past the group lands after it; a member dragged stays in its group
+    await f.drag(`#tracks .strip:not(.member):not(.group) .shead`, 360, 0, { steps: 12 });
+    await shows(names, ["Drums", "Snare top", "Kick", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room"], "dragged past the group");
+    await f.drag(`#tracks .strip.member.gfirst .shead`, 900, 0, { steps: 45 });                     // the first steps stay on the header
+    await shows(names, ["Drums", "Kick", "Snare btm", "Hat", "Snare top", "Tom 1", "Tom 2", "Overheads", "Room"], "dragged to the end of its group, not out of it");
+    await head("Snare top");
+    is(await item("Out of group Drums"), true);
+    await f.until(`breadmix.mock.state.tracks.find((t) => t.name === "Snare top").group_id === 0`);
+    await shows(`document.querySelectorAll("#tracks .strip.member").length`, 3, "three left");
+    is(await inGroup(g), ["Kick", "Snare btm", "Hat"], "its tracks");
+  });
+  await step("groups: rename, choose the tracks in the dialog; the group's menu", async () => {
+    const g = await group();
+    await f.click("#tracks .strip.group .shead");
+    is(await items(), ["Hide its tracks", "Tracks…", "Rename…", "Ungroup…"], "a group's menu");
+    is(await item("Tracks…"), true);
+    await f.until(`document.querySelectorAll("dialog .gpick input:checked").length === 3`, "its tracks are ticked");
+    is(await f.eval(`document.querySelector("dialog .dtitle").textContent`), "Tracks of Drums");
+    await f.eval(`(() => { for (const b of document.querySelectorAll("dialog .gpick input")) if (["Hat", "Tom 2"].includes(b.parentElement.querySelector(".gname").textContent)) b.click(); return 1; })()`);
+    await f.eval("breadmix.mock.received.length = 0");
+    await f.click("dialog .btn.primary");
+    await f.until(`!document.querySelector("dialog")`, "set");
+    is(await inGroup(g), ["Kick", "Snare btm", "Tom 2"], "Hat out, Tom 2 in");
+    const id = (name) => f.eval(`breadmix.mock.state.tracks.find((t) => t.name === ${JSON.stringify(name)}).id`);
+    is(await f.eval(`breadmix.mock.received.filter((x) => x?.op?.startsWith("group")).map(({ op, group_id, tracks }) => [op, group_id, tracks])`),
+      [["group_assign", g, [await id("Tom 2")]], ["group_assign", 0, [await id("Hat")]]], "one group_assign in, one back to the master");
+    await f.click("#tracks .strip.group .shead");
+    is(await item("Rename…"), true);
+    await f.until(`document.querySelector("#tracks .strip.group input.rename")`, "renamed on the strip");
+    await f.eval(`document.querySelector("#tracks .strip.group input.rename").select()`);
+    await f.type("Kit"); await f.key("Enter");
+    await f.until(`breadmix.mock.state.buses.find((b) => b.id === ${g}).name === "Kit" && document.querySelector("#tracks .strip.group .sname").textContent === "Kit"`);
+    await shows(`document.querySelector("#tracks .strip.group .ssub").textContent`, "3 tracks", "the count");
+  });
+  await step("groups: the arrangement: the group's header with lanes of its own, its tracks under it with their clips", async () => {
+    const g = await group();
+    await f.eval("breadmix.modes.openTake(2)");
+    await f.until("breadmix.store.transport.take === 2");
+    await f.click("#viewArrange");
+    await f.until("breadmix.arrange.rows.length > 0 && breadmix.arrange.take", "the arrangement");
+    const heads = `breadmix.arrange.order.map((h) => (h.group ? "G " : h.root.classList.contains("member") ? "  " : "") + h.name.textContent)`;
+    await shows(heads, ["G Kit", "  Kick", "  Snare btm", "  Tom 2", "Hat", "Snare top", "Tom 1", "Overheads", "Room", "Bus 1", "Bus 2", "Master"], "in the mixer's order");
+    is(await f.eval(`breadmix.arrange.order.map((h) => h.name.textContent)`), await f.eval(names.replace("#tracks .strip", ".strip")), "the strips of the mixer");
+    const gh = ".ahead.group";
+    ok(await f.eval(`!!document.querySelector("${gh} .afold") && !!document.querySelector("${gh} .gdisc") && document.querySelector("${gh} .afold") !== document.querySelector("${gh} .gdisc")`), "two buttons: the lanes and the tracks");
+    await f.click(`${gh} .afold`);
+    await f.until(`!!document.querySelector('.alane[data-lane="bus:${g}:gain"]')`, "the group's own level lane");
+    is(await f.eval(`[...document.querySelectorAll("${gh} .alane .alabel")].map((n) => n.textContent)`), ["Level"], "its lanes are a bus's");
+    is(await f.eval(`document.querySelectorAll(".ahead.member:not([hidden])").length`), 3, "the lanes fold, the tracks stay");
+    await sleep(400);
+    // what is painted: the tracks' clips; nothing in the group's lane (no clip made up of its tracks)
+    const clipCols = (name) => f.eval(`(() => { const a = breadmix.arrange, r = a.rows.find((x) => x.head.name.textContent === ${JSON.stringify(name)}), d = a.dpr, w = a.canvas.width, y = Math.round((r.y - a.y + r.h / 2) * d);
+      const px = a.ctx.getImageData(0, y, w, 1).data, clip = [0x23, 0x23, 0x21]; let n = 0, other = 0;
+      for (let x = 0; x < w; x++) { const [R, G, B] = px.slice(4 * x, 4 * x + 3); if (Math.abs(R - clip[0]) + Math.abs(G - clip[1]) + Math.abs(B - clip[2]) < 4) n++; else if (R > 60) other++; }
+      return { clip: n, wave: other, w }; })()`);
+    const own = await clipCols("Kit"), kick = await clipCols("Kick");
+    is([own.clip, own.wave], [0, 0], "the group's own lane holds no clip and no waveform");
+    ok(kick.clip + kick.wave > kick.w * 0.5, `the tracks have their clips: ${JSON.stringify(kick)}`);
+    await f.shot(join(shots, "group-arrange.png"));
+    // the two folds are apart: the lanes' arrow (automation, of the group and of each track) and the tracks' button
+    const kid = await f.eval(`breadmix.store.state.tracks.find((t) => t.name === "Kick").id`), kh = `#ahead-track-${kid}`;
+    const folds = `[document.querySelector("${gh} .afold").getAttribute("aria-expanded"), document.querySelector("${gh} .gdisc").getAttribute("aria-expanded"), document.querySelector("${kh} .afold").getAttribute("aria-expanded")]`;
+    if (await f.eval(`document.querySelector("${kh} .afold").getAttribute("aria-expanded")`) !== "true") await f.click(`${kh} .afold`);
+    await f.until(`!!document.querySelector('.alane[data-lane="track:${kid}:gain"]')`, "a track's own lanes");
+    is(await f.eval(folds), ["true", "true", "true"], "lanes of the group and of Kick open; the tracks shown");
+    await f.click(`${gh} .gdisc`);
+    await shows(heads, ["G Kit", "Hat", "Snare top", "Tom 1", "Overheads", "Room", "Bus 1", "Bus 2", "Master"], "hidden here");
+    ok(await f.eval(`breadmix.arrange.rows.every((r) => !r.head.root.hidden) && !!document.querySelector('.alane[data-lane="bus:${g}:gain"]')`), "no row for a hidden track; the group's lanes stay");
+    is(await f.eval(folds), ["true", "false", "true"], "hiding the tracks leaves every lanes' fold as it was");
+    await f.click("#viewMixer");
+    await shows(names, ["Kit", "Hat", "Snare top", "Tom 1", "Overheads", "Room"], "and in the mixer");
+    await f.click("#tracks .strip.group .gdisc");
+    await f.click("#viewArrange");
+    await shows(`breadmix.arrange.order.length`, 12, "shown again");
+    await f.until(`!!document.querySelector('${kh} .alane[data-lane="track:${kid}:gain"]')`, "Kick comes back with its lanes open");
+    await f.click(`${gh} .afold`);
+    await f.until(`!document.querySelector('.alane[data-lane="bus:${g}:gain"]')`, "the group's lanes fold");
+    is(await f.eval(folds), ["false", "true", "true"], "folding the group's lanes leaves its tracks and their lanes");
+    is(await f.eval(`document.querySelectorAll(".ahead.member:not([hidden])").length`), 3, "its tracks stay");
+  });
+  await step("groups: the arrangement's headers: S clear of the meter; FX opens the group's inserts under the view, without the mixer", async () => {
+    const g = await group(), gh = ".ahead.group", fxb = `${gh} .mb.fxb`, ed = `document.getElementById("fxEditor")`;
+    // one row or two: every button inside its header and clear of its meter
+    const clash = `[...document.querySelectorAll(".ahead:not([hidden])")].flatMap((h) => { const m = h.querySelector(".ameter").getBoundingClientRect(), a = h.querySelector(".amain").getBoundingClientRect();
+      return [...h.querySelectorAll(".abtns .mb")].filter((b) => { const r = b.getBoundingClientRect(); return r.width < 20 || r.right > m.left || r.right > a.right; }).map((b) => h.id + " " + b.textContent); })`;
+    ok(await f.eval(`document.querySelector("${gh}").classList.contains("low") && document.querySelector(".ahead.master").classList.contains("low")`), "the headers of the group and the master have one row");
+    is(await f.eval(clash), [], "buttons under a meter or cut off");
+    is(await f.eval(`[...document.querySelectorAll(".ahead")].filter((h) => h.querySelector(".fxb")).map((h) => h.classList.contains("group") ? "group" : h.classList[1])`), ["group", "bus", "bus", "master"], "FX on the group's, the buses' and the master's headers");
+    await f.click(`${gh} [data-map="bus:${g}:solo"]`);                                  // where it shows: not under the meter
+    await f.until(`!!breadmix.store.value("bus:${g}:solo")`, "the group soloed from its header");
+    await f.click(`${gh} [data-map="bus:${g}:solo"]`);
+    await f.until(`!breadmix.store.value("bus:${g}:solo")`, "and not");
+    is(await f.eval(`[document.querySelector("${fxb}").getAttribute("aria-controls"), document.querySelector("${fxb}").getAttribute("aria-expanded"), document.querySelector("${fxb}").classList.contains("used"), ${ed}.hidden]`), ["fxEditor", "false", false, true], "FX: no effect yet, the editor closed");
+    // an effect in the group's second slot: FX lights, and opens that slot under the arrangement
+    const type = await f.eval("[...breadmix.store.fx.keys()][1]"), label = await f.eval(`breadmix.store.fx.get("${type}").label`);
+    await f.eval(`breadmix.run("insert_set", { strip: "bus", id: ${g}, slot: 1, type: "${type}" }, "Insert")`);
+    await f.until(`document.querySelector("${fxb}").classList.contains("used")`, "FX lit");
+    is(await f.eval(`document.querySelector("${fxb}").title`), `Kit: ${label}. Click to edit the inserts below`, "its title lists the effects");
+    await f.click(fxb);
+    await f.until(`!${ed}.hidden && ${ed}.getBoundingClientRect().height > 150`, "the editor");
+    is(await f.eval(`(() => { const e = ${ed}.getBoundingClientRect(), a = document.getElementById("arrange").getBoundingClientRect(); return [document.body.classList.contains("view-arrange"), document.getElementById("mixer").hidden, e.top >= a.bottom, document.querySelector("#fxEditor .dpath").textContent, document.querySelector("#fxEditor .dname").textContent, document.querySelector("#fxEditor .fxnav .sel").textContent, document.querySelector("${fxb}").getAttribute("aria-expanded")]; })()`),
+      [true, true, true, "Kit · insert 2", label, "2", "true"], "under the arrangement, the group's effect, the mixer not shown");
+    ok(await f.eval(`breadmix.arrange.rows.length > 0 && document.getElementById("arrScroll").clientHeight > 150`), "the lanes above it");
+    await f.click("#fxEditor .fxclose");
+    await f.until(`${ed}.hidden && document.querySelector("${fxb}").getAttribute("aria-expanded") === "false"`, "closed");
+    // the keyboard: FX opens it with the focus inside; Esc closes it and the focus is on FX again
+    await f.eval(`(document.querySelector("${fxb}").focus(), document.querySelector("${fxb}").click(), 1)`);   // a click with no pointer: Enter, Space
+    await f.until(`!${ed}.hidden && ${ed}.contains(document.activeElement)`, "the focus in the editor");
+    await f.key("Escape");
+    await f.until(`${ed}.hidden && document.activeElement === document.querySelector("${fxb}")`, "Esc: closed, the focus on FX");
+    // FX twice: open, closed; open, it stays open in the mixer, on the group's strip
+    await f.click(fxb);
+    await f.until(`!${ed}.hidden`, "open");
+    await f.click(fxb);
+    await f.until(`${ed}.hidden`, "FX again closes it");
+    await f.click(fxb);
+    await f.click("#viewMixer");
+    await f.until(`!${ed}.hidden && document.querySelector("#tracks .strip.group .fxslot.sel") === document.querySelectorAll("#tracks .strip.group .fxslot")[1]`, "the same editor in the mixer, on the group's slot");
+    await f.click("#fxEditor .fxclose");
+    await f.click("#viewArrange");
+    await f.eval(`breadmix.run("insert_set", { strip: "bus", id: ${g}, slot: 1, type: "" }, "Insert")`);
+    await f.until(`!document.querySelector("${fxb}").classList.contains("used") && document.querySelector("${fxb}").getAttribute("aria-expanded") === "false"`, "the slot empty again");
+  });
+  await step("groups: the arrangement's selection and headers offer grouping", async () => {
+    const tid = await f.eval(`breadmix.store.state.tracks.find((t) => t.name === "Tom 1").id`), oid = await f.eval(`breadmix.store.state.tracks.find((t) => t.name === "Overheads").id`);
+    await f.eval(`breadmix.arrange.sel.set(0, breadmix.arrange.length / 2, [${tid}, ${oid}])`);
+    const at = await f.eval(`(() => { const a = breadmix.arrange, r = a.rows.find((x) => x.head.id === ${tid} && x.head.kind === "track"), v = document.getElementById("arrView").getBoundingClientRect(); return [Math.round(v.x + a.win.x(a.length / 4)), Math.round(v.y + r.y - a.y + r.h / 2)]; })()`);
+    await f.click(at, { button: 2 });
+    await f.until(`[...document.querySelectorAll(".popover .mitem")].some((b) => b.textContent === "Group these tracks…")`, "the selection's menu");
+    is(await item("Group these tracks…"), true);
+    await f.until(`document.querySelectorAll("dialog .gpick input:checked").length === 2`, "the selected tracks are ticked");
+    await f.eval(`document.querySelector("dialog input").focus()`);
+    await f.type("Toms"); await f.key("Enter");
+    await f.until(`!document.querySelector("dialog") && breadmix.store.state.buses.filter((b) => b.role === "group").length === 2`, "a second group");
+    await shows(`breadmix.arrange.order.filter((h) => h.group).map((h) => h.name.textContent)`, ["Kit", "Toms"], "two groups");
+    const head = (name) => f.eval(`(() => { const r = [...document.querySelectorAll(".ahead .aname")].find((x) => x.textContent === ${JSON.stringify(name)}).getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`);
+    await f.click(await head("Toms"), { button: 2 });
+    await f.until(`[...document.querySelectorAll(".popover .mitem")].some((b) => b.textContent === "Ungroup…")`, "the group header's menu");
+    await f.key("Escape");
+    await f.click(await head("Hat"), { button: 2 });
+    await f.until(`[...document.querySelectorAll(".popover .mitem")].some((b) => b.textContent === "Into group Toms")`, "a track header's menu");
+    await f.key("Escape");
+    await f.click("#viewMixer");
+    await f.click("#modeLive");
+    await f.until("breadmix.store.transport.take === 0");
+  });
+  await step("groups: ungroup sends the tracks back to the master; no track goes; undo brings the group back", async () => {
+    const before = await f.eval(`breadmix.mock.state.tracks.map((t) => t.name)`), g = await group();
+    await f.click("#tracks .strip.group .shead");
+    is(await item("Ungroup…"), true);
+    await f.until(`document.querySelector("dialog .dtext")?.textContent.includes("go back to the master")`, "the question");
+    is(await f.eval(`document.querySelector("dialog .dtitle").textContent`), `Ungroup "Kit"?`);
+    await f.click("dialog .btn.active");
+    await f.until(`!breadmix.mock.state.buses.some((b) => b.id === ${g})`, "ungrouped");
+    is(await f.eval(`breadmix.mock.state.tracks.map((t) => t.name)`), before, "the tracks, as they were");
+    is(await inGroup(g), [], "on the master");
+    await shows(`document.querySelectorAll("#tracks .strip.group").length`, 1, "the other group stays");
+    await f.click('.tab[data-tab="session"]');
+    await f.click("#sUndo");
+    await f.until(`breadmix.mock.state.buses.some((b) => b.id === ${g})`, "undone");
+    is(await inGroup(g), ["Kick", "Snare btm", "Tom 2"], "with its tracks");
+  });
+
   // ---- many strips, other sizes
   await load("tracks=32", 1920, 1080);
   await sleep(600);

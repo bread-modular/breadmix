@@ -3,6 +3,7 @@
 
 import { laneKey } from "./tiles.js";
 import { clamp } from "./levels.js";
+import { isGroup } from "./group_model.js";
 
 export function mockLayout(mock) {
   const rate = mock.state.engine.sample_rate, takes = [];
@@ -21,6 +22,8 @@ export function mockLayout(mock) {
     mock.state.tracks.slice(0, 4).forEach((x) => lanes.push({ t: "track", id: x.id, p: "gain", n: 5000 }));
     if (mock.state.tracks[0] && buses[0]) lanes.push({ t: "track", id: mock.state.tracks[0].id, p: "send", bus: buses[0].id, n: 40 });
     if (mock.state.tracks[3]) lanes.push({ t: "track", id: mock.state.tracks[3].id, p: "mute", n: 12 });
+    const group = buses.find(isGroup);                // a group's fader rode too: its own lane, not its tracks'
+    if (group) lanes.push({ t: "bus", id: group.id, p: "gain", n: 600 });
     lanes.push({ t: "master", p: "gain", n: 900 });
     takes.push({ take: t.take, pos, length: t.length, sample_rate: t.sample_rate, start_ms: t.start_ms, recording: live, live, recovered: t.recovered, auto: "ready", undo: t.edits?.applied ?? 0, redo: (t.edits?.cuts.length ?? 0) - (t.edits?.applied ?? 0), tracks: tracks(t.length).map((x) => ({ ...x, cuts: cuts(t, x.id), ...(live && { peaks: "building" }) })), lanes });
     pos += Math.round((t.length * rate) / t.sample_rate);

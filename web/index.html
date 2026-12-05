@@ -42,12 +42,12 @@
     <div id="tracks">
       <div class="empty" id="empty" hidden>No tracks yet.<br>Add one, choose its input, arm it.</div>
       <button class="adder" id="addTrack" title="Add a track">+<span>Track</span></button>
+      <button class="adder" id="addGroup" title="Group tracks: they play through one strip with a bus's fader, mute, solo and inserts instead of going to the master">+<span>Group</span></button>
     </div>
     <div class="flow" aria-hidden="true">&rarr;</div>
     <div id="buses"><button class="adder" id="addBus" title="Add a bus: every track gets a send to it">+<span>Bus</span></button></div>
     <div id="master"></div>
   </main>
-  <section id="fxEditor" class="fxed" role="region" tabindex="-1" hidden></section>
   <section id="arrange" aria-label="Arrangement" hidden>
     <div id="arrTools">
       <select class="vsel" id="take" aria-label="Take" title="The take that is shown and played"></select>
@@ -76,6 +76,8 @@
     <div id="arrScroll"><div id="arrHeads"></div><div id="arrSide"><div id="arrView"><canvas id="arrCanvas"></canvas><div id="arrSel"></div><div id="arrNone" hidden></div><div id="arrMark" hidden></div><div id="arrLine" hidden></div></div></div></div>
     <div id="arrFoot"><div id="arrFootPad"></div><div id="arrOver" title="The whole take: drag to scroll"><div id="arrOverWin"></div></div></div>
   </section>
+  <!-- after both views: under the mixer, or under the arrangement (a header's FX) -->
+  <section id="fxEditor" class="fxed" role="region" tabindex="-1" hidden></section>
   <div id="learnBar" hidden><span class="dot"></span><span id="learnBarText"></span><button class="mini" id="learnBarClear" hidden></button><button class="mini" id="learnBarCancel" hidden>Cancel</button><button class="mini" id="learnBarDone">Done</button></div>
 </div>
 <div id="scrim"></div>

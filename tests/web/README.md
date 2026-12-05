@@ -31,6 +31,16 @@ The arrangement view:
   `arrange-*.png`. With `ARR_SESSION=<session>` it measures frame times on
   that session instead; `make test-long` does so with an 8 h take.
 
+Group tracks:
+
+- `node --test tests/web/groups.test.js`: the page's reading of the daemon's
+  groups (`web/js/group_model.js`), the order of layout A, moves, meter
+  offsets, and the mock daemon's groups (PROTOCOL.md 5.2.1: `group_create`,
+  `group_assign`, `group_set`, `group_remove`, their errors). `browser.mjs`
+  drives them on the page; `arrange.mjs` makes, folds, leaves, ungroups and
+  undoes a group on the real daemon, with its fader, mute, meter and inserts,
+  and its arrangement header's S and FX (the insert editor under the lanes).
+
 The transport:
 
 - `make && node tests/web/transport.mjs [directory]`: the top bar on a real

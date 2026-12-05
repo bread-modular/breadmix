@@ -2,6 +2,7 @@
 // state never rebuilds what is already there, so a fader being dragged survives it.
 
 import { CHOICES, paramKey } from "./protocol.js";
+import { GROUP_OPS, dropIndex, isGroup, layout, meterOffsets, sendBuses, siblings, stepIndex } from "./group_model.js";
 import { Meter, StripMeters, METER_NO_DATA_MS } from "./meters.js";
 import { $, btn, closePopover, confirmBox, el, fillSelect, menu, popover, select, setText, setTitle, toast } from "./ui.js";
 
@@ -9,7 +10,7 @@ export class Mixer {
   constructor(app) {
     this.app = app;
     this.strips = new Map();                     // "track:3" -> Strip
-    this.order = { tracks: [], buses: [] };
+    this.order = { tracks: [], buses: [], groups: [], meters: [] };
     this.lastFrame = 0;
     this.insertsOpen = innerHeight >= 860;
     this.root = $("mixer");
@@ -34,24 +35,39 @@ export class Mixer {
 
   update(state) {
     const wanted = new Set();
-    const make = (kind, m) => {
-      const k = `${kind}:${m.id ?? 0}`;
+    const make = (kind, m, k = `${kind}:${m.id ?? 0}`) => {
       wanted.add(k);
       let s = this.strips.get(k);
-      if (!s) { s = new Strip(this, kind, m.id ?? 0, m); this.strips.set(k, s); }
+      if (!s) { s = new Strip(this, kind, m.id ?? 0, m, k.startsWith("group:")); this.strips.set(k, s); }
       s.update(m, state);
       return s;
     };
-    const tracks = state.tracks.map((t) => make("track", t)), buses = state.buses.map((b) => make("bus", b));
+    const tracks = state.tracks.map((t) => make("track", t));
+    // a group is a bus (group_model.js), with a strip key of its own: a bus is never taken for one
+    const buses = state.buses.map((b) => make("bus", b, isGroup(b) ? `group:${b.id}` : undefined));
     const master = make("master", { name: "Master", ...state.master });
     for (const [k, s] of this.strips) if (!wanted.has(k)) { s.destroy(); this.strips.delete(k); }
-    place(this.tracks, tracks.map((s) => s.root), $("addTrack"));
-    place(this.buses, buses.map((s) => s.root), $("addBus"));
+    // layout A: a group's strip where its first track was, its tracks after it; the other tracks where they are
+    const byId = new Map(tracks.map((s) => [s.id, s])), shown = [], order = [], groups = [];
+    for (const it of layout(state)) {
+      if (it.track) { const s = byId.get(it.track.id); s.inGroup(null); shown.push(s); order.push(s); continue; }
+      const g = this.strips.get(`group:${it.group.id}`), open = this.app.groups?.isOpen(it.group.id) ?? true, members = it.members.map((t) => byId.get(t.id));
+      members.forEach((s, i) => s.inGroup(it.group, open, i === 0, i === members.length - 1));
+      g.showMembers(members, open);
+      groups.push(g);
+      shown.push(g, ...members);
+      order.push(...members);
+    }
+    const sends = buses.filter((s) => !s.group);
+    place(this.tracks, shown.map((s) => s.root), $("addTrack"));
+    place(this.buses, sends.map((s) => s.root), $("addBus"));
     place(this.masterBox, [master.root], null);
-    this.order = { tracks, buses, master };
+    const at = meterOffsets(state);
+    this.order = { tracks: order, buses: sends, groups, master, meters: [...tracks, ...buses, master].map((s) => [s, at.get(s.meterKey)]) };
     const { limits } = this.app.store;
     $("addTrack").disabled = state.tracks.length >= limits.tracks;
     $("addBus").disabled = state.buses.length >= limits.buses;
+    if ($("addGroup")) $("addGroup").disabled = state.buses.length >= limits.buses;
     $("empty").hidden = state.tracks.length > 0;
     this.solo();
     this.layout();
@@ -64,7 +80,7 @@ export class Mixer {
   // Buses stay beside the master at the right edge while there is room for both.
   layout() {
     // buses and the master have fewer sections: their faders get the height of the tracks', so all scales line up
-    const fad = this.order.tracks[0]?.root.querySelector(".sec.fad").offsetHeight;
+    const fad = this.order.tracks.find((s) => !s.root.hidden)?.root.querySelector(".sec.fad").offsetHeight;
     if (fad) this.root.style.setProperty("--fad-h", `${fad}px`); else this.root.style.removeProperty("--fad-h");
     const pinned = this.buses.offsetWidth + this.masterBox.offsetWidth;
     this.root.style.setProperty("--master-w", `${this.masterBox.offsetWidth}px`);
@@ -83,19 +99,19 @@ export class Mixer {
   // Strips that are silent because of mute or somebody's solo are dimmed. A
   // strip's own solo overrides its mute.
   solo() {
-    const { store } = this.app;
-    for (const list of [this.order.tracks, this.order.buses]) {
+    const { store } = this.app, buses = [...this.order.buses, ...this.order.groups];
+    for (const list of [this.order.tracks, buses]) {
       const any = list.some((s) => store.value(s.key("solo")));
       for (const s of list) s.root.classList.toggle("silent", !store.value(s.key("solo")) && (!!store.value(s.key("mute")) || any));
     }
     this.order.master?.root.classList.toggle("silent", !!store.value("master:0:mute"));
-    const n = [...this.order.tracks, ...this.order.buses].filter((s) => store.value(s.key("solo"))).length;
+    const n = [...this.order.tracks, ...buses].filter((s) => store.value(s.key("solo"))).length;
     $("soloOff").hidden = n === 0;
     setTitle($("soloOff"), `${n} strip${n === 1 ? " is" : "s are"} soloed: click to clear`);
   }
 
   clearSolo() {
-    for (const s of [...this.order.tracks, ...this.order.buses]) if (this.app.store.value(s.key("solo"))) this.app.controls.set(s.key("solo"), 0, null);
+    for (const s of [...this.order.tracks, ...this.order.buses, ...this.order.groups]) if (this.app.store.value(s.key("solo"))) this.app.controls.set(s.key("solo"), 0, null);
     this.solo();
   }
 
@@ -108,12 +124,9 @@ export class Mixer {
   // ---- meters
 
   frame(f) {
-    const now = performance.now(), { tracks, buses, master } = this.order;
+    const now = performance.now();
     this.lastFrame = now;
-    let at = 0;
-    for (const s of tracks) { s.meters.push(f.levels, at, now); at += 4; }
-    for (const s of buses) { s.meters.push(f.levels, at, now); at += 2; }
-    master?.meters.push(f.levels, at, now);
+    for (const [s, at] of this.order.meters) if (at !== undefined) s.meters.push(f.levels, at, now);
   }
 
   tick(now, dt) {
@@ -124,6 +137,7 @@ export class Mixer {
 
 // Bus 0 is send A, bus 1 send B…: the letters of the knobs on the tracks.
 const busLetter = (i) => String.fromCharCode(65 + i);
+const MST_HELP = "To master: the track feeds the master directly, besides its sends";
 
 // Puts `nodes` before `anchor` in this order with as few moves as possible: a node that is
 // moved loses focus and pointer capture in browsers without moveBefore.
@@ -140,15 +154,19 @@ function place(box, nodes, anchor) {
 }
 
 class Strip {
-  constructor(mixer, kind, id, model) {
+  // group: a bus whose role is "group" (group_model.js); its parameters are a bus's
+  constructor(mixer, kind, id, model, group = false) {
     this.mixer = mixer;
     this.app = mixer.app;
     this.kind = kind;
     this.id = id;
+    this.group = group;
+    this.meterKey = `${kind}:${id}`;
     this.model = model;
     this.parts = [];                             // bound views, to unbind at the end
     this.sendRows = new Map();
-    this.root = el("section", `strip ${kind}`);
+    this.root = el("section", `strip ${kind}${group ? " group" : ""}`);
+    this.root.id = `strip-${group ? "group" : kind}-${id}`;
     this.root.strip = this;
     this.#build();
     mixer.seen.observe(this.root);
@@ -165,7 +183,9 @@ class Strip {
     this.subNode = el("span", "ssub");
     this.head = btn("shead", "", (e) => { if (!this.head.dataset.dragged) this.#headerMenu(e); });
     this.head.append(this.nameNode);
-    this.root.append(el("div", "stop", this.head));
+    const top = el("div", "stop", this.head);
+    if (this.group) { this.disc = this.app.groups.disclosure(); top.append(this.disc.node); }
+    this.root.append(top);
     if (kind === "track") {
       this.inputBtn = btn("sinput", "", () => this.#inputMenu());
       this.inputBtn.append(this.subNode);
@@ -191,7 +211,7 @@ class Strip {
       cap.firstChild.dataset.tag = p;
       // just the knob, as in Ableton (its value is in the tooltip); a track's MST sits beside it
       const kr = el("div", "knobrow", this.#keep(controls.knob(p, `${label()} ${kind === "bus" ? "balance" : "pan"}`, "pan")));
-      if (kind === "track") kr.append(this.#keep(controls.toggle(this.key("to_master"), "mb mst", "MST", "To master: the track feeds the master directly, besides its sends")));
+      if (kind === "track") { const mst = controls.toggle(this.key("to_master"), "mb mst", "MST", MST_HELP); this.mst = mst.node; kr.append(this.#keep(mst)); }
       this.root.append(el("div", "sec pansec", cap, kr));
     }
 
@@ -242,7 +262,8 @@ class Strip {
       if (m.channels !== this.channels) this.#meters(m.channels);
       this.#updateInput(m);
       this.#updateSends(m, state);
-    } else if (this.kind === "bus") setText(this.subNode, `send ${busLetter(state.buses.indexOf(m))}`);
+    } else if (this.group) setTitle(this.head, `${m.name}: click to rename, choose its tracks or ungroup`);
+    else if (this.kind === "bus") setText(this.subNode, `send ${busLetter(sendBuses(state).indexOf(m))}`);
     else {
       const [l, r] = state.engine.out;
       setText(this.subNode, `out ${l + 1}+${r + 1}`);
@@ -259,10 +280,32 @@ class Strip {
     setTitle(this.inputBtn, m.input.device ? `Input ${ch} of ${name}${missing ? ": not available now, the track is silent" : ""} (${m.channels === 2 ? "stereo" : "mono"})` : "No input: click to choose one");
   }
 
+  // In a group or not: the mark, whether the strip is shown, and where its main output goes.
+  inGroup(g, open = true, first = false, last = false) {
+    const r = this.root, help = g ? `To the group: the track's main output feeds ${g.name} instead of the master, besides its sends` : MST_HELP;
+    r.classList.toggle("member", !!g);
+    r.classList.toggle("gfirst", !!g && first);
+    r.classList.toggle("glast", !!g && last);
+    r.hidden = !!g && !open;
+    if (g) r.dataset.group = g.id; else delete r.dataset.group;
+    r.setAttribute("aria-label", g ? `${this.model.name}, in group ${g.name}` : this.model.name);
+    setText(this.mst, g ? "GRP" : "MST");
+    this.mst.dataset.help = help;                // its title: update() ends with tagAll()
+  }
+
+  // A group's strip: how many tracks it has, the button that hides them.
+  showMembers(members, open) {
+    const n = members.length;
+    setText(this.subNode, n ? `${n} track${n === 1 ? "" : "s"}` : "no tracks");
+    this.disc.show(this.model, members.map((s) => s.model), members.map((s) => s.root.id));
+    this.root.classList.toggle("lone", !open || !n);
+    this.root.setAttribute("aria-label", `Group ${this.model.name}`);
+  }
+
   #updateSends(m, state) {
-    const { controls } = this.app, rows = [];
-    for (const [id, row] of this.sendRows) if (!state.buses.some((b) => b.id === id)) { for (const p of row.parts) controls.unbind(p.view); row.node.remove(); this.sendRows.delete(id); }
-    for (const b of state.buses) {
+    const { controls } = this.app, rows = [], buses = sendBuses(state);
+    for (const [id, row] of this.sendRows) if (!buses.some((b) => b.id === id)) { for (const p of row.parts) controls.unbind(p.view); row.node.remove(); this.sendRows.delete(id); }
+    for (const b of buses) {
       let row = this.sendRows.get(b.id);
       if (!row) {
         const k = this.key("send", b.id), label = `${m.name} send to ${b.name}`;
@@ -277,7 +320,7 @@ class Strip {
         row = { node, name: pre.node, parts: [knob, pre, { view: dim }] };
         this.sendRows.set(b.id, row);
       }
-      const letter = busLetter(state.buses.indexOf(b)), help = `Send ${letter} to ${b.name}: click to switch post- / pre-fader (amber = pre)`;
+      const letter = busLetter(buses.indexOf(b)), help = `Send ${letter} to ${b.name}: click to switch post- / pre-fader (amber = pre)`;
       setText(row.name, letter);
       setTitle(row.name, help);
       row.name.dataset.help = help;
@@ -300,13 +343,15 @@ class Strip {
   #headerMenu() {
     if (this.kind === "master") return;
     const { store } = this.app, rec = store.transport.state === "recording", track = this.kind === "track";
-    const list = store.state.tracks, at = list.findIndex((t) => t.id === this.id), op = track ? "track" : "bus";
+    if (this.group) { menu(this.head, [rec ? "Groups cannot be changed while recording" : this.model.name, ...this.app.groups.groupItems(this.id, () => this.rename())]); return; }
+    const op = track ? "track" : "bus", left = track ? stepIndex(store.state, this.id, -1) : -1, right = track ? stepIndex(store.state, this.id, 1) : -1;
     menu(this.head, [
       rec ? "Strips cannot be changed while recording" : null,
       ["Rename…", () => this.rename(), { disabled: rec }],
       track && ["Input…", () => this.#inputMenu(), { disabled: rec }],
-      track && ["Move left", () => this.#move(at - 1), { disabled: rec || at <= 0 }],
-      track && ["Move right", () => this.#move(at + 1), { disabled: rec || at >= list.length - 1 }],
+      track && ["Move left", () => this.#move(left), { disabled: rec || left < 0 }],
+      track && ["Move right", () => this.#move(right), { disabled: rec || right < 0 }],
+      ...(track ? this.app.groups.trackItems(this.id) : []),
       [`Remove ${op}…`, async () => {
         const what = track ? "Its settings and MIDI mappings go with it. Recorded takes stay on disk." : "Every track loses its send to it, with the MIDI mappings.";
         if (await confirmBox(`Remove "${this.model.name}"?`, what, "Remove")) this.#run(`${op}.remove`, { id: this.id }, "Remove");
@@ -334,20 +379,24 @@ class Strip {
       input.remove();
       this.head.hidden = false;
       this.nameNode.hidden = false;
-      if (apply && name && name !== this.model.name) this.#run(`${this.kind}.set`, { id: this.id, name }, "Rename");
+      if (apply && name && name !== this.model.name) this.#run(...(this.group ? GROUP_OPS.rename(this.id, name) : [`${this.kind}.set`, { id: this.id, name }]), "Rename");
     };
     input.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); });
     input.addEventListener("blur", () => finish(true));
   }
 
-  // Mouse only: on a touch screen a sideways drag on the header scrolls the mixer.
+  // Mouse only: on a touch screen a sideways drag on the header scrolls the mixer.  A track moves
+  // among its neighbours: those of its group, or the other tracks and whole groups (group_model.js).
   #headerDrag() {
     this.head.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || e.pointerType !== "mouse" || this.app.store.transport.state === "recording") return;
-      const list = this.mixer.order.tracks, from = list.indexOf(this), x0 = e.clientX, scroll0 = this.mixer.root.scrollLeft;
-      const mid = (s) => s.root.offsetLeft + s.root.offsetWidth / 2, home = mid(this), mids = list.map(mid), step = this.root.offsetWidth + 4;
+      const strip = (k) => this.mixer.strips.get(k)?.root, shown = (n) => n && !n.hidden;
+      const list = siblings(this.app.store.state, this.id).map((u) => (u.group ? [strip(`group:${u.group}`), ...u.tracks.map((t) => strip(`track:${t}`))] : [strip(`track:${u.tracks[0]}`)]).filter(shown)).filter((nodes) => nodes.length);
+      const from = list.findIndex((nodes) => nodes.length === 1 && nodes[0] === this.root), x0 = e.clientX, scroll0 = this.mixer.root.scrollLeft;
+      if (from < 0) return;
+      const mid = (nodes) => (nodes[0].offsetLeft + nodes.at(-1).offsetLeft + nodes.at(-1).offsetWidth) / 2, home = mid(list[from]), mids = list.map(mid), step = this.root.offsetWidth + 4;
       let dragging = false, to = from;
-      const shift = () => list.forEach((s, i) => { if (s !== this) s.root.style.transform = i > from && i <= to ? `translateX(${-step}px)` : i < from && i >= to ? `translateX(${step}px)` : ""; });
+      const shift = () => list.forEach((nodes, i) => { if (i !== from) for (const n of nodes) n.style.transform = i > from && i <= to ? `translateX(${-step}px)` : i < from && i >= to ? `translateX(${step}px)` : ""; });
       const move = (ev) => {
         const dx = ev.clientX - x0 + this.mixer.root.scrollLeft - scroll0;
         if (!dragging) {
@@ -371,8 +420,9 @@ class Strip {
         setTimeout(() => { delete this.head.dataset.dragged; }, 0);
         this.root.classList.remove("dragging");
         this.mixer.root.classList.remove("sorting");
-        for (const s of list) s.root.style.transform = "";
-        if (ev.type === "pointerup" && to !== from) this.#move(to);
+        for (const nodes of list) for (const n of nodes) n.style.transform = "";
+        const index = ev.type === "pointerup" && to !== from ? dropIndex(this.app.store.state, this.id, to) : -1;
+        if (index >= 0) this.#move(index);
       };
       this.head.addEventListener("pointermove", move);
       this.head.addEventListener("pointerup", up);

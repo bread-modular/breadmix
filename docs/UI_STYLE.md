@@ -395,6 +395,27 @@ section 3 with stereo meters.
    shows the `▲ CLIP` tag in the caption.
 7. Foot: the fader value box.
 
+**Groups (layout A).** A group is a bus with the role "group" (the page's
+reading of it: `web/js/group_model.js`). Its strip is the bus strip, with
+the bus's width and sections (no sends, no arm, no input), and stands in the
+row of tracks where its first track is; all its tracks follow it. The marks
+are neutral, the accent stays for what is set: a 3 px bracket in
+`--text-muted` at 60 % over the group's strip and its tracks, 7 px above
+them; the group's strip and its tracks on `--surface-2` at 45 %; the group's
+header on `--surface-2`; the tracks a step in (8 px before the first and
+after the last). The fader section keeps the tracks' height, so every scale
+still lines up. Beside the group's name a `.gdisc` button (20 px, 3 px
+radius, `−` or `+` and the number of tracks) hides and shows its tracks; it
+is `aria-expanded` and names the strips it hides in `aria-controls`. A
+track in a group shows **GRP** where others show **MST**. In the
+arrangement the group's header (`--surface-2` at 80 %, the bracket as an
+inset line on top) has the lanes' arrow for its own automation and the same
+`.gdisc` (16 px high); its tracks' headers are set in by 12 px with a 2 px
+rail of the bracket's colour at the left. The group's lane is empty: it
+has no clips. The two folds stay apart: the arrow opens and closes the
+lanes of that header only, `.gdisc` shows and hides the tracks only, and a
+hidden track keeps its own lanes open or closed for when it comes back.
+
 **Meters** use the scale of 4.2 (−60..0 dB, linear in dB) and its colours,
 fed by the binary meter frames (PROTOCOL.md section 6): −32768 draws an
 empty meter; a value above 0 lights the clip tag for 2 s. Hold 1.5 s.
@@ -503,7 +524,13 @@ lighter ground). Name as `.sname` at 11 px; under it **M S R**, the mixer's own 
 meters of the strip (3 px input, 4 px output), full height. A `▸` / `▾` folds
 the automation lanes. The header's lower edge is a grip for the lane height
 (28–260 px; default 66, buses and master 32); below 50 px the header is one
-row.
+row. Its buttons are 24 px wide (a width, not only a flex basis, so the row of
+buttons is as wide as they are) and end clear of the meters: 26 px are kept
+for a track's two, 18 px for a bus's one. Groups, buses and the master have
+**FX** after M and S: it opens the insert editor under the lanes (the same
+`#fxEditor`, which stays open across the two views), its text in `--accent`
+when the strip has an effect, `--surface-3` with an `--accent` edge while
+the editor shows the strip (`aria-expanded`).
 
 **Clips.** `--surface-2` with a 13 px title bar (`--surface-3`: "Take 3 ·
 20:14", 10 px) and 1 px edges in `--text-muted`. Waveform in `--level`: sound
