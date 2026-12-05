@@ -44,8 +44,8 @@ test("hello.fx: options split at commas, kinds, ranges, nonsense left out", () =
   assert.deepEqual([odd.kind, odd.min, odd.max, odd.def, odd.label], ["lin", 1, 5, 5, "odd"]);
   assert.deepEqual(fx.get("bare"), { type: "bare", label: "bare", sidechain: false, params: [] });
   assert.equal(FX.parseFx(undefined).size, 0);
-  // the mock offers exactly the five effects of the contract, every option list as text
-  assert.deepEqual(MOCK_FX.map((d) => d.type), ["filter", "glue", "limiter", "compressor", "multiband"]);
+  // the mock offers the effects of the contract, every option list as text
+  assert.deepEqual(MOCK_FX.map((d) => d.type), ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator"]);
   for (const d of MOCK_FX) for (const p of d.params) assert.equal(typeof p.options, "string");
 });
 
@@ -85,6 +85,22 @@ test("values: travel, steps, choices, logarithmic ranges", () => {
   assert.equal(spec.parse("-6,5 dB"), -6.5);
   assert.ok(Number.isNaN(spec.parse("loud")));
   assert.equal(FX.fxSpec(FX.parseFx([{ type: "u", params: [{ id: "g", kind: "lin", min: -12, max: 12 }] }]).get("u").params[0]).origin, 0.5, "a bipolar knob's arc starts at 0");
+});
+
+test("rack knobs preserve startup separately from their firmware travel", () => {
+  const fx = FX.parseFx(MOCK_FX), d = fx.get("delayverb"), r = fx.get("resonator");
+  const delay = FX.fxSpec(d.params[0], d.type), feedback = FX.fxSpec(r.params[1], r.type);
+  assert.equal(delay.def, 0);
+  assert.equal(delay.text(0), "Startup");
+  assert.equal(delay.denorm(0), 10 / 44.1);
+  assert.equal(delay.parse("Startup"), 0);
+  assert.equal(FX.fxSpec(r.params[0], r.type).denorm(0), 1);
+  assert.equal(feedback.denorm(0), 50);
+  assert.ok(Math.abs(feedback.denorm(63 / 127) - (50 + 50 * 63 / 127)) < 1e-12);
+  assert.equal(feedback.parse("0"), 0);
+  const decay = FX.fxSpec(d.params[2], d.type);
+  assert.equal(decay.def, 3);
+  assert.ok(Math.abs(decay.denorm(100 / 127) - 8.18973446) < 2e-6);
 });
 
 test("text: units, choices, kHz, ratios, typed values", () => {
@@ -203,7 +219,7 @@ test("client: insert_set, insert_bypass and insert_param; another page in step; 
   const server = new MockServer({ tracks: 2 }), a = join(server), b = join(server);
   try {
     await until(() => a.client.link === "synced" && b.client.link === "synced");
-    assert.deepEqual([...a.store.fx.keys()], ["filter", "glue", "limiter", "compressor", "multiband"]);
+    assert.deepEqual([...a.store.fx.keys()], ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator"]);
     const id = server.state.tracks[1].id;
     await a.client.call("insert_set", { strip: "track", id, slot: 2, type: "glue" });
     await until(() => b.store.insert("track", id, 2)?.type === "glue");

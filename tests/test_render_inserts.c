@@ -247,6 +247,39 @@ BM_TEST(a_range_with_effects_is_the_slice_of_the_whole)
     rt_fixture_free(&f);
 }
 
+BM_TEST(rack_uses_the_builtin_factory_in_export)
+{
+    static rt_fixture f;
+    BM_REQUIRE(rt_fixture_make(&f, "render-fx-rack", 3, 30000));
+    model_flat(f.model);
+    bm_render_spec spec = rt_spec(&f, BM_RENDER_MASTER, 0, 0, BM_FRAME_NOW);
+    bm_render_info info;
+    int rc;
+    float *dry = rt_render(&spec, 4096, &info, &rc);
+    BM_REQUIRE(dry != NULL);
+    bm_fx_slot_model *r = &f.model->tracks[1].inserts[0];
+    bm_model_insert_init(r, bm_fx_find("resonator"));
+    r->params[0] = 8.0f;
+    r->params[1] = 72.0f;
+    bm_fx_slot_model *d = &f.model->master.inserts[0];
+    bm_model_insert_init(d, bm_fx_find("delayverb"));
+    d->params[0] = 70.0f;
+    d->params[3] = 100.0f;
+    float *wet = rt_render(&spec, 4096, &info, &rc);
+    BM_REQUIRE(wet != NULL);
+    BM_CHECK_EQ_U(info.n_inserts, 2);
+    BM_CHECK(count_diff(wet, dry, 60000) > 30000);
+    /* The wet output of the actual FX is audible after its initial silence. */
+    float peak = 0;
+    for (unsigned i = 0; i < 60000; i++) peak = fmaxf(peak, fabsf(wet[i]));
+    BM_CHECK(peak > 0.01f && peak <= 1.0f);
+    float *small = rt_render(&spec, 61, &info, &rc);
+    BM_REQUIRE(small != NULL);
+    BM_CHECK_EQ_U(count_diff(wet, small, 60000), 0);
+    free(small); free(wet); free(dry);
+    rt_fixture_free(&f);
+}
+
 BM_TEST(an_effect_that_cannot_be_made_fails_the_render)
 {
     static rt_fixture f;
@@ -294,4 +327,5 @@ BM_TEST_MAIN("render-inserts",
              BM_CASE(inserts_act_where_the_mix_has_them),
              BM_CASE(a_stem_has_its_tracks_inserts_and_not_the_masters),
              BM_CASE(a_range_with_effects_is_the_slice_of_the_whole),
+             BM_CASE(rack_uses_the_builtin_factory_in_export),
              BM_CASE(an_effect_that_cannot_be_made_fails_the_render))

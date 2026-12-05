@@ -356,6 +356,43 @@ BM_TEST(what_an_insert_does_is_heard)
     fixture_close(&f);
 }
 
+BM_TEST(fx_rack_live_edits_survive_session_reopen)
+{
+    fixture f;
+    BM_REQUIRE(fixture_open(&f, BM_DUMMY_PACE_MANUAL));
+    bm_app_set_fx_factory(f.app, NULL, NULL);
+    BM_REQUIRE(bm_test_tmpdir(f.dir, sizeof f.dir, "rack-live"));
+    char dir[BM_PATH_LEN];
+    BM_REQUIRE(bm_path_join(dir, sizeof dir, f.dir, "session"));
+    BM_REQUIRE(add_tracks(&f));
+    BM_REQUIRE(bm_app_session_new(f.app, dir, 0, 0) == BM_OK);
+    BM_REQUIRE(bm_app_engine_start(f.app) == BM_OK);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_TRACK, f.track[1], 7, "resonator") == BM_OK);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 6, "delayverb") == BM_OK);
+    run(&f, 1);
+    BM_CHECK(bm_audio_dummy_output_peak(f.audio, 0) == 0.0f); /* no dry tap */
+    BM_REQUIRE(bm_app_insert_param(f.app, BM_STRIP_TRACK, f.track[1], 7, 0, 13.5f) == BM_OK);
+    BM_REQUIRE(bm_app_insert_param(f.app, BM_STRIP_TRACK, f.track[1], 7, 1, 73.0f) == BM_OK);
+    BM_REQUIRE(bm_app_insert_param(f.app, BM_STRIP_MASTER, 0, 6, 2, 6.25f) == BM_OK);
+    BM_REQUIRE(bm_app_insert_param(f.app, BM_STRIP_MASTER, 0, 6, 3, 64.0f) == BM_OK);
+    run(&f, 180);
+    BM_CHECK(bm_audio_dummy_output_peak(f.audio, 0) > 0.01f);
+    BM_REQUIRE(bm_app_session_save(f.app) == BM_OK);
+    BM_REQUIRE(bm_app_engine_stop(f.app) == BM_OK);
+    BM_REQUIRE(bm_app_session_close(f.app) == BM_OK);
+    BM_REQUIRE(bm_app_session_open(f.app, dir) == BM_OK);
+    const bm_fx_slot_model *r = slot_of(&f, BM_STRIP_TRACK, 1, 7);
+    BM_CHECK_STR(r->type, "resonator");
+    BM_CHECK(r->params[0] == 13.5f && r->params[1] == 73.0f);
+    const bm_fx_slot_model *d = slot_of(&f, BM_STRIP_MASTER, 0, 6);
+    BM_CHECK_STR(d->type, "delayverb");
+    BM_CHECK(d->params[0] == 0.0f && d->params[1] == 0.0f && d->params[2] == 6.25f && d->params[3] == 64.0f);
+    BM_REQUIRE(bm_app_engine_start(f.app) == BM_OK);
+    run(&f, 180);
+    BM_CHECK(bm_audio_dummy_output_peak(f.audio, 0) > 0.01f);
+    fixture_close(&f);
+}
+
 BM_TEST(an_effect_that_cannot_be_made)
 {
     fixture f;
@@ -577,6 +614,7 @@ BM_TEST_MAIN("app-inserts",
              BM_CASE(processors_live_and_die_with_the_engine),
              BM_CASE(strips_take_their_effects_along),
              BM_CASE(what_an_insert_does_is_heard),
+             BM_CASE(fx_rack_live_edits_survive_session_reopen),
              BM_CASE(an_effect_that_cannot_be_made),
              BM_CASE(undo_and_redo_bring_effects_back),
              BM_CASE(many_threads_and_a_running_stream))

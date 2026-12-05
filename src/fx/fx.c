@@ -16,6 +16,8 @@ static const struct {
     { &bm_fx_multiband_desc,  bm_fx_multiband_create,  false },
     { &bm_fx_compressor_desc, bm_fx_compressor_create, true },
     { &bm_fx_glue_desc,       bm_fx_glue_create,       true },
+    { &bm_fx_delayverb_desc,  bm_fx_delayverb_create,  false },
+    { &bm_fx_resonator_desc,  bm_fx_resonator_create,  false },
 };
 #define FX_COUNT (sizeof fx_registry / sizeof fx_registry[0])
 

@@ -1,5 +1,5 @@
 /*
- * bm_fx.h - the built-in effects: mastering devices for the insert slots.
+ * bm_fx.h - the built-in effects for the insert slots.
  *
  * Module fx (src/fx/, tests/test_fx*.c).  Portable C11, no OS calls.  The
  * devices are bm_processor implementations (bm_insert.h); this header is
@@ -12,8 +12,10 @@
  *   "multiband"  Multiband dynamics    0
  *   "compressor" Compressor            0
  *   "glue"       Glue compressor       round(0.1 ms x rate)
+ *   "delayverb"  DelayVerb             0 (creative delay, not compensated)
+ *   "resonator"  Resonator             0 (creative delay, not compensated)
  *
- * The DSP follows the Big Modular 32bit master's devices (ms_dsp.c), made
+ * The first five follow the Big Modular 32bit master's devices (ms_dsp.c), made
  * into stereo inserts:
  *
  *   filter     a low cut and a high cut, each with its own switch, frequency,
@@ -39,6 +41,9 @@
  *
  * On a stereo strip the detectors of the dynamics devices are linked (one
  * gain for both channels); the filters run per channel.
+ * The last two replicate the 32bit FX rack's mono paths on each channel:
+ * DelayVerb blends a wet-only comb with a hall fed by the input; Resonator
+ * is a short wet-only comb. Neither provides a dry tap or needs alignment.
  *
  * External side-chain: the detectors of "compressor" and "glue" can listen
  * to a key instead of to their input (process_keyed in bm_insert.h,
@@ -56,9 +61,10 @@
  * Parameters are numbered by their place in bm_fx_desc.params.  set_param
  * clamps a value into [min, max] and rounds a "bool" or "enum" to a whole
  * number; NaN and indexes past n_params are ignored.  A change takes effect
- * on the next 32-frame control tick and moves there smoothly (20 ms ramps of
- * gains, frequencies, thresholds; switches and slopes cross-fade), so no
- * edit clicks.  prepare() and reset() start every ramp at its target.  A
+ * on the next 32-frame control tick for mastering devices (20 ms ramps of
+ * gains, frequencies, thresholds; switches and slopes cross-fade). Their
+ * prepare() and reset() start ramps at their targets. The rack uses its own
+ * per-sample glides and restarts at the full delay capacity after reset. A
  * processor's output depends only on its input, its parameter changes and
  * the frames they were made at, never on how the frames are cut into blocks
  * (bit for bit), which is what the offline render needs.  process() takes
@@ -84,7 +90,7 @@ extern "C" {
  *            "enum" 0 .. max, the names in options
  *   options  for "enum": the names of the values, comma-separated, in order
  *            ("12 dB/oct,24 dB/oct,48 dB/oct"); "" otherwise
- *   unit     "dB", "Hz", "ms", "%", ":1", "Q", or ""
+ *   unit     "dB", "Hz", "ms", "s", "%", ":1", "Q", or ""
  *   step     a useful increment for a control; 0 = continuous
  */
 typedef struct bm_fx_param_desc {

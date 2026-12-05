@@ -491,8 +491,8 @@ svg text { font-family: inherit; }
 .chart .grip { fill: var(--surface-3); stroke: var(--text-secondary); }
 .fxed.byp .chart svg { opacity: 0.45; }
 /* the effects to choose from */
-.fxchoose { flex: 1 1 0; min-width: 0; }
-.fxpicks { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.fxchoose { flex: 1 1 0; min-width: 0; container-type: inline-size; }
+.fxpicks { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
 .fxpick { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 3px 10px; align-items: center; text-align: left; padding: 9px 12px; min-height: 58px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); cursor: pointer; }
 .fxpick svg { grid-row: span 2; fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .fxpick b { font-size: 12px; font-weight: 600; }
@@ -526,12 +526,21 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
   #fxEditor .fxenum, #fxEditor .card .tg, #fxEditor .scsrc { min-height: 40px; font-size: 13px; }
   .fxhead .dpath { max-width: none; }
 }
-@media (max-width: 620px), (max-height: 420px) {
-  .fxpicks { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+@container (max-width: 795px) {
+  .fxpicks { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
   .fxpick { display: flex; align-items: center; padding: 3px 6px; min-height: 48px; }
   .fxpick svg, .fxpick span { display: none; }
   .fxpick b { font-size: 13px; }
 }
+@media (max-height: 500px) {
+  .fxpicks { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+  .fxpick { display: flex; align-items: center; padding: 3px 6px; min-height: 42px; }
+  .fxpick svg, .fxpick span { display: none; }
+}
+.fxpick b { overflow-wrap: anywhere; }
+.knobs.rackknobs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.knobs.rackknobs:has(> :last-child:nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fxed .fxstage .card:has(.rackknobs) { grid-template-columns: minmax(0, 1fr); width: min(100%, 560px); }
 /* Fit the same controls at the desktop resize stop without reducing their hit targets. */
 .fxstage.short .card:has(.knobs) { grid-template-columns: minmax(75px, auto) minmax(0, 1fr); align-items: center; }
 .fxstage.short .sccard { gap: 3px; }

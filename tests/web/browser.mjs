@@ -198,8 +198,8 @@ try {
     const kick = await id(0);
     is(await f.eval(`[...document.querySelectorAll("${kickSlot(1)} .fxname, ${kickSlot(2)} .fxname")].map((n) => n.textContent)`), ["Filter", "+"], "the slots");
     await f.click(`${kickSlot(2)} .fxopen`);
-    await f.until(`!document.getElementById("fxEditor").hidden && document.querySelectorAll("#fxEditor .fxpick").length === 5`, "the list of effects");
-    is(await f.eval(`[...document.querySelectorAll("#fxEditor .fxpick b")].map((n) => n.textContent)`), ["Filter", "Glue compressor", "Limiter", "Compressor", "Multiband"], "the effects of hello.fx");
+    await f.until(`!document.getElementById("fxEditor").hidden && document.querySelectorAll("#fxEditor .fxpick").length === 7`, "the list of effects");
+    is(await f.eval(`[...document.querySelectorAll("#fxEditor .fxpick b")].map((n) => n.textContent)`), ["Filter", "Glue compressor", "Limiter", "Compressor", "Multiband", "DelayVerb", "Resonator"], "the effects of hello.fx");
     is(await f.eval(`[document.querySelector("${kickSlot(2)}").classList.contains("sel"), document.querySelector("#fxEditor .dpath").textContent, document.querySelector("#fxEditor .fxposition").value]`), [true, "Kick · insert 2", "1"], "the slot is the selected one");
     const ed = await rect("#fxEditor"), mixer = await rect("#mixer"), side = await rect("#side");
     ok(mixer.bottom <= ed.top + 1 && ed.bottom <= 1080 && ed.left >= 0 && ed.right <= side.left, `the editor under the mixer: ${JSON.stringify(ed)}`);
@@ -265,7 +265,7 @@ try {
   });
   await step("inserts: replace, remove; the editor stays on the slot", async () => {
     ok(await button("Replace…"), "Replace…");
-    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 5 && document.querySelector('#fxEditor .fxpick[data-type="compressor"]').disabled`, "the list, the effect there now not to choose");
+    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 7 && document.querySelector('#fxEditor .fxpick[data-type="compressor"]').disabled`, "the list, the effect there now not to choose");
     ok(await button("Cancel"), "Cancel");
     await f.until(`document.querySelectorAll("#fxEditor .kn").length === 7`, "back to the controls");
     await button("Replace…");
@@ -276,7 +276,7 @@ try {
     await button("Remove");
     await f.until(`!!document.querySelector("dialog[open]")`, "asked first");
     await f.click("dialog .btn.active");
-    await f.until(`breadmix.mock.state.tracks[0].inserts[1] === null && document.querySelector("${kickSlot(2)}").classList.contains("free") && document.querySelectorAll("#fxEditor .fxpick").length === 5 && !document.getElementById("fxEditor").hidden`, "removed, the list again");
+    await f.until(`breadmix.mock.state.tracks[0].inserts[1] === null && document.querySelector("${kickSlot(2)}").classList.contains("free") && document.querySelectorAll("#fxEditor .fxpick").length === 7 && !document.getElementById("fxEditor").hidden`, "removed, the list again");
   });
   await step("inserts: slot buttons, the graphs' points and splits, a bus and the master", async () => {
     await f.eval(`(() => { const n = document.querySelector("#fxEditor .fxposition"); n.value = "0"; n.dispatchEvent(new Event("change")); })()`);
@@ -292,7 +292,7 @@ try {
     await shows(`document.querySelector('${knob("lc_f")} .kvalue').textContent`, `${+lc.toFixed(lc >= 100 ? 0 : 1)} Hz`, "the knob follows the point");
     await f.shot(join(shots, "insert-filter.png"));
     await f.click(`${slot("#buses .strip:first-of-type", 1)} .fxopen`);
-    await f.until(`document.querySelector("#fxEditor .dpath").textContent === "Bus 1 · insert 1" && document.querySelectorAll("#fxEditor .fxpick").length === 5`, "the bus's empty slot");
+    await f.until(`document.querySelector("#fxEditor .dpath").textContent === "Bus 1 · insert 1" && document.querySelectorAll("#fxEditor .fxpick").length === 7`, "the bus's empty slot");
     await f.click(`#fxEditor .fxpick[data-type="multiband"]`);
     await f.until(`breadmix.mock.state.buses[0].inserts[0]?.type === "multiband" && !!document.querySelector("#fxEditor .chart rect.grip") && document.querySelectorAll('#fxEditor [data-page$=" band"]').length === 3`, "the bands");
     await sleep(100);
@@ -1105,7 +1105,7 @@ try {
       await f.eval(`breadmix.mock.ops.insert_set({ strip: "track", id: ${await id(0)}, slot: ${i}, type: "filter" })`);
     await f.until(`document.querySelectorAll("#fxEditor .fxposition option").length === 4`, "four occupied slots");
     await f.click("#fxEditor .fxnavadd", { type: "touch" });
-    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 5`, "the empty fifth slot");
+    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 7`, "the empty fifth slot");
     await f.click(`#fxEditor .fxpick[data-type="multiband"]`, { type: "touch" });
     await f.until(`document.querySelectorAll('#fxEditor [data-page$=" band"]').length === 3`, "the bands");
     const hi = `${knob("hi_gain")} svg.knob`;
@@ -1137,7 +1137,7 @@ try {
     await f.until(`document.getElementById("fxEditor").hidden`);
   });
   await step("FX pages: all shipped controls and actual SVGs fit on Mac, phone portrait and landscape", async () => {
-    const types = ["filter", "glue", "limiter", "compressor", "multiband"];
+    const types = ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator"];
     for (const [w, h] of [[1366, 768], [1366, 640], [320, 568], [568, 320], [844, 390]]) {
       await load("tracks=3&buses=1", w, h);
       if (h === 640) await f.eval(`document.documentElement.style.setProperty("--fx-h", "235px")`);
@@ -1147,6 +1147,17 @@ try {
       })()`);
       if (w >= 844) is(arrow, [false, "addGroup"], "no decorative arrow over + Group");
       else is(arrow[0], false, "no decorative arrow");
+      await f.eval(`breadmix.fx.open({t:"master",id:0,slot:2})`);
+      await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 7`, "all seven choices");
+      const clipped = await f.eval(`(() => {
+        const body = document.querySelector("#fxEditor .dbody").getBoundingClientRect();
+        return [...document.querySelectorAll("#fxEditor .fxpick")].filter(n => {
+          const r = n.getBoundingClientRect();
+          return r.bottom > body.bottom + 1 || r.right > body.right + 1 ||
+            !n.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+        }).map(n => n.dataset.type);
+      })()`);
+      is(clipped, [], `${w}×${h}: every effect fits and can be picked`);
       for (const type of types) {
         await f.eval(`breadmix.mock.ops.insert_set({ strip: "master", id: 0, slot: 2, type: "${type}" })`);
         await f.eval(`breadmix.fx.open({t:"master",id:0,slot:2})`);

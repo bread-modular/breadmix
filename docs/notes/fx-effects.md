@@ -2,7 +2,7 @@
 
 `include/breadmix/bm_fx.h`, `src/fx/`, `tests/test_fx*.c`. Five mastering
 devices of the Big Modular 32bit master (`ms_dsp.c`, `ms_params.c` of its
-firmware), made into `bm_processor`s (ARCHITECTURE.md, section 12) for the
+firmware) and two devices from the 32bit FX rack, made into `bm_processor`s (ARCHITECTURE.md, section 12) for the
 insert slots of tracks, buses and the master. This module is the DSP and its
 registry only: putting the devices into sessions, the protocol, the mixer
 and the page is the work of the modules that own those.
@@ -27,11 +27,11 @@ p->vt->destroy(p);                                /* control, any state */
   `prepare` it only stores the value.
 - `prepare` fails with `BM_ERR_INVALID` outside 8000 .. 768000 Hz or 1 .. 2
   channels; it may be called again for another rate (control thread).
-  Only the limiter allocates (its delay line, one block); its pages are
-  written before `prepare` returns.
+  The limiter and the rack devices allocate their delay lines at prepare;
+  all pages are written before `prepare` returns.
 - `process` on an unprepared device leaves the audio as it is.
 
-## What all five share (`fx.c`, `fx_private.h`)
+## What the five mastering devices share (`fx.c`, `fx_private.h`)
 
 - **The control tick.** A device works in ticks of 32 frames on a grid that
   starts at `prepare` / `reset`. At a tick the parameters changed since the
@@ -233,3 +233,43 @@ glue ~800 x, multiband ~290 x.
 | 6 | `mix` | Dry / wet | lin | 0 .. 100 | 100 | % |
 | 7 | `sc_hp` | Side-chain high pass (20 = off) | log | 20 .. 500 | 20 | Hz |
 | 8 | `clip` | Soft clip | bool | 0 .. 1 | 0 |  |
+
+## 32-bit FX rack: DelayVerb and Resonator
+
+Both inserts replicate their respective mono hardware path independently per
+stereo lane. DelayVerb (`delayverb`) crossfades the **wet-only comb** with the
+**hall fed directly by the input**, not a reverb after the comb. Resonator
+(`resonator`) is the right path: a short feedback comb, not an oscillator.
+Neither has a dry tap or compensation latency. The rack feedback can reach
+unity, as on the hardware; sustained input at that setting can build up.
+
+| Device / parameter | Knob travel (44.1 kHz reference) | Startup |
+| --- | --- | --- |
+| DelayVerb Delay (CV1) | Linear, 10–88199 samples, displayed in ms | `0` (comb targets one sample) |
+| DelayVerb Feedback (CV2) | Linear, 0–100% | 0% |
+| DelayVerb Hall decay (CC20) | Logarithmic, 0.3–20 s | 3 s |
+| DelayVerb Delay ↔ Reverb (CC21) | Linear, 0% comb to 100% hall | 0% |
+| Resonator Delay (CC22) | Linear, 1 ms–2204 samples, target truncated to an integer | `0` (comb targets one sample) |
+| Resonator Feedback (CC23) | Linear, 50–100% | 0% before the first CC |
+
+Startup values are stored in sessions and can be restored by clicking the
+knob label. Delay memory starts empty, with the read length at full capacity
+(2 s / 50 ms); length and feedback then glide with the board's 0.0001 / 0.01
+per-sample factors at 44.1 kHz. The hall has a 22 ms predelay, four signed
+Hadamard diffusers and eight modulated/damped late lines; RT60 edits use the
+board's 0.002 glide and snap after 4096 samples. Times and glide rates scale
+with the host sample rate; comb taps themselves are never interpolated. No
+allocation or bulk delay-buffer clearing takes place on the audio thread.
+
+BreadMix does not expose transport BPM, MIDI clock or CV to inserts. DelayVerb
+therefore uses the hardware's unclocked 2 s range. The rack's clocked maximum
+is `min(2 s, half a beat)`; set the equivalent delay manually if needed. The
+BPM oracle cases translate the clocked CV to manual time before processing,
+not a test of automatic sync. Knob settings are portable and the normal
+offline renderer uses the same C processors. As with other inserts, an export
+starting mid-session reconstructs history only within the available pre-roll.
+
+`test_fx_fxrack` checks independently generated outputs from FX Rack v0.1.0,
+upstream `2f2fe7c4d937274721a5d78047e54ac94ba934e5`: exact S16 comb echo
+positions and levels, reverb and blended impulse checkpoints, and six
+4410-sample tail RMS windows per hall setting.

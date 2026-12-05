@@ -57,6 +57,13 @@ export const FX = [
     P("amount", "Amount", "%", "lin", 0, 100, 100, 1), P("out", "Output", "dB", "lin", -12, 12, 0, 0.1),
     ...band("lo", "Low", 2, 10, 150), ...band("mid", "Mid", 1.5, 3, 100), ...band("hi", "High", 1, 5, 80),
   ] },
+  { type: "delayverb", label: "DelayVerb", params: [
+    P("delay", "Delay", "ms", "lin", 0, 88199 / 44.1, 0), P("feedback", "Feedback", "%", "lin", 0, 100, 0),
+    P("decay", "Hall decay", "s", "log", 0.3, 20, 3), P("mix", "Delay ↔ Reverb", "%", "lin", 0, 100, 0),
+  ] },
+  { type: "resonator", label: "Resonator", params: [
+    P("delay", "Delay", "ms", "lin", 0, 2204 / 44.1, 0), P("feedback", "Feedback", "%", "lin", 0, 100, 0),
+  ] },
 ];
 const fxNew = (type) => { const d = FX.find((x) => x.type === type); return d && { type, bypass: false, params: d.params.map((p) => p.def) }; };
 const noInserts = () => Array.from({ length: 4 }, () => null);
