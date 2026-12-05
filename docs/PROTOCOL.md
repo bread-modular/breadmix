@@ -828,6 +828,49 @@ alive.
 
 ### 5.9 Inserts
 
+#### Live dynamics meters
+
+If `hello.insert_meter` is `1`, a client can watch one insert at a time on
+its WebSocket. Send `{"op":"insert.watch","strip":"master","id":0,"slot":0,"seq":17}`
+and expect the normal `ack` with that `seq`. `strip`, `id` and zero-based `slot`
+are the same as for `insert_set` (`"bus"` for a group; master id defaults to 0).
+Bounds come from `hello.limits.inserts`. `seq` is a client-chosen positive
+uint32; use a fresh value for each selection and ignore messages with old
+values. Send `{"op":"insert.watch","seq":18,"strip":null}` to stop, or just
+close the connection. Reconnects start unsubscribed. This is not a session edit.
+
+Available for `compressor`, `limiter` and `glue`. Example WebSocket text
+frame (only sent to its subscriber, about 30 Hz):
+
+```json
+{"op":"insert.meter","seq":17,"strip":"master","id":0,"slot":0,"active":true,"type":"limiter","frame":48000,"rate":48000,"stream":12,"input_db":-3,"output_db":-1,"detector_db":5,"gr_db":6}
+```
+
+- `frame` is the engine frame at the end of the window, not the take
+  position. History can use `frame / rate` (Hz) within one `stream`; a new
+  `stream` marks a fresh capture (e.g. after rebuilding the insert or engine).
+- The three levels are single, channel-linked window maxima in dBFS,
+  floored at −120; they may be positive. Input is pre-insert and output is
+  post-insert, before any later insert or strip fader. These are sample
+  levels, not true peaks. Compressor detector is the linked peak of its own
+  input or the track key (after that track's inserts, before fader and mute).
+  A missing configured key is silence, not self. Limiter detector is its
+  driven signal in full-scale units. Glue detector is its HPF/feedback
+  sensing level after its side-chain gain cell (before threshold).
+- `gr_db` is positive attenuation: the maximum actual wet gain-cell
+  reduction during this window, excluding makeup, drive and dry blend
+  (not the difference between meter peaks). Compressor Mix at 0% reports
+  zero reduction and the selected detector source level. Limiter reduction
+  reads the smoothed gain applied to delayed audio, not requested reduction.
+  Window maxima need not be from the same sample.
+- When unavailable (bypassed, empty, unsupported, missing strip or stopped
+  engine), the frame contains only `op`, `seq`, `strip`, `id`, `slot` and
+  `active:false`. Clear the display on that, a selection change, connection
+  loss or a meter timeout (e.g. 250 ms without data). A watch follows its
+  addressed slot after edits, with fresh samples only. On session changes,
+  clear client history and select again. Frames are best effort and can be
+  dropped, not replayed. Existing binary strip meters are unchanged.
+
 Every strip has `limits.inserts` slots for effects (4.1, 4.2). On a track
 they come after the input and before mute, fader and pan; the recorder
 takes the input before them, so takes are dry

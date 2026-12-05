@@ -270,7 +270,102 @@ BM_TEST(session_files_with_side_chains)
     bm_log_set_level(BM_LOG_INFO);
 }
 
+/* The client gets its own selection, and never the retired processor's data. */
+static bm_json *await_meter(tc_ws *w, int seq, bool active)
+{
+    const uint64_t end = tc_ms() + 3000;
+    while (tc_ms() < end) {
+        bm_json *m = tc_next(w, 500);
+        if (!m) continue;
+        if (!strcmp(tc_op(m), "insert.meter") && tc_num(m, "seq") == seq &&
+            bm_json_typeof(bm_json_get(m, "active")) == BM_JSON_BOOL &&
+            bm_json_bool(bm_json_get(m, "active"), false) == active) return m;
+        bm_json_free(m);
+    }
+    return NULL;
+}
+
+BM_TEST(dynamics_watch_follows_key_and_insert_lifecycle)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *a = tc_ws_open(f.port, NULL);
+    BM_REQUIRE(a);
+    bm_json *m = tc_next(a, 3000);
+    BM_REQUIRE(m && !strcmp(tc_op(m), "hello"));
+    BM_CHECK(tc_num(m, "insert_meter") == 1);
+    bm_json_free(m);
+    tc_ws *b = tc_client(f.port);
+    BM_REQUIRE(b);
+    const uint32_t slot = BM_MAX_INSERTS - 1;
+    BM_REQUIRE(bm_app_set_param(f.app, BM_STRIP_TRACK, f.kick, BM_PARAM_MUTE, 0, 1, BM_ORIGIN_UI, 0) == BM_OK);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, slot, "compressor") == BM_OK);
+    BM_REQUIRE(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, slot, true, f.kick) == BM_OK);
+    char body[128];
+    snprintf(body, sizeof body, "{\"op\":\"insert.watch\",\"strip\":\"master\",\"slot\":%u", slot);
+    BM_CHECK_STR(tc_result(a, body), "ack");
+    m = await_meter(a, a->seq, true);
+    BM_REQUIRE(m);
+    const double first = tc_num(m, "stream");
+    BM_CHECK_STR(bm_json_str(bm_json_get(m, "type"), ""), "compressor");
+    BM_CHECK(tc_num(m, "slot") == slot);
+    BM_CHECK(tc_num(m, "rate") > 0 && tc_num(m, "frame") > 0);
+    BM_CHECK_NEAR(tc_num(m, "detector_db"), -6.0206, 0.05);
+    BM_CHECK(tc_num(m, "gr_db") > 0.0);
+    bm_json_free(m);
+
+    /* Key track vanishes: detector becomes silence, no fallback to self. */
+    BM_REQUIRE(bm_app_track_remove(f.app, f.kick) == BM_OK);
+    m = await_meter(a, a->seq, true);
+    for (unsigned i = 0; m && tc_num(m, "stream") == first && i < 10; i++) {
+        bm_json_free(m);
+        m = await_meter(a, a->seq, true);
+    }
+    BM_REQUIRE(m);
+    const double keyed_silence = tc_num(m, "stream");
+    BM_CHECK(keyed_silence != first);
+    BM_CHECK(tc_num(m, "detector_db") == -120);
+    BM_CHECK(tc_num(m, "input_db") > -25);
+    bm_json_free(m);
+
+    BM_REQUIRE(bm_app_insert_bypass(f.app, BM_STRIP_MASTER, 0, slot, true) == BM_OK);
+    m = await_meter(a, a->seq, false);
+    BM_REQUIRE(m);
+    BM_CHECK(!bm_json_get(m, "gr_db"));
+    bm_json_free(m);
+    BM_REQUIRE(bm_app_insert_bypass(f.app, BM_STRIP_MASTER, 0, slot, false) == BM_OK);
+    m = await_meter(a, a->seq, true);
+    BM_REQUIRE(m);
+    BM_CHECK(tc_num(m, "stream") != keyed_silence);
+    bm_json_free(m);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, slot, "") == BM_OK);
+    m = await_meter(a, a->seq, false);
+    BM_REQUIRE(m);
+    bm_json_free(m);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, slot, "limiter") == BM_OK);
+    m = await_meter(a, a->seq, true);
+    BM_REQUIRE(m);
+    BM_CHECK_STR(bm_json_str(bm_json_get(m, "type"), ""), "limiter");
+    bm_json_free(m);
+
+    /* b had not selected anything. Its new watch does not displace a's. */
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"insert.watch\",\"strip\":\"master\",\"slot\":0"), "ack");
+    m = await_meter(b, b->seq, false);
+    BM_REQUIRE(m);
+    bm_json_free(m);
+    tc_ws_free(a);
+    BM_CHECK_STR(tc_result(b, body), "ack");
+    m = await_meter(b, b->seq, true);
+    BM_REQUIRE(m);
+    BM_CHECK(tc_num(m, "slot") == slot);
+    bm_json_free(m);
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"insert.watch\",\"strip\":null"), "ack");
+    tc_ws_free(b);
+    teardown(&f);
+}
+
 BM_TEST_MAIN("server_sidechain",
              BM_CASE(hello_says_which_effects_have_one),
              BM_CASE(insert_sidechain_keys_and_every_client_sees_it),
-             BM_CASE(session_files_with_side_chains))
+             BM_CASE(session_files_with_side_chains),
+             BM_CASE(dynamics_watch_follows_key_and_insert_lifecycle))

@@ -81,7 +81,7 @@ static void tproc_process(bm_processor *p, bm_sample_t *const *io, uint32_t chan
         for (uint32_t i = 0; i < nframes; i++) io[c][i] = io[c][i] * t->mul + t->add;
 }
 
-static const bm_processor_vtbl tproc_vt = { "test", NULL, NULL, tproc_process, NULL, NULL, NULL, NULL };
+static const bm_processor_vtbl tproc_vt = { "test", NULL, NULL, tproc_process, NULL, NULL, NULL, NULL, NULL };
 
 static void *insert_set(rig *r, bm_strip_kind kind, uint16_t strip, uint8_t slot, tproc *p)
 {

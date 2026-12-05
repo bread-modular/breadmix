@@ -8,6 +8,7 @@
 #include "breadmix/bm_transport.h"
 #include "breadmix/bm_util.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -66,6 +67,7 @@ void bm_msg_hello(bm_server *s, const bm_conn *c)
     key_int(o, "proto", BM_PROTO);
     key_str(o, "version", BM_VERSION_STRING);
     key_uint(o, "client", c->id);
+    key_int(o, "insert_meter", 1);
     bm_json_key(o, "limits");
     bm_json_begin_object(o);
     key_int(o, "tracks", BM_MAX_TRACKS);
@@ -111,6 +113,34 @@ static void refresh_device_names(bm_server *s, const bm_audio_stream_info *info)
                 bm_strlcpy(s->dev_names[i], list[k].name, BM_NAME_LEN);
     }
     free(list);
+}
+
+static float insert_level_db(float linear)
+{
+    return isfinite(linear) && linear > 1e-6f ? 20.0f * log10f(linear) : -120.0f;
+}
+
+void bm_msg_insert_meter(bm_server *s, const bm_conn *c, const bm_insert_meter_stream *stream,
+                         const bm_dynamics_meter *m)
+{
+    const bm_insert_meter_request *r = &c->meter_req;
+    bm_json_out *o = begin(s, "insert.meter");
+    key_uint(o, "seq", c->meter_seq);
+    key_str(o, "strip", bm_strip_kind_name((uint8_t)r->kind));
+    key_uint(o, "id", r->id);
+    key_uint(o, "slot", r->slot);
+    key_bool(o, "active", m != NULL);
+    if (m) {
+        key_str(o, "type", stream->type);
+        key_uint(o, "frame", s->meters.frame);
+        key_uint(o, "rate", stream->rate);
+        key_uint(o, "stream", stream->cookie);
+        key_float(o, "input_db", insert_level_db(m->input));
+        key_float(o, "output_db", insert_level_db(m->output));
+        key_float(o, "detector_db", insert_level_db(m->detector));
+        key_float(o, "gr_db", m->min_gain < 1.0f ? -insert_level_db(m->min_gain) : 0.0f);
+    }
+    bm_json_end_object(o);
 }
 
 void bm_msg_session_history(bm_server *s)

@@ -121,6 +121,13 @@ struct bm_app {
     bm_playback         *playback;
     bm_automation       *automation;
     bm_audio_stream_info info;
+    /* Meter subscriptions have no processor ownership and are not saved. */
+    uint64_t insert_meter_cookie, insert_meter_epoch;
+    struct {
+        uint64_t cookie, epoch;
+        uint32_t rev;
+        bm_insert_meter_request req;
+    } insert_meter_watch[BM_INSERT_METER_WATCHES];
 
     bm_midi_control *midi;
     /* Learn, under evlock.  The MIDI thread only leaves the controller it
@@ -750,6 +757,9 @@ static bool fx_push_set_v(bm_app *a, uint32_t i, bm_processor *p, bool bypass)
     m.strip = slot;
     m.index = ins;
     m.data.ptr = p;
+    /* Invalidate before queuing. A failed edit may also drop one meter
+     * window, but the next watch cannot include samples of an old insert. */
+    a->insert_meter_epoch++;
     if (!p) return push_v(a, &m);
     /* The slot keeps the bypass of the one before: both go, or neither. */
     bm_ctl_msg two[2] = { m, m };
@@ -778,6 +788,7 @@ static bool fx_push_bypass_v(bm_app *a, uint32_t i, bool bypass)
     m.strip = slot;
     m.index = ins;
     m.value.u = bypass ? 1u : 0u;
+    a->insert_meter_epoch++;
     return push_v(a, &m);
 }
 
@@ -883,6 +894,7 @@ static bool push_key_v(bm_app *a, uint32_t i, uint32_t key)
     msg.strip = slot;
     msg.index = ins;
     msg.value.u = key;
+    a->insert_meter_epoch++;
     return push_v(a, &msg);
 }
 
@@ -2007,6 +2019,7 @@ static void free_modules_locked(bm_app *a)
     a->recorder = NULL;
     a->mixer = NULL;
     a->engine = NULL;
+    memset(a->insert_meter_watch, 0, sizeof a->insert_meter_watch);
     memset(&a->info, 0, sizeof a->info);
 }
 
@@ -4461,6 +4474,61 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
     bm_mutex_unlock(a->vlock);
     bm_mutex_unlock(a->lock);
     return n;
+}
+
+bool bm_app_watch_insert_meters(bm_app *a,
+                               const bm_insert_meter_request req[BM_INSERT_METER_WATCHES],
+                               bm_insert_meter_stream out[BM_INSERT_METER_WATCHES])
+{
+    bool synced = true;
+    memset(out, 0, BM_INSERT_METER_WATCHES * sizeof *out);
+    bm_mutex_lock(a->lock);
+    bm_mutex_lock(a->vlock);
+    if (a->rt_open) {
+        bm_ctlq *q = bm_engine_ctl_queue(a->engine);
+        for (uint32_t i = 0; i < BM_INSERT_METER_WATCHES; i++) {
+            const bm_insert_meter_request *r = &req[i];
+            bm_fx_slot_model *slots = NULL;
+            uint16_t rt_slot = 0;
+            uint8_t channels;
+            const char *type = NULL;
+            if (r->selection && insert_locate(a, r->kind, r->id, r->slot, &slots,
+                                              &rt_slot, &channels) == BM_OK && !slots[r->slot].bypass) {
+                const fx_live *live = &a->fx_live[fx_index(r->kind, rt_slot, r->slot)];
+                if (live->proc && live->proc->vt->process_metered) type = live->desc->type;
+            }
+            uint64_t cookie = a->insert_meter_watch[i].cookie;
+            const bm_insert_meter_request *old = &a->insert_meter_watch[i].req;
+            const bool changed = type ? !cookie || old->selection != r->selection ||
+                old->kind != r->kind || old->id != r->id || old->slot != r->slot ||
+                a->insert_meter_watch[i].rev != a->model.revision ||
+                a->insert_meter_watch[i].epoch != a->insert_meter_epoch : cookie != 0;
+            if (changed) {
+                /* Metering is optional: no waits or drop-counter noise if
+                 * the command queue is full. Retry on the next round. */
+                if (bm_ctlq_count(q) >= bm_ctlq_capacity(q)) {
+                    synced = false;
+                    continue;
+                }
+                cookie = type ? ++a->insert_meter_cookie : 0;
+                const bm_ctl_msg m = { .frame = BM_FRAME_NOW, .type = BM_CTL_INSERT_WATCH,
+                    .strip_kind = (uint8_t)r->kind, .strip = rt_slot, .index = (uint8_t)r->slot,
+                    .aux = i, .data.u64 = cookie };
+                if (!bm_ctlq_push(q, &m)) {
+                    synced = false;
+                    continue;
+                }
+                a->insert_meter_watch[i].cookie = cookie;
+                a->insert_meter_watch[i].req = *r;
+                a->insert_meter_watch[i].rev = a->model.revision;
+                a->insert_meter_watch[i].epoch = a->insert_meter_epoch;
+            }
+            out[i] = (bm_insert_meter_stream){ cookie, type, a->info.sample_rate };
+        }
+    }
+    bm_mutex_unlock(a->vlock);
+    bm_mutex_unlock(a->lock);
+    return synced;
 }
 
 bool bm_app_read_meters(bm_app *a, bm_meter_snapshot *out)

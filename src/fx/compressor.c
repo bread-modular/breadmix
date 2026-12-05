@@ -84,7 +84,11 @@ static void compressor_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n
 {
     compressor *x = (compressor *)b;
     const float d0 = x->dry.cur, dd = fx_ramp_d(&x->dry);
+    bm_dynamics_meter *m = b->meter;
     if (!x->run) {
+        if (m)
+            for (uint32_t c = 0; c < fx_det_ch(b, ch); c++)
+                m->detector = fx_peak(fx_det(b, io, c), n, m->detector);
         if (d0 == 1.0f && dd == 0.0f) return;
         for (uint32_t i = 0; i < n; i++) {
             const float g = d0 + dd * (float)(at + i + 1);
@@ -113,7 +117,13 @@ static void compressor_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n
         if (want > RANGE_DB) want = RANGE_DB;
         gr += (want > gr ? att : rel) * (want - gr);
         if (gr < 1e-9f) gr = 0.0f;
-        const float g = (d0 + dd * k) + (w0 + wd * k) * fx_exp2(-FX_LOG2_PER_DB * gr);
+        const float gain = fx_exp2(-FX_LOG2_PER_DB * gr);
+        const float wet = w0 + wd * k;
+        const float g = (d0 + dd * k) + wet * gain;
+        if (m) {
+            if (pk > m->detector) m->detector = pk;
+            if (wet > 0.0f && gain < m->min_gain) m->min_gain = gain;
+        }
         for (uint32_t c = 0; c < ch; c++) io[c][i] *= g;
     }
     x->gr = gr;
@@ -125,7 +135,7 @@ static void compressor_clear(fx_base *b)
 }
 
 static const fx_ops compressor_ops = { compressor_tick, compressor_run, compressor_clear, NULL, NULL };
-static const bm_processor_vtbl compressor_vt = FX_VTBL_KEYED("compressor");
+static const bm_processor_vtbl compressor_vt = FX_VTBL_KEYED_METERED("compressor");
 
 bm_processor *bm_fx_compressor_create(void)
 {

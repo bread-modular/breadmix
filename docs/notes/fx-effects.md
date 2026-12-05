@@ -59,6 +59,42 @@ p->vt->destroy(p);                                /* control, any state */
 - **Denormals.** Filter states under 1e-15 become 0 at a tick, envelopes
   under 1e-9; after the sound, silence comes out as exact zeros.
 
+## Dynamics telemetry and 32bit master comparison
+
+The native mixer only taps watched dynamics inserts. It takes sample peaks at
+the two ends of the processor, taps the actual detector and applied wet gain
+inside it, and copies the window extrema into the existing RT meter ring.
+The server converts to dB, not the audio callback. Selection uses stable strip
+IDs at the protocol boundary and fresh stream cookies after control edits;
+it does not keep a processor alive. See [Live dynamics meters](../PROTOCOL.md#live-dynamics-meters).
+
+The Mac host comparison used the actual [32bit master DSP](https://github.com/bread-modular/big-modular/blob/2f2fe7c4d937274721a5d78047e54ac94ba934e5/modules/32bit/firmware/master/main/src/ms_dsp.c)
+and its coefficient builder at the same revision, not a recreation of its
+graphs. At 44.1/48/96/192 kHz, float DSP was exercised directly with a single
+sample impulse, sustained and quiet probes, and the same parameters on both
+sides:
+
+- Compressor: −18 dB threshold, 4:1, the nominal 6 dB knee, 10/100 ms attack
+  and release, 100% wet, no makeup. The isolated firmware parallel-bus gain
+  computer and BreadMix differed by at most 0.000001 dB in applied gain.
+  At 48 kHz: 0.5615 dB reduction at threshold, 12.0483 dB on the sustained
+  0.8 FS input, 7.8230 dB at 10 ms into that step, and 4.4319 dB at 100 ms
+  into release. Keying with the same detector sequence while processing a
+  constant 0.08 FS program gave the same gain response. Track key routing
+  itself is independently tested through the live mixer and WebSocket.
+- Limiter: +12 dB drive, −2 dBFS ceiling, 1.25 ms look-ahead (within the
+  firmware's ring limit even at 192 kHz), manual 80 ms or auto release.
+  After aligning each implementation's latency, peak sample error was at
+  most 3.0e−8 FS; neither exceeded the ceiling in these probes. At 48 kHz,
+  auto reduction 30 ms / 1 s after a one-sample impulse was 2.8734 / 0.0316 dB;
+  after a 500 ms step it was 11.1807 / 2.7822 dB (manual: 6.3698 / 0.0010 dB).
+  Delay alignment matters: BreadMix retains its constant 5 ms latency and
+  smooth parameter edits, versus the firmware's look-ahead-dependent latency.
+
+These are matched-setting DSP checks, not a full device null test or a
+measurement of converter/intersample peaks. The port's routing, stereo link,
+parallel Mix, session parameters and DSP tuning were left unchanged.
+
 ## The devices
 
 - **filter**: low cut and high cut, each 1, 2 or 4 state-variable sections

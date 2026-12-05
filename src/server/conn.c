@@ -133,9 +133,9 @@ void bm_conn_send_json(bm_server *s, bm_conn *c, bm_topic topic)
     }
 }
 
-void bm_conn_drop_unsent_meters(bm_conn *c)
+void bm_conn_drop_unsent_meters(bm_conn *c, bm_topic_type kind)
 {
-    bm_topic t = { BM_TOPIC_METERS, 0, 0, 0, 0 };
+    bm_topic t = { kind, 0, 0, 0, 0 };
     drop_waiting(c, &t);
 }
 

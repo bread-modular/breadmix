@@ -10,7 +10,7 @@
 #ifndef BREADMIX_BM_METERS_H
 #define BREADMIX_BM_METERS_H
 
-#include "bm_types.h"
+#include "bm_insert.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,6 +18,12 @@ extern "C" {
 
 /* Snapshots per second the engine aims for. */
 #define BM_METER_RATE_HZ 30u
+#define BM_INSERT_METER_WATCHES 8u
+
+typedef struct bm_insert_meter_sample {
+    uint64_t stream;                /* 0 when no samples were measured */
+    bm_dynamics_meter meter;
+} bm_insert_meter_sample;
 
 /*
  * Peaks are linear absolute sample values (1.0 = full scale; above 1.0 the
@@ -57,6 +63,7 @@ typedef struct bm_meter_snapshot {
     uint32_t track_out_clip[BM_MAX_TRACKS][2];
     uint32_t bus_out_clip[BM_MAX_BUSES][2];
     uint32_t master_out_clip[2];
+    bm_insert_meter_sample insert[BM_INSERT_METER_WATCHES];
 } bm_meter_snapshot;
 
 #ifdef __cplusplus

@@ -34,6 +34,12 @@ extern "C" {
 
 typedef struct bm_processor bm_processor;
 
+/* Optional RT measurement for one block. Peaks are linear (1 = full scale);
+ * min_gain is the smallest actual wet dynamics gain (1 = no reduction). */
+typedef struct bm_dynamics_meter {
+    float input, output, detector, min_gain;
+} bm_dynamics_meter;
+
 typedef struct bm_proc_setup {
     uint32_t sample_rate;
     uint32_t max_block;    /* process() never gets more frames than this */
@@ -88,6 +94,11 @@ typedef struct bm_processor_vtbl {
     void (*process_keyed)(bm_processor *p, bm_sample_t *const *io, uint32_t channels,
                           const bm_sample_t *const *key, uint32_t key_channels,
                           uint32_t nframes);
+    /* RT, optional. Like process/process_keyed, but also fills one block's
+     * dynamics meters. key_ch == 0 means self; no change to audio or state. */
+    void (*process_metered)(bm_processor *p, bm_sample_t *const *io, uint32_t channels,
+                            const bm_sample_t *const *key, uint32_t key_channels,
+                            uint32_t nframes, bm_dynamics_meter *out);
 } bm_processor_vtbl;
 
 /* Every processor struct starts with this. */

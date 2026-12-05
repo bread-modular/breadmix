@@ -197,6 +197,8 @@ static void glue_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n, uint
     const uint32_t dly = g->dly, dmask = DLY_SIZE - 1;
     float v1 = g->v1, v2 = g->v2, cv = g->cv;
     uint32_t dpos = g->dpos;
+    bm_dynamics_meter *m = b->meter;
+    float det_db = -200.0f;
 
     for (uint32_t i = 0; i < n; i++) {
         const float k = (float)(at + i + 1);
@@ -243,6 +245,10 @@ static void glue_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n, uint
         if (cv < 1e-9f) cv = 0.0f;
         const float gain = fx_exp2(-FX_LOG2_PER_DB * cv);
         const float makeup = m0 + md * k, wet = w0 + wd * k;
+        if (m) {
+            if (lvl - v > det_db) det_db = lvl - v;
+            if (wet > 0.0f && gain < m->min_gain) m->min_gain = gain;
+        }
 
         for (uint32_t c = 0; c < ch; c++) {
             g->dbuf[c][dpos & dmask] = io[c][i];
@@ -254,6 +260,10 @@ static void glue_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n, uint
             io[c][i] = y;
         }
         dpos++;
+    }
+    if (m) {
+        const float peak = fx_exp2(FX_LOG2_PER_DB * det_db);
+        if (peak > m->detector) m->detector = peak;
     }
     g->v1 = v1;
     g->v2 = v2;
@@ -272,7 +282,7 @@ static void glue_clear(fx_base *b)
 }
 
 static const fx_ops glue_ops = { glue_tick, glue_run, glue_clear, glue_alloc, NULL };
-static const bm_processor_vtbl glue_vt = FX_VTBL_KEYED("glue");
+static const bm_processor_vtbl glue_vt = FX_VTBL_KEYED_METERED("glue");
 
 bm_processor *bm_fx_glue_create(void)
 {

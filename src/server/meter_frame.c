@@ -38,6 +38,15 @@ void bm_meter_merge(bm_meter_snapshot *into, const bm_meter_snapshot *from)
 #undef BM_MERGE
     for (int c = 0; c < 2; c++)
         if (into->master_out[c] > s.master_out[c]) s.master_out[c] = into->master_out[c];
+    for (uint32_t i = 0; i < BM_INSERT_METER_WATCHES; i++) {
+        bm_insert_meter_sample *dst = &s.insert[i];
+        const bm_insert_meter_sample *src = &into->insert[i];
+        if (!dst->stream || dst->stream != src->stream) continue;
+        if (src->meter.input > dst->meter.input) dst->meter.input = src->meter.input;
+        if (src->meter.output > dst->meter.output) dst->meter.output = src->meter.output;
+        if (src->meter.detector > dst->meter.detector) dst->meter.detector = src->meter.detector;
+        if (src->meter.min_gain < dst->meter.min_gain) dst->meter.min_gain = src->meter.min_gain;
+    }
     *into = s;
 }
 
