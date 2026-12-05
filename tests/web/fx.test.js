@@ -255,7 +255,7 @@ test("client: insert_set, insert_bypass and insert_param; another page in step; 
 
     // refusals carry the protocol's codes
     await assert.rejects(a.client.call("insert_set", { strip: "track", id: 999, slot: 0, type: "glue" }), (e) => e.code === "not_found");
-    await assert.rejects(a.client.call("insert_set", { strip: "track", id, slot: 4, type: "glue" }), (e) => e.code === "invalid");
+    await assert.rejects(a.client.call("insert_set", { strip: "track", id, slot: 32, type: "glue" }), (e) => e.code === "invalid");
     await assert.rejects(a.client.call("insert_set", { strip: "track", id, slot: 0, type: "reverb" }), (e) => e.code === "invalid");
     await assert.rejects(a.client.call("insert_bypass", { strip: "track", id, slot: 0, bypass: true }), (e) => e.code === "invalid");
     await assert.rejects(a.client.call("insert_param", { strip: "track", id, slot: 2, param: 99, value: 1 }), (e) => e.code === "invalid");

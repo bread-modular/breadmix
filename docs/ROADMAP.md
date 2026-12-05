@@ -114,7 +114,7 @@ need a Windows counterpart for the crash tests. New tests go to `tests/os/window
 - **The interface:** `include/breadmix/bm_insert.h`. An effect is a `bm_processor` with the
   functions of `bm_processor_vtbl`: `prepare` and `destroy` on the control side, `reset`,
   `process` and `set_param` on the audio thread, `latency_frames` anywhere.
-- **Slots:** 4 per strip (`BM_MAX_INSERTS`), on tracks, buses and the master. The mixer
+- **Slots:** Chains grow on demand on tracks, buses and the master; 32 positions per strip. The mixer
   (`src/mixer/mixer.c`) calls `bm_insert_chain_process` before the fader on every strip.
   Place in the signal path: ARCHITECTURE.md, section 5.
 - **Getting a processor to the audio thread:** control message `BM_CTL_INSERT_SET`, with

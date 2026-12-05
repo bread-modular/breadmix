@@ -59,7 +59,7 @@ export const FX = [
   ] },
 ];
 const fxNew = (type) => { const d = FX.find((x) => x.type === type); return d && { type, bypass: false, params: d.params.map((p) => p.def) }; };
-const noInserts = () => Array.from({ length: DEFAULT_LIMITS.inserts }, () => null);
+const noInserts = () => Array.from({ length: 4 }, () => null);
 
 const NAMES = ["Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room", "Bass DI", "Bass amp", "Gtr L", "Gtr R", "Keys", "Lead vox", "Vox 2", "Talkback"];
 
@@ -532,13 +532,23 @@ export class MockServer {
   }
 
   ops = {
-    "insert.watch": ({ seq, strip, id, slot }, sock) => { sock.insertWatch = strip === null ? null : { seq, strip, id, slot }; },
+    "insert.watch": (m, sock) => {
+      const { seq, strip, id, slot } = m;
+      if (strip !== null) this.#slot(m);
+      sock.insertWatch = strip === null ? null : { seq, strip, id: id ?? 0, slot };
+    },
     "ping": (m, c) => { this.#send(c, { op: "pong", t: m.t }); },
     "insert_set": (m) => {
       const [s, i] = this.#slot(m);
       if (typeof m.type !== "string") throw new Fail("bad_request", `"type" must be a string`);
       if (m.type && !FX.some((x) => x.type === m.type)) throw new Fail("invalid", `there is no effect "${m.type}"`);
-      s.inserts[i] = m.type ? fxNew(m.type) : null;
+      if (m.type) {
+        while (s.inserts.length <= i) s.inserts.push(null);
+        s.inserts[i] = fxNew(m.type);
+      } else if (s.inserts[i]) {
+        s.inserts[i] = null;
+        while (s.inserts.length > 4 && !s.inserts.at(-1)) s.inserts.pop();
+      }
       this.#changedAfterAck();
     },
     "insert_bypass": (m) => {

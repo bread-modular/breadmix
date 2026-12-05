@@ -567,6 +567,10 @@ BM_TEST(the_download_is_what_the_renderer_renders)
     }
     fixture f;
     BM_REQUIRE(setup(&f, NULL));
+    BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_TRACK, f.id[1], 4, "filter"), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_param(f.app, BM_STRIP_TRACK, f.id[1], 4, 1, 900.0f), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 9, "compressor"), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 9, true, f.id[0]), BM_OK);
     tc_ws *a = tc_client(f.port);
     BM_REQUIRE(a);
     compare_with_renderer(&f, a, "\"take\":1,\"what\":\"master\"", BM_EXPORT_MASTER, 0, 0, TAKE_FRAMES);

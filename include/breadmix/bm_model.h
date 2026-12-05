@@ -86,7 +86,7 @@ typedef struct bm_track_model {
     bool          rec_arm;        /* recorded by the next take */
     bool          to_master;      /* its own output feeds the master */
     bm_send_model sends[BM_MAX_BUSES];   /* indexed by bus slot */
-    bm_fx_slot_model inserts[BM_MAX_INSERTS];
+    bm_fx_slot_model inserts[BM_INLINE_INSERTS];
 } bm_track_model;
 
 /* What a bus is (bm_bus_model.role); the numbers are not stored anywhere. */
@@ -104,13 +104,13 @@ typedef struct bm_bus_model {
     float    pan;                 /* balance */
     bool     mute;
     bool     solo;
-    bm_fx_slot_model inserts[BM_MAX_INSERTS];
+    bm_fx_slot_model inserts[BM_INLINE_INSERTS];
 } bm_bus_model;
 
 typedef struct bm_master_model {
     float gain_db;
     bool  mute;
-    bm_fx_slot_model inserts[BM_MAX_INSERTS];
+    bm_fx_slot_model inserts[BM_INLINE_INSERTS];
 } bm_master_model;
 
 /* A MIDI controller bound to a parameter ("learn"). */
@@ -162,6 +162,13 @@ typedef struct bm_model {
     uint32_t        n_buses;
     bm_bus_model    buses[BM_MAX_BUSES];
     bm_master_model master;
+    /* Only occupied positions beyond the original four. Kept in the value
+     * snapshot so session/save/export/undo copies own independent data. */
+    uint32_t n_extra_inserts;
+    struct {
+        uint32_t address;
+        bm_fx_slot_model effect;
+    } extra_inserts[BM_EXTRA_INSERTS];
 
     uint32_t        n_mappings;
     bm_midi_mapping mappings[BM_MAX_MIDI_MAPPINGS];
@@ -253,7 +260,7 @@ int bm_model_set_param(bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
                        bm_param param, uint32_t send_slot, float value);
 
 /*
- * The BM_MAX_INSERTS insert slots of a strip, given by its index in the
+ * The BM_INLINE_INSERTS original insert slots of a strip, given by its index in the
  * model's array (ignored for the master); NULL for an unknown kind or an
  * index out of range.
  */
@@ -265,6 +272,14 @@ const bm_fx_slot_model *bm_model_inserts_c(const bm_model *m, bm_strip_kind kind
  * Makes `slot` hold a new effect of type `desc` (NULL = empty): the name
  * zero-filled, not bypassed, every parameter at its default.
  */
+/* Access all positions by strip kind and model-array index (master: 0).
+ * Read returns NULL for an empty or invalid position. Set copies the value;
+ * an empty type clears the position. A full shared overflow pool returns FULL. */
+const bm_fx_slot_model *bm_model_insert_at(const bm_model *m, bm_strip_kind kind,
+                                           uint32_t index_in_model, uint32_t slot);
+int bm_model_insert_store(bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
+                          uint32_t slot, const bm_fx_slot_model *effect);
+
 void bm_model_insert_init(bm_fx_slot_model *slot, const bm_fx_desc *desc);
 
 /* A parameter value limited to the range of parameter `param` of `desc`

@@ -122,10 +122,42 @@ static void drop_mappings(bm_model *m, uint8_t kind, uint32_t strip_id,
     m->n_mappings = w;
 }
 
+/* Ordered by realtime strip address, then position. Realtime strip slots
+ * are stable when the model arrays move, but must be cleared before reuse. */
+static uint32_t insert_address(bm_strip_kind kind, uint32_t rt_slot, uint32_t slot)
+{
+    return ((uint32_t)kind * BM_MAX_TRACKS + rt_slot) * BM_MAX_INSERTS + slot;
+}
+
+static uint32_t extra_lower_bound(const bm_model *m, uint32_t address)
+{
+    uint32_t lo = 0, hi = m->n_extra_inserts;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (m->extra_inserts[mid].address < address) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static void extra_erase(bm_model *m, uint32_t lo, uint32_t hi)
+{
+    memmove(&m->extra_inserts[lo], &m->extra_inserts[hi],
+            (m->n_extra_inserts - hi) * sizeof m->extra_inserts[0]);
+    m->n_extra_inserts -= hi - lo;
+}
+
+static void drop_extra_inserts(bm_model *m, bm_strip_kind kind, uint32_t rt_slot)
+{
+    extra_erase(m, extra_lower_bound(m, insert_address(kind, rt_slot, 0)),
+                extra_lower_bound(m, insert_address(kind, rt_slot, BM_MAX_INSERTS)));
+}
+
 int bm_model_remove_track(bm_model *m, uint32_t id)
 {
     int i = bm_model_find_track(m, id);
     if (i < 0) return BM_ERR_NOT_FOUND;
+    drop_extra_inserts(m, BM_STRIP_TRACK, m->tracks[i].slot);
     memmove(&m->tracks[i], &m->tracks[i + 1],
             (m->n_tracks - (uint32_t)i - 1) * sizeof m->tracks[0]);
     m->n_tracks--;
@@ -139,6 +171,7 @@ int bm_model_remove_bus(bm_model *m, uint32_t id)
     int i = bm_model_find_bus(m, id);
     if (i < 0) return BM_ERR_NOT_FOUND;
     uint8_t slot = (uint8_t)m->buses[i].slot;
+    drop_extra_inserts(m, BM_STRIP_BUS, slot);
     memmove(&m->buses[i], &m->buses[i + 1],
             (m->n_buses - (uint32_t)i - 1) * sizeof m->buses[0]);
     m->n_buses--;
@@ -327,6 +360,53 @@ const bm_fx_slot_model *bm_model_inserts_c(const bm_model *m, bm_strip_kind kind
                                            uint32_t index_in_model)
 {
     return bm_model_inserts((bm_model *)(uintptr_t)m, kind, index_in_model);
+}
+
+static uint32_t insert_rt_slot(const bm_model *m, bm_strip_kind kind, uint32_t index)
+{
+    if (kind == BM_STRIP_TRACK) return m->tracks[index].slot;
+    if (kind == BM_STRIP_BUS) return m->buses[index].slot;
+    return 0;
+}
+
+const bm_fx_slot_model *bm_model_insert_at(const bm_model *m, bm_strip_kind kind,
+                                           uint32_t index, uint32_t slot)
+{
+    const bm_fx_slot_model *base = bm_model_inserts_c(m, kind, index);
+    if (!base || slot >= BM_MAX_INSERTS) return NULL;
+    if (slot < BM_INLINE_INSERTS) return base[slot].type[0] ? &base[slot] : NULL;
+    const uint32_t address = insert_address(kind, insert_rt_slot(m, kind, index), slot);
+    const uint32_t i = extra_lower_bound(m, address);
+    return i < m->n_extra_inserts && m->extra_inserts[i].address == address
+        ? &m->extra_inserts[i].effect : NULL;
+}
+
+int bm_model_insert_store(bm_model *m, bm_strip_kind kind, uint32_t index,
+                          uint32_t slot, const bm_fx_slot_model *effect)
+{
+    bm_fx_slot_model *base = bm_model_inserts(m, kind, index);
+    if (!base || slot >= BM_MAX_INSERTS) return BM_ERR_INVALID;
+    const bm_fx_slot_model value = effect ? *effect : (bm_fx_slot_model){ 0 };
+    if (slot < BM_INLINE_INSERTS) {
+        base[slot] = value;
+        return BM_OK;
+    }
+    const uint32_t address = insert_address(kind, insert_rt_slot(m, kind, index), slot);
+    const uint32_t i = extra_lower_bound(m, address);
+    const bool exists = i < m->n_extra_inserts && m->extra_inserts[i].address == address;
+    if (!value.type[0]) {
+        if (exists) extra_erase(m, i, i + 1);
+    } else {
+        if (!exists) {
+            if (m->n_extra_inserts == BM_EXTRA_INSERTS) return BM_ERR_FULL;
+            memmove(&m->extra_inserts[i + 1], &m->extra_inserts[i],
+                    (m->n_extra_inserts - i) * sizeof m->extra_inserts[0]);
+            m->extra_inserts[i].address = address;
+            m->n_extra_inserts++;
+        }
+        m->extra_inserts[i].effect = value;
+    }
+    return BM_OK;
 }
 
 void bm_model_insert_init(bm_fx_slot_model *slot, const bm_fx_desc *desc)

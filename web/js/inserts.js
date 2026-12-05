@@ -1,4 +1,4 @@
-// The insert slots: four on every strip of the mixer, and the editor at the bottom of the mixer
+// The insert chains on the mixer strips, and the editor at the bottom of the mixer
 // view for the slot that was clicked.  An empty slot offers the effects of `hello.fx`; a full one
 // shows its graphs and controls, and can be bypassed, replaced or removed.  The look is the effect
 // panel of the 32bit Master page (docs/UI_STYLE.md, section 9).
@@ -12,6 +12,7 @@ import {
   BANDS, ROLES, blendDb, compGr, cutDb, envelope, fText, findBand, fmtValue, fxSpec, lr4, numberOf, shortLabel,
   ratioText, roles, secondsOf, slopeOf, snap, summary,
 } from "./fx.js";
+import { InsertSlotChooser, insertPositions } from "./insert-slots.js";
 import { clamp, minus } from "./levels.js";
 import { fxKey } from "./protocol.js";
 import { $, btn, confirmBox, el, setText, setTitle } from "./ui.js";
@@ -64,27 +65,58 @@ class StripSlots {
   constructor(fx, strip) {
     this.fx = fx;
     this.strip = strip;
-    this.slots = [];
+    this.slots = new Map();
+    this.rows = 1;
     this.node = el("div", "sec inserts");
     this.list = el("div", "slots");
+    this.used = el("div", "fxused");
+    this.add = this.makeSlot(() => this.next);
+    setText(this.add.name, "+");
     this.list.setAttribute("role", "group");
+    this.list.append(this.used, this.add.root);
     this.node.append(btn("cap fold", "Inserts", () => strip.mixer.toggleInserts(), "Effect slots: click to fold or unfold them on every strip"), this.list);
-    for (let i = 0; i < fx.app.store.limits.inserts; i++) {
-      const root = el("div", "fxslot free"), name = el("span", "fxname"), open = btn("fxopen", "", (e) => fx.open({ t: strip.kind, id: strip.id, slot: i }, { focus: e.detail === 0 }));
-      open.append(name);
-      open.setAttribute("aria-controls", "fxEditor");
-      root.append(open);
-      this.list.append(root);
-      this.slots.push({ root, open, name, type: null, pwr: null });
-    }
+  }
+
+  makeSlot(at) {
+    const root = el("div", "fxslot free"), name = el("span", "fxname");
+    const open = btn("fxopen", "", (e) => this.fx.open({ t: this.strip.kind, id: this.strip.id, slot: at() }, { focus: e.detail === 0 }));
+    open.append(name);
+    open.setAttribute("aria-controls", "fxEditor");
+    root.append(open);
+    return { root, open, name, type: null, pwr: null };
   }
 
   get key() { return stripKey(this.strip.kind, this.strip.id); }
 
   update() {
     const { store, controls } = this.fx.app, { kind, id } = this.strip, who = store.stripName({ t: kind, id });
-    this.slots.forEach((s, i) => {
-      const x = store.insert(kind, id, i), type = x?.type ?? "", desc = store.fx.get(type);
+    const { used, add } = insertPositions(store, kind, id);
+    this.next = add;
+    this.rows = Math.min(4, used.length) + (add >= 0 ? 1 : 0);
+    this.used.hidden = !used.length;
+    this.add.root.hidden = add < 0;
+    this.add.root.dataset.slot = add;
+    const addLabel = `${who}: Add insert at slot ${add + 1}`;
+    setTitle(this.add.open, addLabel);
+    setAttr(this.add.open, "aria-label", addLabel);
+    for (const [i, s] of this.slots) {
+      if (!store.insert(kind, id, i)) {
+        if (s.pwr) controls.unbind(s.pwr.view);
+        const held = s.root.contains(document.activeElement);
+        s.root.remove();
+        this.slots.delete(i);
+        if (held && add >= 0) this.add.open.focus({ preventScroll: true });
+      }
+    }
+    used.forEach((i, row) => {
+      let s = this.slots.get(i);
+      if (!s) {
+        s = this.makeSlot(() => i);
+        s.root.dataset.slot = i;
+        this.used.insertBefore(s.root, this.used.children[row] ?? null);
+        this.slots.set(i, s);
+      }
+      const x = store.insert(kind, id, i), type = x.type, desc = store.fx.get(type);
       if (type !== s.type) {
         if (s.pwr) { controls.unbind(s.pwr.view); s.pwr.node.remove(); s.pwr = null; }
         if (type) {
@@ -94,15 +126,15 @@ class StripSlots {
         s.type = type;
       }
       const label = type ? desc?.label ?? type : "";
-      setText(s.name, type ? label : "+");
-      s.root.classList.toggle("free", !type);
+      setText(s.name, label);
+      s.root.classList.remove("free");
       s.root.classList.toggle("byp", !!x?.bypass);
       s.root.classList.toggle("unknown", !!type && !desc);
       const key = kind !== "track" && desc?.sidechain ? sideChainOf(x) : null;
       s.root.classList.toggle("keyed", !!key?.on);
       const sum = desc ? summary(desc, x.params) : "";
       const keyed = key?.on ? `, keyed by ${keyName(store, key.track)}` : "";
-      const help = type ? `${who}, insert ${i + 1}: ${label}${x.bypass ? " (bypassed)" : ""}${keyed}${sum ? `: ${sum}` : ""}. Click to edit` : `${who}, insert ${i + 1}: empty. Click to choose an effect`;
+      const help = `${who}, insert ${i + 1}: ${label}${x.bypass ? " (bypassed)" : ""}${keyed}${sum ? `: ${sum}` : ""}. Click to edit`;
       setTitle(s.open, help);
       setAttr(s.open, "aria-label", help);
       if (s.pwr) {
@@ -115,12 +147,14 @@ class StripSlots {
 
   mark() {
     const sel = this.fx.isOpen && this.fx.sel && stripKey(this.fx.sel.t, this.fx.sel.id) === this.key ? this.fx.sel.slot : -1;
-    this.slots.forEach((s, i) => { s.root.classList.toggle("sel", i === sel); setAttr(s.open, "aria-expanded", i === sel); });
+    const mark = (s, on) => { s.root.classList.toggle("sel", on); setAttr(s.open, "aria-expanded", on); };
+    this.slots.forEach((s, i) => mark(s, i === sel));
+    mark(this.add, sel >= 0 && sel === this.next);
     this.strip.root.classList.toggle("fxsel", sel >= 0);
   }
 
   destroy() {
-    for (const s of this.slots) if (s.pwr) this.fx.app.controls.unbind(s.pwr.view);
+    for (const s of this.slots.values()) if (s.pwr) this.fx.app.controls.unbind(s.pwr.view);
     this.fx.strips.delete(this);
   }
 }
@@ -157,7 +191,8 @@ export class Inserts {
     this.where = el("span", "dpath");
     this.nav = el("div", "seg fxnav");
     this.nav.setAttribute("role", "group");
-    this.nav.setAttribute("aria-label", "Insert slot");
+    this.nav.setAttribute("aria-label", "Insert slots");
+    this.slotChooser = new InsertSlotChooser(this.nav, (slot, focus) => this.open({ ...this.sel, slot }, { focus }));
     this.name = el("span", "dname");
     this.name.id = "fxName";
     this.hint = el("span", "dhint");
@@ -273,7 +308,7 @@ export class Inserts {
 
   #slotNode() {
     if (!this.sel) return null;
-    for (const s of this.strips) if (s.key === stripKey(this.sel.t, this.sel.id)) return s.slots[this.sel.slot]?.root ?? null;
+    for (const s of this.strips) if (s.key === stripKey(this.sel.t, this.sel.id)) return s.slots.get(this.sel.slot)?.root ?? (!s.add.root.hidden ? s.add.root : null);
     return null;
   }
 
@@ -338,22 +373,12 @@ export class Inserts {
   }
 
   #header(x) {
-    const { store } = this.app, { t, id, slot } = this.sel, desc = x && store.fx.get(x.type), n = store.limits.inserts;
+    const { store } = this.app, { t, id, slot } = this.sel, desc = x && store.fx.get(x.type);
     setText(this.where, `${store.stripName({ t, id })} · insert ${slot + 1}`);
     setText(this.name, x ? desc?.label ?? x.type : this.choosing ? "" : "Empty slot");
     setText(this.hint, x ? (this.choosing ? `Replace ${desc?.label ?? x.type} with:` : `${x.bypass ? "Bypassed. " : ""}${ABOUT[x.type] ?? ""}`) : "Choose an effect for this slot");
     this.root.classList.toggle("byp", !!x && this.bypassed());
-    if (this.nav.children.length !== n) {
-      this.nav.replaceChildren(...Array.from({ length: n }, (_, i) => btn("", String(i + 1), () => this.open({ t: this.sel.t, id: this.sel.id, slot: i }))));
-    }
-    [...this.nav.children].forEach((b, i) => {
-      const y = store.insert(t, id, i), what = y ? store.fx.get(y.type)?.label ?? y.type : "empty";
-      b.classList.toggle("sel", i === slot);
-      b.classList.toggle("used", !!y);
-      setAttr(b, "aria-pressed", i === slot);
-      setTitle(b, `Insert ${i + 1}: ${what}`);
-      setAttr(b, "aria-label", `Insert ${i + 1}: ${what}`);
-    });
+    this.slotChooser.update(store, t, id, slot);
   }
 
   // ---- the body

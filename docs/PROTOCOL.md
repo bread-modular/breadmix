@@ -115,7 +115,7 @@ clients stay in step because each receives every change made by the others.
 
 ```json
 {"op":"hello","proto":1,"version":"0.1.0-phase1","client":3,
- "limits":{"tracks":64,"buses":8,"inserts":4,
+ "limits":{"tracks":64,"buses":8,"inserts":32,
            "gain_min_db":-60,"gain_max_db":12,"fader_taper":2,
            "meter_hz":30,"meter_floor_db":-120},
  "fx":[{"type":"filter","label":"Filter","params":[
@@ -871,7 +871,12 @@ frame (only sent to its subscriber, about 30 Hz):
   clear client history and select again. Frames are best effort and can be
   dropped, not replayed. Existing binary strip meters are unchanged.
 
-Every strip has `limits.inserts` slots for effects (4.1, 4.2). On a track
+`limits.inserts` is the number of addressable positions per strip, not the
+length of the `inserts` array in `state`. The array uses stable zero-based
+positions (including `null` holes); trailing empty positions beyond the
+original four are omitted. At most 128 occupied positions beyond the
+original four are shared across the session. A new addition at capacity
+returns `full`; a removal releases its position. On a track
 they come after the input and before mute, fader and pan; the recorder
 takes the input before them, so takes are dry
 (`bm_insert.h`, ARCHITECTURE.md section 5).

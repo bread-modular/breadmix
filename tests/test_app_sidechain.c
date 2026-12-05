@@ -355,8 +355,8 @@ BM_TEST(the_live_key_is_the_frame_being_mixed)
     ti_counts_init(&c);
     atomic_store(&c.mode, TI_DUCK);
     bm_app_set_fx_factory(f.app, ti_create, &c);
-    BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 3, "glue"), BM_OK);
-    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 3, true, f.kick), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_set(f.app, BM_STRIP_MASTER, 0, 7, "glue"), BM_OK);
+    BM_CHECK_EQ_I(bm_app_insert_sidechain(f.app, BM_STRIP_MASTER, 0, 7, true, f.kick), BM_OK);
     BM_REQUIRE(start(&f));
     run_ms(&f, 1500);
     uint32_t n = 0;

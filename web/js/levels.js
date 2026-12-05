@@ -2,7 +2,7 @@
 // No DOM in here; tests/web/ runs it in Node.
 
 export const DEFAULT_LIMITS = Object.freeze({
-  tracks: 64, buses: 8, inserts: 4,
+  tracks: 64, buses: 8, inserts: 32,
   gain_min_db: -60, gain_max_db: 12, fader_taper: 2,
   meter_hz: 30, meter_floor_db: -120,
 });

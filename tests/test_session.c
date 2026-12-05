@@ -28,7 +28,7 @@ static void fill_insert(bm_fx_slot_model *s, unsigned which, bool bypass)
 
 static void check_same_inserts(const bm_fx_slot_model *x, const bm_fx_slot_model *y)
 {
-    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++) {
+    for (uint32_t i = 0; i < BM_INLINE_INSERTS; i++) {
         BM_CHECK_STR(x[i].type, y[i].type);
         if (!x[i].type[0]) {
             BM_CHECK(!y[i].bypass);
@@ -91,11 +91,11 @@ static void fill_model(bm_model *m)
     m->master.gain_db = 1.7f;
     m->master.mute = true;
     for (uint32_t i = 0; i < m->n_tracks; i++)
-        fill_insert(&m->tracks[i].inserts[i % BM_MAX_INSERTS], i, (i & 1) != 0);
-    fill_insert(&m->tracks[0].inserts[BM_MAX_INSERTS - 1], 1, true);
+        fill_insert(&m->tracks[i].inserts[i % BM_INLINE_INSERTS], i, (i & 1) != 0);
+    fill_insert(&m->tracks[0].inserts[BM_INLINE_INSERTS - 1], 1, true);
     fill_insert(&m->buses[1].inserts[0], 2, false);
     fill_insert(&m->master.inserts[0], 0, true);
-    fill_insert(&m->master.inserts[BM_MAX_INSERTS - 1], 1, false);
+    fill_insert(&m->master.inserts[BM_INLINE_INSERTS - 1], 1, false);
 
     bm_midi_mapping *mp = m->mappings;
     memset(mp, 0, 4 * sizeof *mp);
@@ -289,7 +289,7 @@ BM_TEST(full_and_empty_models)
     unsigned most = 0;
     for (unsigned i = 1; i < bm_fx_count(); i++)
         if (bm_fx_at(i)->n_params > bm_fx_at(most)->n_params) most = i;
-    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++) {
+    for (uint32_t k = 0; k < BM_INLINE_INSERTS; k++) {
         for (uint32_t i = 0; i < f.a->n_tracks; i++) fill_insert(&f.a->tracks[i].inserts[k], most, true);
         for (uint32_t i = 0; i < f.a->n_buses; i++) fill_insert(&f.a->buses[i].inserts[k], most, false);
         fill_insert(&f.a->master.inserts[k], most, true);

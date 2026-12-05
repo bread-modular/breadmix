@@ -74,7 +74,9 @@ static const bm_processor_vtbl k_offset_vtbl = {
 BM_TEST(insert_chain_order_and_bypass)
 {
     bm_insert_chain chain;
-    bm_insert_chain_init(&chain);
+    bm_insert_pool pool;
+    bm_insert_pool_init(&pool);
+    bm_insert_chain_init(&chain, &pool);
 
     float l[8], r[8];
     bm_sample_t *io[2] = { l, r };
@@ -90,8 +92,8 @@ BM_TEST(insert_chain_order_and_bypass)
     bm_proc_setup setup = { 48000, 256, 2 };
     BM_CHECK_EQ_I(gain.base.vt->prepare(&gain.base, &setup), BM_OK);
 
-    /* Slot 0 = gain x2, slot 2 = +0.5: (1 * 2) + 0.5, in slot order. */
-    BM_CHECK(bm_insert_chain_set(&chain, 2, &off.base) == NULL);
+    /* Slot 0 = gain x2, slot 8 = +0.5: (1 * 2) + 0.5, in slot order. */
+    BM_CHECK(bm_insert_chain_set(&chain, 8, &off.base) == NULL);
     BM_CHECK(bm_insert_chain_set(&chain, 0, &gain.base) == NULL);
     bm_insert_chain_process(&chain, io, 2, 8);
     BM_CHECK_NEAR(l[3], 2.5, 0);
@@ -114,7 +116,7 @@ BM_TEST(insert_chain_order_and_bypass)
      * processors without set_param ignore them. */
     bm_insert_chain_set_param(&chain, 0, 0, 3.0f);
     bm_insert_chain_set_param(&chain, 1, 0, 9.0f);
-    bm_insert_chain_set_param(&chain, 2, 0, 9.0f);
+    bm_insert_chain_set_param(&chain, 8, 0, 9.0f);
     bm_insert_chain_set_param(&chain, 99, 0, 9.0f);
     BM_CHECK_NEAR(gain.gain, 3.0, 0);
 
@@ -125,7 +127,9 @@ BM_TEST(insert_chain_order_and_bypass)
 BM_TEST(insert_chain_swap_returns_old)
 {
     bm_insert_chain chain;
-    bm_insert_chain_init(&chain);
+    bm_insert_pool pool;
+    bm_insert_pool_init(&pool);
+    bm_insert_chain_init(&chain, &pool);
     toy_gain a = { { &k_toy_vtbl }, 1.0f, 0, 0, 0, 0 };
     toy_gain b = { { &k_toy_vtbl }, 1.0f, 0, 0, 0, 0 };
 
@@ -138,7 +142,7 @@ BM_TEST(insert_chain_swap_returns_old)
 
     /* Clearing hands back the current one. */
     BM_CHECK(bm_insert_chain_set(&chain, 1, NULL) == &b.base);
-    BM_CHECK(chain.slot[1].proc == NULL);
+    BM_CHECK(bm_insert_chain_find(&chain, 1) == NULL);
 
     /* No such slot: the processor comes straight back, nothing changes. */
     BM_CHECK(bm_insert_chain_set(&chain, BM_MAX_INSERTS, &a.base) == &a.base);

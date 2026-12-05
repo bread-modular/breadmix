@@ -254,7 +254,7 @@ BM_TEST(session_files_with_side_chains)
     /* written and read back: the same */
     BM_CHECK_EQ_I(bm_session_save(dir, m), BM_OK);
     BM_CHECK_EQ_I(bm_session_load(dir, back), BM_OK);
-    for (int i = 0; i < BM_MAX_INSERTS; i++) {
+    for (int i = 0; i < BM_INLINE_INSERTS; i++) {
         BM_CHECK(back->master.inserts[i].sidechain == m->master.inserts[i].sidechain);
         BM_CHECK_EQ_U(back->master.inserts[i].key_track, m->master.inserts[i].key_track);
     }
