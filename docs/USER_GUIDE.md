@@ -197,6 +197,17 @@ when it plays.
   is heard at once; a knob moves the sound smoothly, without clicks. Inserts
   belong to the mixer: they are the same in LIVE and in a take, a take's
   automation does not record them, and every open page shows a change at once.
+- **Side-chain (ducking by another track).** A Compressor or Glue compressor
+  on a bus, a group or the master has a Side-chain card in its editor: pick
+  the track in **Source** (the kick) and the switch goes to **EXTERNAL**:
+  the compressor now reacts to the kick and turns the bus down when the kick
+  hits. The kick is only listened to: it is heard where it was before, not
+  through this bus, and its own fader and mute do not change the ducking (it
+  is taken after its effects and before its fader). Click **SELF** to let it
+  react to its own input again; the track stays chosen. The strip's slot says
+  **SC**. If the track is removed, the compressor hears silence and stops
+  compressing until you pick another track (or undo). Effects on tracks have
+  no side-chain.
 - The effects are saved with the session. Sessions from before there were
   effects open with empty slots. A session that names an effect this BreadMix
   does not have opens with that slot empty (the log says which).

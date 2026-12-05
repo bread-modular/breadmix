@@ -29,6 +29,10 @@
 extern "C" {
 #endif
 
+/* BM_CTL_INSERT_KEY: no external key / an external key that is silent. */
+#define BM_KEY_SELF   0xFFFFFFFFu
+#define BM_KEY_SILENT 0xFFFFFFFEu
+
 typedef enum bm_ctl_type {
     BM_CTL_NOP = 0,
 
@@ -104,6 +108,25 @@ typedef enum bm_ctl_type {
      * track switched on by BM_CTL_TRACK_CONFIG starts on the master.
      */
     BM_CTL_TRACK_OUTPUT = 8,
+
+    /*
+     * External side-chain (added after v1): what the detector of the
+     * processor in an insert slot of a bus or the master listens to.
+     *   strip_kind, strip   BM_STRIP_BUS or BM_STRIP_MASTER (tracks: ignored)
+     *   index               insert slot
+     *   value.u             a track slot: that track's signal after its own
+     *                       inserts, before its mute, fader and pan, whether
+     *                       it is heard or not;
+     *                       BM_KEY_SELF: the slot's own input (as before any
+     *                       message);
+     *                       BM_KEY_SILENT: external, but nothing comes (the
+     *                       track it was keyed by is gone)
+     * Applies at the next block, to the processor in the slot (one without
+     * process_keyed listens to itself whatever this says).
+     * BM_CTL_INSERT_SET leaves the slot BM_KEY_SELF: the key is sent after
+     * the processor.
+     */
+    BM_CTL_INSERT_KEY = 9,
 
     /*
      * Start recording at the next block (take frame 0 = its first frame).

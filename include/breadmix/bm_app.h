@@ -249,6 +249,24 @@ void bm_app_set_fx_factory(bm_app *app, bm_processor *(*create)(void *user, cons
 int bm_app_insert_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t slot,
                         uint32_t param, float value);
 
+/*
+ * External side-chain of the effect in a slot of a bus or the master
+ * (bm_fx_slot_model.sidechain, .key_track): `on` = its detector listens to
+ * track `track_id` (0 = none chosen yet: silence) instead of to its own
+ * input; off = to its own input, and track_id is remembered.  The track's
+ * signal is taken after its inserts and before its mute and fader, and is
+ * never heard through the slot.  A track that is removed later keys
+ * silence until it comes back (undo) or another is chosen.
+ * Errors: BM_ERR_INVALID for a track strip (tracks cannot be keyed), a bad
+ * slot, an empty slot or an effect without a side-chain input
+ * (bm_fx_sidechain); BM_ERR_NOT_FOUND for an unknown strip or track (the
+ * track the slot has already may be one that was removed).  Like
+ * the other insert calls: allowed while recording and with the engine
+ * stopped, undoable, no revision, no event.
+ */
+int bm_app_insert_sidechain(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t slot,
+                            bool on, uint32_t track_id);
+
 /* ---- transport ------------------------------------------------------------ */
 
 typedef struct bm_transport_info {

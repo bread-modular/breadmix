@@ -478,6 +478,15 @@ static int add_inserts(bm_render *r, const bm_render_spec *spec, bm_strip_kind k
         m.index = (uint8_t)i;
         m.data.ptr = p;
         (void)bm_mixer_rt_apply(r->mx, &m);   /* an empty slot: nothing comes back */
+        /* An external side-chain, as bm_app keys it: the track's slot, or
+         * silence when the track is not in the model. */
+        if (kind != BM_STRIP_TRACK && s->sidechain && bm_fx_sidechain(desc)) {
+            const int t = s->key_track ? bm_model_find_track(spec->model, s->key_track) : -1;
+            m.type = BM_CTL_INSERT_KEY;
+            m.data.ptr = NULL;
+            m.value.u = t < 0 ? BM_KEY_SILENT : spec->model->tracks[t].slot;
+            (void)bm_mixer_rt_apply(r->mx, &m);
+        }
     }
     return BM_OK;
 }

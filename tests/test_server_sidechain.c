@@ -1,0 +1,276 @@
+/*
+ * test_server_sidechain.c - external side-chains over the protocol and in
+ * session.json (docs/PROTOCOL.md 5.9, SESSION_FORMAT.md 3): which effects
+ * have one in `hello`, insert_sidechain and what it checks, the slot's
+ * "sidechain" in `state` for every client, the track's id kept when the
+ * track goes and through a save and an open, and session files with
+ * side-chains that are wrong.
+ */
+#include "bm_test.h"
+#include "bm_test_util.h"
+#include "bm_test_ws.h"
+
+#include "breadmix/bm_app.h"
+#include "breadmix/bm_audio_dummy.h"
+#include "breadmix/bm_fx.h"
+#include "breadmix/bm_platform.h"
+#include "breadmix/bm_server.h"
+#include "breadmix/bm_session.h"
+
+typedef struct fixture {
+    char              dir[512];
+    char              sdir[600];
+    bm_audio_backend *audio;
+    bm_midi_backend  *midi;
+    bm_app           *app;
+    bm_server        *server;
+    uint16_t          port;
+    uint32_t          kick, music;
+    uint32_t          bus;
+} fixture;
+
+static bool setup(fixture *f)
+{
+    memset(f, 0, sizeof *f);
+    bm_platform_init();
+    bm_log_set_level(BM_LOG_ERROR);
+    if (!bm_test_tmpdir(f->dir, sizeof f->dir, "server-sidechain")) return false;
+    if (!bm_path_join(f->sdir, sizeof f->sdir, f->dir, "sc")) return false;
+    bm_dummy_options d;
+    memset(&d, 0, sizeof d);
+    d.n_devices = 1;
+    d.in_channels[0] = 2;
+    f->audio = bm_audio_dummy_create(&d);
+    f->midi = bm_midi_backend_create("dummy");
+    bm_app_config ac = { f->audio, f->midi, f->dir, NULL };
+    f->app = bm_app_create(&ac);
+    if (!f->app) return false;
+    bm_input_ref k = { "dummy:0", 0 }, m = { "dummy:0", 1 };
+    if (bm_app_track_add(f->app, "Kick", 1, &k, &f->kick) != BM_OK ||
+        bm_app_track_add(f->app, "Music", 1, &m, &f->music) != BM_OK)
+        return false;
+    bm_model *mm = calloc(1, sizeof *mm);
+    if (!mm) return false;
+    bm_app_get_model(f->app, mm);
+    f->bus = mm->buses[0].id;
+    free(mm);
+    if (bm_app_session_new(f->app, f->sdir, 0, 0) != BM_OK) return false;
+    if (bm_app_engine_start(f->app) != BM_OK) return false;
+    bm_server_config sc;
+    memset(&sc, 0, sizeof sc);
+    sc.app = f->app;
+    sc.web_root = f->dir;
+    f->server = bm_server_create(&sc);
+    if (!f->server || bm_server_start(f->server) != BM_OK) return false;
+    f->port = bm_server_port(f->server);
+    return f->port != 0;
+}
+
+static void teardown(fixture *f)
+{
+    bm_server_destroy(f->server);
+    bm_app_destroy(f->app);
+    if (f->midi) f->midi->vt->destroy(f->midi);
+    if (f->audio) f->audio->vt->destroy(f->audio);
+    bm_test_rmtree(f->dir);
+    bm_log_set_level(BM_LOG_INFO);
+}
+
+/* The latest `state` after a ping's pong (free it). */
+static bm_json *latest_state(tc_ws *w)
+{
+    char ping[64];
+    int t = ++w->seq;
+    bm_json *last = NULL;
+    snprintf(ping, sizeof ping, "{\"op\":\"ping\",\"t\":%d}", t);
+    if (!tc_ws_text(w, ping)) return NULL;
+    for (;;) {
+        bm_json *m = tc_next(w, 5000);
+        if (!m) return last;
+        if (!strcmp(tc_op(m), "state")) {
+            bm_json_free(last);
+            last = m;
+            continue;
+        }
+        const bool done = !strcmp(tc_op(m), "pong") && tc_num(m, "t") == t;
+        bm_json_free(m);
+        if (done) return last;
+    }
+}
+
+static const char *cmd(tc_ws *w, const char *fmt, unsigned a, unsigned b)
+{
+    char body[512];
+    snprintf(body, sizeof body, fmt, a, b);
+    return tc_result(w, body);
+}
+
+BM_TEST(hello_says_which_effects_have_one)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *w = tc_ws_open(f.port, NULL);
+    BM_REQUIRE(w);
+    bm_json *hello = tc_next(w, 5000);
+    BM_REQUIRE(hello && !strcmp(tc_op(hello), "hello"));
+    const bm_json *fx = tc_path(hello, "fx");
+    BM_REQUIRE(bm_json_len(fx) == bm_fx_count());
+    unsigned with = 0;
+    for (unsigned i = 0; i < bm_fx_count(); i++) {
+        const bm_json *e = bm_json_at(fx, i);
+        BM_REQUIRE(bm_json_typeof(bm_json_get(e, "sidechain")) == BM_JSON_BOOL);
+        const bool sc = bm_json_bool(bm_json_get(e, "sidechain"), false);
+        BM_CHECK(sc == bm_fx_sidechain(bm_fx_at(i)));
+        with += sc;
+    }
+    BM_CHECK_EQ_U(with, 2);       /* the Compressor and the Glue compressor */
+    BM_CHECK(bm_fx_sidechain(bm_fx_find("compressor")) && bm_fx_sidechain(bm_fx_find("glue")));
+    bm_json_free(hello);
+    tc_ws_free(w);
+    teardown(&f);
+}
+
+BM_TEST(insert_sidechain_keys_and_every_client_sees_it)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *a = tc_client(f.port), *b = tc_client(f.port);
+    BM_REQUIRE(a && b);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"insert_set\",\"strip\":\"master\",\"slot\":1,\"type\":\"compressor\""), "ack");
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"insert_set\",\"strip\":\"master\",\"slot\":2,\"type\":\"limiter\""), "ack");
+    char body[256];
+    snprintf(body, sizeof body, "{\"op\":\"insert_set\",\"strip\":\"bus\",\"id\":%u,\"slot\":0,\"type\":\"glue\"", f.bus);
+    BM_CHECK_STR(tc_result(a, body), "ack");
+    snprintf(body, sizeof body, "{\"op\":\"insert_set\",\"strip\":\"track\",\"id\":%u,\"slot\":0,\"type\":\"compressor\"", f.music);
+    BM_CHECK_STR(tc_result(a, body), "ack");
+
+    /* what is refused, and why */
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"track\",\"id\":%u,\"slot\":0,\"on\":true,\"track\":%u", f.music, f.kick), "invalid");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":2,\"on\":true,\"track\":%u%.0u", f.kick, 0), "invalid");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":3,\"on\":true,\"track\":%u%.0u", f.kick, 0), "invalid");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"on\":true,\"track\":%u%.0u", 4242, 0), "not_found");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"bus\",\"id\":%u,\"slot\":0,\"on\":true,\"track\":%u", 4242, f.kick), "not_found");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"track\":%u%.0u", f.kick, 0), "bad_request");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"on\":1,\"track\":%u%.0u", f.kick, 0), "bad_request");
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"on\":true,\"track\":-%u%.0u", 1, 0), "invalid");
+    bm_json *st = latest_state(b);
+    BM_REQUIRE(st);
+    BM_CHECK(tc_path(st, "master.inserts.1.sidechain") == NULL);    /* off, none: not written */
+    bm_json_free(st);
+
+    /* on, by the kick: both clients see it */
+    BM_CHECK_STR(cmd(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"on\":true,\"track\":%u%.0u", f.kick, 0), "ack");
+    snprintf(body, sizeof body, "{\"op\":\"insert_sidechain\",\"strip\":\"bus\",\"id\":%u,\"slot\":0,\"on\":true,\"track\":%u", f.bus, f.kick);
+    BM_CHECK_STR(tc_result(b, body), "ack");
+    for (int i = 0; i < 2; i++) {
+        st = latest_state(i ? b : a);
+        BM_REQUIRE(st);
+        BM_CHECK(bm_json_bool(tc_path(st, "master.inserts.1.sidechain.on"), false));
+        BM_CHECK_EQ_U((uint32_t)tc_num(st, "master.inserts.1.sidechain.track"), f.kick);
+        BM_CHECK(bm_json_bool(tc_path(st, "buses.0.inserts.0.sidechain.on"), false));
+        BM_CHECK_EQ_U((uint32_t)tc_num(st, "buses.0.inserts.0.sidechain.track"), f.kick);
+        bm_json_free(st);
+    }
+    /* off without a track: the track stays */
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"on\":false"), "ack");
+    st = latest_state(a);
+    BM_REQUIRE(st);
+    BM_CHECK(!bm_json_bool(tc_path(st, "master.inserts.1.sidechain.on"), true));
+    BM_CHECK_EQ_U((uint32_t)tc_num(st, "master.inserts.1.sidechain.track"), f.kick);
+    bm_json_free(st);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"insert_sidechain\",\"strip\":\"master\",\"slot\":1,\"on\":true"), "ack");
+
+    /* the kick removed: its id stays with the slots (they key silence) */
+    char rm[128];
+    snprintf(rm, sizeof rm, "{\"op\":\"track.remove\",\"id\":%u", f.kick);
+    BM_CHECK_STR(tc_result(a, rm), "ack");
+    st = latest_state(b);
+    BM_REQUIRE(st);
+    BM_CHECK(bm_json_bool(tc_path(st, "master.inserts.1.sidechain.on"), false));
+    BM_CHECK_EQ_U((uint32_t)tc_num(st, "master.inserts.1.sidechain.track"), f.kick);
+    bm_json_free(st);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"session.undo\""), "ack");
+
+    /* saved and opened again: the same, by the same ids */
+    BM_CHECK_EQ_I(bm_app_session_save(f.app), BM_OK);
+    BM_CHECK_EQ_I(bm_app_session_open(f.app, f.sdir), BM_OK);
+    st = latest_state(a);
+    BM_REQUIRE(st);
+    BM_CHECK(bm_json_bool(tc_path(st, "master.inserts.1.sidechain.on"), false));
+    BM_CHECK_EQ_U((uint32_t)tc_num(st, "master.inserts.1.sidechain.track"), f.kick);
+    BM_CHECK_EQ_U((uint32_t)tc_num(st, "buses.0.inserts.0.sidechain.track"), f.kick);
+    BM_CHECK(tc_path(st, "tracks.1.inserts.0.sidechain") == NULL);
+    bm_json_free(st);
+    bm_model *m = calloc(1, sizeof *m);
+    BM_REQUIRE(m);
+    bm_app_get_model(f.app, m);
+    BM_CHECK(bm_model_find_track(m, f.kick) >= 0);
+    BM_CHECK(m->master.inserts[1].sidechain && m->master.inserts[1].key_track == f.kick);
+    free(m);
+
+    tc_ws_free(a);
+    tc_ws_free(b);
+    teardown(&f);
+}
+
+/* session.json written by hand: what is kept, what is left out, what is
+ * damaged. */
+static int load(const char *dir, const char *master_inserts, bm_model *m)
+{
+    char path[700], text[4096];
+    snprintf(path, sizeof path, "%s/session.json", dir);
+    snprintf(text, sizeof text,
+             "{\"format\":1,\"name\":\"x\",\"next_id\":5,"
+             "\"tracks\":[{\"id\":1,\"slot\":0,\"name\":\"Kick\",\"channels\":1,"
+             "\"inserts\":[{\"type\":\"compressor\",\"sidechain\":{\"on\":true,\"track\":1}}]}],"
+             "\"buses\":[{\"id\":3,\"slot\":0,\"name\":\"Group\"}],"
+             "\"master\":{\"gain\":0,\"inserts\":%s}}", master_inserts);
+    FILE *fp = fopen(path, "w");
+    if (!fp) return BM_ERR_IO;
+    fputs(text, fp);
+    fclose(fp);
+    return bm_session_load(dir, m);
+}
+
+BM_TEST(session_files_with_side_chains)
+{
+    char dir[512];
+    BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "session-sidechain"));
+    bm_log_set_level(BM_LOG_ERROR);
+    bm_model *m = calloc(1, sizeof *m), *back = calloc(1, sizeof *back);
+    BM_REQUIRE(m && back);
+
+    BM_CHECK_EQ_I(load(dir, "[{\"type\":\"glue\",\"sidechain\":{\"on\":true,\"track\":1}},"
+                            "{\"type\":\"compressor\",\"sidechain\":{\"track\":9}},"
+                            "{\"type\":\"limiter\",\"sidechain\":{\"on\":true,\"track\":1}},"
+                            "{\"type\":\"compressor\"}]", m), BM_OK);
+    BM_CHECK(m->master.inserts[0].sidechain && m->master.inserts[0].key_track == 1);
+    BM_CHECK(!m->master.inserts[1].sidechain && m->master.inserts[1].key_track == 9);
+    BM_CHECK(!m->master.inserts[2].sidechain && m->master.inserts[2].key_track == 0);
+    BM_CHECK(!m->master.inserts[3].sidechain && m->master.inserts[3].key_track == 0);
+    BM_CHECK(!m->tracks[0].inserts[0].sidechain && m->tracks[0].inserts[0].key_track == 0);
+    BM_CHECK(m->next_id > 9);                  /* 9 is never given to a new strip */
+
+    /* written and read back: the same */
+    BM_CHECK_EQ_I(bm_session_save(dir, m), BM_OK);
+    BM_CHECK_EQ_I(bm_session_load(dir, back), BM_OK);
+    for (int i = 0; i < BM_MAX_INSERTS; i++) {
+        BM_CHECK(back->master.inserts[i].sidechain == m->master.inserts[i].sidechain);
+        BM_CHECK_EQ_U(back->master.inserts[i].key_track, m->master.inserts[i].key_track);
+    }
+
+    /* malformed: damaged */
+    BM_CHECK_EQ_I(load(dir, "[{\"type\":\"glue\",\"sidechain\":true}]", m), BM_ERR_FORMAT);
+    BM_CHECK_EQ_I(load(dir, "[{\"type\":\"glue\",\"sidechain\":{\"on\":1}}]", m), BM_ERR_FORMAT);
+    BM_CHECK_EQ_I(load(dir, "[{\"type\":\"glue\",\"sidechain\":{\"track\":-1}}]", m), BM_ERR_FORMAT);
+    BM_CHECK_EQ_I(load(dir, "[{\"type\":\"glue\",\"sidechain\":{\"track\":\"1\"}}]", m), BM_ERR_FORMAT);
+    free(m);
+    free(back);
+    bm_test_rmtree(dir);
+    bm_log_set_level(BM_LOG_INFO);
+}
+
+BM_TEST_MAIN("server_sidechain",
+             BM_CASE(hello_says_which_effects_have_one),
+             BM_CASE(insert_sidechain_keys_and_every_client_sees_it),
+             BM_CASE(session_files_with_side_chains))

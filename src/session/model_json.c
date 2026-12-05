@@ -200,6 +200,16 @@ void bm_json_put_inserts(bm_json_out *o, const bm_fx_slot_model *inserts)
         bm_json_begin_array(o);
         for (unsigned k = 0; k < fx_params(d); k++) bm_json_put_float(o, s->params[k]);
         bm_json_end_array(o);
+        /* The external side-chain, of an effect that has one, when it is
+         * not "off, none" (what a missing one means). */
+        if (bm_fx_sidechain(d) && (s->sidechain || s->key_track)) {
+            bm_json_key(o, "sidechain");
+            bm_json_begin_object(o);
+            put_key_bool(o, "on", s->sidechain);
+            bm_json_key(o, "track");
+            bm_json_put_uint(o, s->key_track);
+            bm_json_end_object(o);
+        }
         bm_json_end_object(o);
     }
     bm_json_end_array(o);
@@ -220,6 +230,7 @@ void bm_json_put_fx_registry(bm_json_out *o)
         bm_json_begin_object(o);
         put_key_text(o, "type", d->type);
         put_key_text(o, "label", d->label);
+        put_key_bool(o, "sidechain", bm_fx_sidechain(d));
         bm_json_key(o, "params");
         bm_json_begin_array(o);
         for (unsigned k = 0; d->params && k < fx_params(d); k++) {

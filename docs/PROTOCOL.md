@@ -152,6 +152,10 @@ is named by its index in this array. For each:
 | `min`, `max`, `def` | range and default |
 | `step` | a useful increment for a control; 0 = continuous |
 
+An effect has `"sidechain": true` when its detector can be keyed by a track
+(an external side-chain, 5.9): the `compressor` and the `glue`. Others have
+`false`; a page treats a missing one as `false`.
+
 The list is the same for the whole life of the daemon.
 
 ### 4.2 `state`
@@ -188,7 +192,8 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
           {"id":2,"name":"Bus 2","role":"return","gain":0,"pan":0,"mute":false,"solo":false,
            "inserts":[null,null,null,null]},
           {"id":9,"name":"Drums","role":"group","gain":-2,"pan":0,"mute":false,"solo":false,
-           "inserts":[null,null,null,null]}],
+           "inserts":[{"type":"glue","bypass":false,"params":[-10,0,5,6,0,40,100,20,0],
+                       "sidechain":{"on":true,"track":3}},null,null,null]}],
  "master":{"gain":0,"mute":false,
            "inserts":[null,null,null,{"type":"limiter","bypass":true,"params":[0,-1,100,1,1.5]}]}}
 ```
@@ -220,6 +225,11 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
   `bypass` says whether it is switched out (the audio passes it unchanged),
   and `params` holds one number per parameter of that effect, in the order
   of its `params` in `hello.fx`. The insert commands (5.9) change them.
+  An effect with a side-chain input (`hello.fx` `sidechain`) on a bus or
+  the master may have `sidechain`: `on` (its detector listens to the track
+  `track` instead of to its own input) and `track` (a track's id; `0` =
+  none chosen). Absent = `{"on":false,"track":0}`. `track` may name a
+  track that is no longer in `tracks` (it was removed: the key is silence).
 
 ### 4.3 `param`
 
@@ -828,6 +838,7 @@ takes the input before them, so takes are dry
 {"op":"insert_param","strip":"track","id":3,"slot":0,"param":1,"value":120}
 {"op":"insert_set","strip":"bus","id":2,"slot":0,"type":"compressor"}
 {"op":"insert_bypass","strip":"master","id":0,"slot":3,"bypass":true}
+{"op":"insert_sidechain","strip":"bus","id":9,"slot":0,"on":true,"track":3}
 {"op":"insert_set","strip":"bus","id":2,"slot":0,"type":""}
 ```
 
@@ -836,6 +847,7 @@ takes the input before them, so takes are dry
 | `insert_set` | `strip`, `id`, `slot`, `type` (string: a `type` of `hello.fx`, or `""` to empty the slot) | `bm_app_insert_set` |
 | `insert_bypass` | `strip`, `id`, `slot`, `bypass` (boolean) | `bm_app_insert_bypass` |
 | `insert_param` | `strip`, `id`, `slot`, `param` (index into the effect's `params` in `hello.fx`, from 0), `value` (number) | `bm_app_insert_param` |
+| `insert_sidechain` | `strip` (`"bus"` or `"master"`), `id`, `slot`, `on` (boolean), `track` (a track's id, `0` = none; missing = the one the slot has) | `bm_app_insert_sidechain` |
 
 - `strip` is `"track"`, `"bus"` or `"master"`; `id` the track's or bus's
   id. A group is a bus (5.2.1): `"strip":"bus"` with the group's id. The
@@ -845,6 +857,17 @@ takes the input before them, so takes are dry
   one at its defaults (`def`), not bypassed. The effect that is there
   already changes nothing. `""` empties the slot, also an empty one.
 - `insert_param` limits `value` to the parameter's `min` .. `max`.
+- `insert_sidechain` (an external side-chain; ARCHITECTURE.md 12.1): with
+  `on` the effect's detector listens to the track `track`, taken after the
+  track's own inserts and before its mute, fader and pan, instead of to the
+  slot's input; the audio through the slot is the same, the track is heard
+  only where it was heard before (nothing is routed twice). Off, it listens
+  to its own input again and `track` is kept. On with `track` `0`, or with
+  a track that was removed, the key is silence: the effect does not
+  compress. A track that is removed keeps its id in the slot (undo brings
+  the key back; ids are never reused). Only buses (a group too) and the
+  master: a track's insert cannot be keyed. Replacing the effect
+  (`insert_set`) clears it.
 - **Follows:** after the `ack`, a `state` to every client, the sender too,
   also when nothing changed (a value already at its limit): it is how the
   sender learns the value that was stored. A command that fails changes
@@ -863,8 +886,10 @@ takes the input before them, so takes are dry
 Errors: `bad_request` (a member missing or of the wrong type: `bypass` not
 a boolean, `value` not a number), `invalid` (`strip` not one of the three,
 `slot` out of range, an unknown `type`, `param` beyond the effect's, a
-`bypass` or `param` for an empty slot), `not_found` (no track or bus with
-that `id`, an `id` other than 0 for the master), `state` (a session is
+`bypass` or `param` for an empty slot; `insert_sidechain` on a track, for
+an empty slot or an effect without `sidechain`), `not_found` (no track or
+bus with that `id`, an `id` other than 0 for the master, a `track` that is
+not in the session other than the one the slot has), `state` (a session is
 being opened or closed at that moment; try again). `insert_set` can also
 fail when the effect cannot be started for the running engine (`internal`
 for want of memory); the slot is then as it was.

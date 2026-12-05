@@ -175,12 +175,14 @@ static void glue_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n, uint
     glue *g = (glue *)b;
     float sc[FX_MAX_CH][FX_TICK];
     const float *det[FX_MAX_CH];
-    for (uint32_t c = 0; c < ch; c++) {
+    const uint32_t dch = fx_det_ch(b, ch);      /* the key's, when keyed */
+    for (uint32_t c = 0; c < dch; c++) {
+        const float *x = fx_det(b, io, c);
         if (g->hp_run) {
-            fx_svf_hp(&g->hp, &g->hp_s[c], io[c], sc[c], n);
+            fx_svf_hp(&g->hp, &g->hp_s[c], x, sc[c], n);
             det[c] = sc[c];
         } else {
-            det[c] = io[c];
+            det[c] = x;
         }
     }
 
@@ -200,7 +202,7 @@ static void glue_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n, uint
         const float k = (float)(at + i + 1);
         /* the louder channel, with its sign (the rectifier's halves differ) */
         float d = det[0][i];
-        for (uint32_t c = 1; c < ch; c++)
+        for (uint32_t c = 1; c < dch; c++)
             if (fabsf(det[c][i]) > fabsf(d)) d = det[c][i];
         float lvl = FX_DB_PER_LOG2 * fx_log2(fabsf(d) + 1e-10f);
         if (d < 0.0f) lvl -= RECT_SKEW_DB;
@@ -270,7 +272,7 @@ static void glue_clear(fx_base *b)
 }
 
 static const fx_ops glue_ops = { glue_tick, glue_run, glue_clear, glue_alloc, NULL };
-static const bm_processor_vtbl glue_vt = FX_VTBL("glue");
+static const bm_processor_vtbl glue_vt = FX_VTBL_KEYED("glue");
 
 bm_processor *bm_fx_glue_create(void)
 {

@@ -37,7 +37,7 @@ export function parseFx(list) {
   if (!Array.isArray(list)) return map;
   for (const d of list) {
     if (!d || typeof d.type !== "string" || !d.type || d.type.includes(":") || map.has(d.type)) continue;
-    map.set(d.type, { type: d.type, label: String(d.label || d.type), params: (Array.isArray(d.params) ? d.params : []).map(readParam) });
+    map.set(d.type, { type: d.type, label: String(d.label || d.type), sidechain: d.sidechain === true, params: (Array.isArray(d.params) ? d.params : []).map(readParam) });
   }
   return map;
 }

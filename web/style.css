@@ -385,6 +385,15 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .fxacts { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .fxacts .tg { min-width: 84px; }
 .tg.fxpow:not(.on) { background: var(--critical); border-color: var(--critical); color: #fff; }
+.sccard .ctl { flex-direction: row; align-items: center; gap: 8px; margin-top: 6px; }
+.sccard .klabel { width: 44px; flex: 0 0 auto; }
+.sccard .tg.sc { min-width: 84px; }
+.sccard .scsrc { width: 150px; max-width: 100%; color: var(--text-primary); }
+.sccard .schint { margin-top: 6px; max-width: 220px; }
+.sccard .schint.warn { color: var(--warning); }
+.fxslot.keyed .fxopen { padding-right: 18px; }
+.fxslot.keyed::after { content: "SC"; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: 8px; font-weight: 700; letter-spacing: 0.04em; color: var(--accent); pointer-events: none; }
+body:not(.fx-open) .fxslot.keyed::after { content: none; }
 .mini.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .mini.danger:hover:enabled { background: var(--critical); border-color: var(--critical); color: #fff; }
 .fxclose { width: 24px; padding: 0; flex: 0 0 auto; }

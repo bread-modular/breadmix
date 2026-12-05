@@ -57,6 +57,9 @@
 #define FX_BUS0    (BM_MAX_TRACKS * BM_MAX_INSERTS)
 #define FX_MASTER0 (FX_BUS0 + BM_MAX_BUSES * BM_MAX_INSERTS)
 #define FX_SLOTS   (FX_MASTER0 + BM_MAX_INSERTS)
+/* Of those, the ones that can be keyed (side-chains): the buses' and the
+ * master's, FX_BUS0 .. FX_SLOTS - 1. */
+#define FX_KEYED   (FX_SLOTS - FX_BUS0)
 
 /* Transport housekeeping (see "Transport" below). */
 #define READY_WAIT_MS      10u     /* a locate may hold the lock this long */
@@ -199,6 +202,10 @@ struct bm_app {
     struct fx_plan     *fx_plan;
     bm_processor     *(*fx_create)(void *user, const char *type);   /* NULL: bm_fx_create */
     void               *fx_user;
+    /* The key of every keyable slot (flat index - FX_BUS0) as the realtime
+     * side has it once the queue is read: a track slot, BM_KEY_SELF or
+     * BM_KEY_SILENT.  Under `lock`. */
+    uint32_t            key_live[FX_KEYED];
 
     /* Messages that belong together (a strip and its values), collected
      * under vlock and pushed as one: group_begin_v / group_end_v. */
@@ -499,6 +506,10 @@ typedef struct fx_plan {
     bool          sent[FX_SLOTS];   /* fx_push_v: the queue took it */
     uint32_t      lo, hi;           /* the slots it covers */
     uint32_t      n_made;
+    /* keys_push_v: the key each keyable slot has once the messages are
+     * read; `keys` = there is something to commit. */
+    uint32_t      key[FX_KEYED];
+    bool          keys;
 } fx_plan;
 
 /* The strip at a flat index, in a model: its kind, realtime slot, insert. */
@@ -641,6 +652,7 @@ static void fx_release_all_locked(bm_app *a)
     for (uint32_t k = 0; k < a->fx_owned_n; k++) fx_destroy(a->fx_owned[k]);
     a->fx_owned_n = 0;
     if (a->fx_live) memset(a->fx_live, 0, FX_SLOTS * sizeof *a->fx_live);
+    for (uint32_t k = 0; k < FX_KEYED; k++) a->key_live[k] = BM_KEY_SELF;
 }
 
 static bool fx_live_matches(const fx_live *l, const fx_want *w)
@@ -820,6 +832,8 @@ static void fx_commit_locked(bm_app *a, const bm_model *m)
         pl->made[i] = NULL;
     }
     pl->n_made = 0;
+    if (pl->keys) memcpy(a->key_live, pl->key, sizeof a->key_live);
+    pl->keys = false;
 }
 
 /* Nothing was sent: what was made goes. */
@@ -832,6 +846,65 @@ static void fx_discard_locked(bm_app *a)
         pl->what[i] = FX_NONE;
     }
     pl->n_made = 0;
+    pl->keys = false;
+}
+
+/* ---- side-chains ----------------------------------------------------------
+ *
+ * The key of a keyable slot (a bus's or the master's) follows from the
+ * model: its effect has a side-chain input and the switch is on: the slot
+ * of the track key_track (BM_KEY_SILENT when there is none); otherwise the
+ * slot listens to itself.  The realtime side has it from BM_CTL_INSERT_KEY,
+ * and loses it to BM_KEY_SELF with every BM_CTL_INSERT_SET of the slot, so
+ * keys_push_v goes after fx_push_v, in the same group, and fx_commit_locked
+ * records what was sent.  Since the key depends on the tracks, every keyed
+ * slot is looked at whatever range the plan covers.
+ * --------------------------------------------------------------------- */
+
+static uint32_t key_wanted(const bm_model *m, uint32_t i)
+{
+    const fx_want w = fx_wanted(m, i);
+    if (!w.s || !w.s->sidechain || !bm_fx_sidechain(w.desc)) return BM_KEY_SELF;
+    const int t = w.s->key_track ? bm_model_find_track(m, w.s->key_track) : -1;
+    return t < 0 ? BM_KEY_SILENT : m->tracks[t].slot;
+}
+
+static bool push_key_v(bm_app *a, uint32_t i, uint32_t key)
+{
+    bm_strip_kind kind;
+    uint16_t slot;
+    uint8_t ins;
+    fx_where(i, &kind, &slot, &ins);
+    bm_ctl_msg msg;
+    memset(&msg, 0, sizeof msg);
+    msg.frame = BM_FRAME_NOW;
+    msg.type = BM_CTL_INSERT_KEY;
+    msg.strip_kind = (uint8_t)kind;
+    msg.strip = slot;
+    msg.index = ins;
+    msg.value.u = key;
+    return push_v(a, &msg);
+}
+
+/* After fx_push_v (vlock, in its group): the keys the model `m` wants, for
+ * every slot that has a processor once the plan's messages are read. */
+static void keys_push_v(bm_app *a, const bm_model *m)
+{
+    fx_plan *pl = a->fx_plan;
+    if (!a->engine || !a->fx_live) return;
+    for (uint32_t i = FX_BUS0; i < FX_SLOTS; i++) {
+        uint32_t have = a->key_live[i - FX_BUS0];
+        bool proc = a->fx_live[i].proc != NULL;
+        if (i >= pl->lo && i < pl->hi && pl->sent[i] &&
+            (pl->what[i] == FX_CLEAR || pl->what[i] == FX_REPLACE)) {
+            have = BM_KEY_SELF;                 /* a new processor listens to itself */
+            proc = pl->what[i] == FX_REPLACE;
+        }
+        const uint32_t want = proc ? key_wanted(m, i) : have;
+        if (want != have && push_key_v(a, i, want)) have = want;
+        pl->key[i - FX_BUS0] = have;
+    }
+    pl->keys = true;
 }
 
 /* The flat slots of one strip. */
@@ -1999,6 +2072,7 @@ static int engine_start_locked(bm_app *a)
         bm_mutex_lock(a->vlock);
         sync_all_v(a);
         fx_push_v(a, &a->model);
+        keys_push_v(a, &a->model);
         a->rt_open = true;
         bm_mutex_unlock(a->vlock);
         fx_commit_locked(a, &a->model);
@@ -2278,6 +2352,7 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     atomic_init(&a->midi_off, false);
     a->group = malloc(GROUP_MAX * sizeof *a->group);    /* without it: one by one */
     a->fx_live = calloc(FX_SLOTS, sizeof *a->fx_live);
+    for (uint32_t k = 0; k < FX_KEYED; k++) a->key_live[k] = BM_KEY_SELF;
     a->fx_plan = calloc(1, sizeof *a->fx_plan);
     if (!a->fx_live || !a->fx_plan) {
         free(a->fx_live);
@@ -2548,6 +2623,7 @@ int bm_app_track_remove(bm_app *a, uint32_t id)
             group_begin_v(a);
             if (a->running) sync_track_gone_v(a, slot);
             fx_push_v(a, &a->model);
+            keys_push_v(a, &a->model);     /* what it keyed hears silence */
             group_end_v(a);
             fx_commit_locked(a, &a->model);
             strips_changed_locked(a);
@@ -2691,6 +2767,7 @@ static int bus_remove(bm_app *a, uint32_t id, bool group_only)
                 for (uint32_t t = 0; t < a->model.n_tracks; t++)
                     if (member[t]) sync_output_v(a, &a->model.tracks[t]);
                 fx_push_v(a, &a->model);
+                keys_push_v(a, &a->model);
                 group_end_v(a);
             }
             fx_commit_locked(a, &a->model);
@@ -2990,6 +3067,9 @@ int bm_app_insert_set(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t
     } else {
         slots[ins] = next;
         if (a->rt_open) {
+            /* the slot's new processor (or none) listens to itself, and
+             * so does the new effect in the model */
+            if (fi >= FX_BUS0 && (p || l->proc)) a->key_live[fi - FX_BUS0] = BM_KEY_SELF;
             memset(l, 0, sizeof *l);
             if (p) {
                 a->fx_owned[a->fx_owned_n++] = p;     /* reserved above */
@@ -3076,6 +3156,52 @@ static int insert_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint
     if (record) history_fx_param_v(a, kind, kind == BM_STRIP_MASTER ? 0 : strip_id, ins, param,
                                    old, v);
     return BM_OK;
+}
+
+int bm_app_insert_sidechain(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
+                            bool on, uint32_t track_id)
+{
+    if (kind != BM_STRIP_BUS && kind != BM_STRIP_MASTER)
+        return BM_ERR_INVALID;          /* tracks cannot be keyed */
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    take_learned_locked(a);
+    bm_mutex_lock(a->vlock);
+    bm_fx_slot_model *slots = NULL;
+    uint16_t rt_slot = 0;
+    uint8_t channels = 2;
+    int rc = insert_locate(a, kind, strip_id, ins, &slots, &rt_slot, &channels);
+    if (rc == BM_OK && !bm_fx_sidechain(insert_desc(slots[ins].type))) rc = BM_ERR_INVALID;
+    /* a track that is gone may stay (its slot keeps it: off, on again) */
+    if (rc == BM_OK && track_id && track_id != slots[ins].key_track &&
+        bm_model_find_track(&a->model, track_id) < 0)
+        rc = BM_ERR_NOT_FOUND;
+    if (rc == BM_OK && (slots[ins].sidechain != on || slots[ins].key_track != track_id)) {
+        const uint32_t fi = fx_index(kind, rt_slot, ins);
+        bm_model *before = history_copy_v(a);
+        if (a->model.session_dir[0] && !before) {
+            rc = BM_ERR_NOMEM;
+        } else {
+            const bm_fx_slot_model old = slots[ins];
+            slots[ins].sidechain = on;
+            slots[ins].key_track = track_id;
+            const uint32_t want = key_wanted(&a->model, fi);
+            uint32_t *have = &a->key_live[fi - FX_BUS0];
+            if (a->rt_open && a->fx_live[fi].proc && want != *have) {
+                if (push_key_v(a, fi, want)) {
+                    *have = want;
+                } else {
+                    slots[ins] = old;
+                    rc = BM_ERR_FULL;
+                }
+            }
+            if (rc == BM_OK) history_mixer_v(a, before);
+            else free(before);
+        }
+    }
+    bm_mutex_unlock(a->vlock);
+    bm_mutex_unlock(a->lock);
+    return rc;
 }
 
 void bm_app_set_fx_factory(bm_app *a, bm_processor *(*create)(void *user, const char *type),
@@ -3857,6 +3983,7 @@ static int restore_mixer_v(bm_app *a, bm_model *saved)
         }
         sync_all_v(a);
         fx_push_v(a, &a->model);
+        keys_push_v(a, &a->model);
         a->grouping = false;
         bm_ctlq *q = bm_engine_ctl_queue(a->engine);
         for (int i = 0; i < 500 && bm_ctlq_capacity(q) - bm_ctlq_count(q) < a->group_n; i++)

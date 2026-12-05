@@ -1167,6 +1167,45 @@ static int cmd_insert_param(cmd *k)
     return rc;
 }
 
+/* An external side-chain: on (true / false) and track (an id, 0 = none;
+ * missing = the one the slot has).  Buses and the master only. */
+static int cmd_insert_sidechain(cmd *k)
+{
+    uint32_t slot;
+    int rc = get_insert_slot(k, &slot);
+    if (rc != BM_OK) return rc;
+    if (k->kind == BM_STRIP_TRACK)
+        return explain(k, BM_ERR_INVALID, "only a bus or the master has side-chains");
+    const bm_json *v = bm_json_get(k->msg, "on");
+    if (bm_json_typeof(v) != BM_JSON_BOOL)
+        return explain(k, CMD_BAD_REQUEST, v ? "\"on\" must be true or false" : "\"on\" is missing");
+    const bool on = bm_json_bool(v, false);
+
+    bm_app_get_model(k->s->app, k->s->model);
+    const bm_model *m = k->s->model;
+    const int i = k->kind == BM_STRIP_BUS ? bm_model_find_bus(m, k->strip_id) : 0;
+    char buf[48];
+    if (i < 0) return explain(k, BM_ERR_NOT_FOUND, "there is no %s", strip_words(k, buf, sizeof buf));
+    const bm_fx_slot_model *in = k->kind == BM_STRIP_BUS ? &m->buses[i].inserts[slot]
+                                                         : &m->master.inserts[slot];
+    uint32_t track = in->key_track;
+    if (bm_json_get(k->msg, "track")) {
+        int64_t t;
+        rc = get_int(k, k->msg, "track", 0, UINT32_MAX, &t);
+        if (rc == BM_ERR_INVALID) return explain(k, rc, "\"track\" is a track's id, or 0 for none");
+        if (rc != BM_OK) return rc;
+        track = (uint32_t)t;
+    }
+    if (in->type[0] && !bm_fx_sidechain(bm_fx_find(in->type)))
+        return explain(k, BM_ERR_INVALID, "\"%s\" has no side-chain input", in->type);
+    rc = bm_app_insert_sidechain(k->s->app, k->kind, k->strip_id, slot, on, track);
+    if (rc == BM_ERR_NOT_FOUND && bm_model_find_track(m, track) < 0)
+        return explain(k, rc, "there is no track %u", (unsigned)track);
+    rc = explain_insert(k, rc, slot, -1);
+    if (rc == BM_OK) k->then = THEN_STATE_ALL;
+    return rc;
+}
+
 /* ------------------------------------------------------------------------
  * 5.7, 5.8
  * --------------------------------------------------------------------- */
@@ -1247,6 +1286,7 @@ static const struct {
     { "insert_set", cmd_insert_set },
     { "insert_bypass", cmd_insert_bypass },
     { "insert_param", cmd_insert_param },
+    { "insert_sidechain", cmd_insert_sidechain },
     { "state.get", cmd_state_get },
     { "ping", cmd_ping },
 };

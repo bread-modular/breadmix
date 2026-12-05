@@ -1390,7 +1390,7 @@ static void tproc_set_param(bm_processor *p, uint32_t param, float value)
 }
 
 static const bm_processor_vtbl tproc_vt = {
-    "test", NULL, NULL, tproc_process, tproc_set_param, NULL, NULL,
+    "test", NULL, NULL, tproc_process, tproc_set_param, NULL, NULL, NULL,
 };
 
 static void tproc_init(tproc *t, float mul, float add)

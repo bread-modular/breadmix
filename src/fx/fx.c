@@ -9,12 +9,13 @@
 static const struct {
     const bm_fx_desc *desc;
     bm_processor *(*create)(void);
+    bool sidechain;                    /* its vtable has process_keyed */
 } fx_registry[] = {
-    { &bm_fx_filter_desc,     bm_fx_filter_create },
-    { &bm_fx_limiter_desc,    bm_fx_limiter_create },
-    { &bm_fx_multiband_desc,  bm_fx_multiband_create },
-    { &bm_fx_compressor_desc, bm_fx_compressor_create },
-    { &bm_fx_glue_desc,       bm_fx_glue_create },
+    { &bm_fx_filter_desc,     bm_fx_filter_create,     false },
+    { &bm_fx_limiter_desc,    bm_fx_limiter_create,    false },
+    { &bm_fx_multiband_desc,  bm_fx_multiband_create,  false },
+    { &bm_fx_compressor_desc, bm_fx_compressor_create, true },
+    { &bm_fx_glue_desc,       bm_fx_glue_create,       true },
 };
 #define FX_COUNT (sizeof fx_registry / sizeof fx_registry[0])
 
@@ -35,6 +36,13 @@ const bm_fx_desc *bm_fx_find(const char *type)
         if (strcmp(fx_registry[i].desc->type, type) == 0) return fx_registry[i].desc;
     }
     return NULL;
+}
+
+bool bm_fx_sidechain(const bm_fx_desc *desc)
+{
+    for (unsigned i = 0; desc && i < FX_COUNT; i++)
+        if (fx_registry[i].desc == desc) return fx_registry[i].sidechain;
+    return false;
 }
 
 bm_processor *bm_fx_create(const char *type)
@@ -99,11 +107,15 @@ void fx_reset(bm_processor *p)
     b->tick_pos = FX_TICK;
 }
 
-void fx_process(bm_processor *p, bm_sample_t *const *io, uint32_t channels, uint32_t nframes)
+/* Both process calls: key NULL (key_ch 0) = the detector reads io. */
+static void fx_process_all(fx_base *b, bm_sample_t *const *io, uint32_t channels,
+                           const bm_sample_t *const *key, uint32_t key_ch, uint32_t nframes)
 {
-    fx_base *b = (fx_base *)p;
     if (!b->prepared || !io || channels == 0) return;
     if (channels > FX_MAX_CH) channels = FX_MAX_CH;
+    if (!key) key_ch = 0;
+    if (key_ch > FX_MAX_CH) key_ch = FX_MAX_CH;
+    b->key_ch = key_ch;
     float *seg[FX_MAX_CH];
     uint32_t done = 0;
     while (done < nframes) {
@@ -115,10 +127,23 @@ void fx_process(bm_processor *p, bm_sample_t *const *io, uint32_t channels, uint
         uint32_t n = FX_TICK - b->tick_pos;
         if (n > nframes - done) n = nframes - done;
         for (uint32_t c = 0; c < channels; c++) seg[c] = io[c] + done;
+        for (uint32_t c = 0; c < key_ch; c++) b->key[c] = key[c] + done;
         b->ops->run(b, seg, channels, n, b->tick_pos);
         b->tick_pos += n;
         done += n;
     }
+    b->key_ch = 0;
+}
+
+void fx_process(bm_processor *p, bm_sample_t *const *io, uint32_t channels, uint32_t nframes)
+{
+    fx_process_all((fx_base *)p, io, channels, NULL, 0, nframes);
+}
+
+void fx_process_keyed(bm_processor *p, bm_sample_t *const *io, uint32_t channels,
+                      const bm_sample_t *const *key, uint32_t key_channels, uint32_t nframes)
+{
+    fx_process_all((fx_base *)p, io, channels, key, key_channels, nframes);
 }
 
 void fx_set_param(bm_processor *p, uint32_t param, float value)

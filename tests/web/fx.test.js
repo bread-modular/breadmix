@@ -42,11 +42,19 @@ test("hello.fx: options split at commas, kinds, ranges, nonsense left out", () =
   assert.equal(thr.index, 1);
   assert.equal(sc.kind, "lin");
   assert.deepEqual([odd.kind, odd.min, odd.max, odd.def, odd.label], ["lin", 1, 5, 5, "odd"]);
-  assert.deepEqual(fx.get("bare"), { type: "bare", label: "bare", params: [] });
+  assert.deepEqual(fx.get("bare"), { type: "bare", label: "bare", sidechain: false, params: [] });
   assert.equal(FX.parseFx(undefined).size, 0);
   // the mock offers exactly the five effects of the contract, every option list as text
   assert.deepEqual(MOCK_FX.map((d) => d.type), ["filter", "glue", "limiter", "compressor", "multiband"]);
   for (const d of MOCK_FX) for (const p of d.params) assert.equal(typeof p.options, "string");
+});
+
+test("hello.fx: which effects take an external side-chain (true only, as breadmixd sends it)", () => {
+  const fx = FX.parseFx([{ type: "comp", sidechain: true, params: [] }, { type: "lim", sidechain: false, params: [] },
+    { type: "odd", sidechain: "yes", params: [] }, { type: "old", params: [] }]);
+  assert.deepEqual([...fx.values()].map((d) => [d.type, d.sidechain]), [["comp", true], ["lim", false], ["odd", false], ["old", false]]);
+  // the mock: the Compressor and the Glue compressor, as bm_fx_sidechain
+  assert.deepEqual(MOCK_FX.filter((d) => d.sidechain).map((d) => d.type), ["glue", "compressor"]);
 });
 
 test("values: travel, steps, choices, logarithmic ranges", () => {

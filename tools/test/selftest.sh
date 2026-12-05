@@ -19,7 +19,11 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 TOP=$(pwd)
-BUILD=${BUILD:-build}
+# The build directory of the program this script builds and runs (test_ring).
+# The plans are made as with the default one, so that their `next:` commands
+# read the same under BUILD=build-clang (one check below gives BUILD itself).
+OWN_BUILD=${BUILD:-build}
+BUILD=build
 T=$(mktemp -d "${TMPDIR:-/tmp}/breadmix-selftest.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 unset FILES BASE UI SMOKE_LIST FIREFOX
@@ -48,8 +52,12 @@ expect src/server/export_routes.c "module export: test_export test_export_server
 expect src/export/export_mp3.c    "module export: test_export test_export_server" "ALL TESTS"
 expect include/breadmix/bm_export.h "test_export_server" "ALL TESTS"
 expect src/render/render.c        "module render" "ALL TESTS"
-expect src/fx/limiter.c           "module fx: test_fx test_fx_dynamics test_fx_filter test_fx_limiter" "ALL TESTS"
-expect include/breadmix/bm_fx.h   "module fx: test_fx" "ALL TESTS"
+# (bm_model.h includes bm_fx.h, so the fx module also reaches every program
+# that includes the model: the effects' own programs must be among them)
+expect src/fx/limiter.c           "module fx: " "ALL TESTS"
+expect src/fx/limiter.c           " test_fx test_fx_dynamics test_fx_filter test_fx_limiter "
+expect include/breadmix/bm_fx.h   "module fx: " "ALL TESTS"
+expect include/breadmix/bm_fx.h   " test_fx "
 expect tests/test_fx_util.h       "test_fx_dynamics"
 expect src/render/render.c        "test_export_server"
 expect src/arrange/peaks.c        "browser test: arrange.mjs"
@@ -268,10 +276,10 @@ case $out in *"next:  make check BASE=$mb BUILD=$T/b
 [ $rc -eq 2 ] && [ ! -e "$T/pwned4" ] && ok || bad "BASE with shell syntax: exit $rc"
 
 echo "== failures reach the exit status"
-make --no-print-directory -s BUILD="$BUILD" "$BUILD/tests/test_ring" >/dev/null || bad "cannot build test_ring"
-"$BUILD/tests/test_ring" wrap two_threads >/dev/null 2>&1; rc=$?
+make --no-print-directory -s BUILD="$OWN_BUILD" "$OWN_BUILD/tests/test_ring" >/dev/null || bad "cannot build test_ring"
+"$OWN_BUILD/tests/test_ring" wrap two_threads >/dev/null 2>&1; rc=$?
 [ $rc -eq 0 ] && ok || bad "test_ring with two filters exits $rc"
-"$BUILD/tests/test_ring" wrap no_such_case >/dev/null 2>&1; rc=$?
+"$OWN_BUILD/tests/test_ring" wrap no_such_case >/dev/null 2>&1; rc=$?
 [ $rc -eq 2 ] && ok || bad "a filter that matches nothing should exit 2, exits $rc"
 
 smoke_with() {  # list text -> exit status of check.sh smoke; output in $T/out

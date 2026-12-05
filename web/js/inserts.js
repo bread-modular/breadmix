@@ -50,6 +50,9 @@ const GLYPH = {
 const DEFAULT_GLYPH = "M4 13H44M12 7V19M24 7V19M36 7V19";
 
 const stripKey = (t, id) => `${t}:${t === "master" ? 0 : id}`;
+// The side-chain of a slot in `state`: { on, track } (missing: off, none).
+const sideChainOf = (x) => ({ on: x?.sidechain?.on === true, track: Number.isInteger(x?.sidechain?.track) ? x.sidechain.track : 0 });
+const keyName = (store, id) => (id ? store.track(id)?.name ?? "a removed track" : "no track");
 // A state arrives up to 30 times a second while a knob turns: the DOM only where something differs.
 const setAttr = (n, a, v) => { v = String(v); if (n.getAttribute(a) !== v) n.setAttribute(a, v); };
 
@@ -93,8 +96,11 @@ class StripSlots {
       s.root.classList.toggle("free", !type);
       s.root.classList.toggle("byp", !!x?.bypass);
       s.root.classList.toggle("unknown", !!type && !desc);
+      const key = kind !== "track" && desc?.sidechain ? sideChainOf(x) : null;
+      s.root.classList.toggle("keyed", !!key?.on);
       const sum = desc ? summary(desc, x.params) : "";
-      const help = type ? `${who}, insert ${i + 1}: ${label}${x.bypass ? " (bypassed)" : ""}${sum ? `: ${sum}` : ""}. Click to edit` : `${who}, insert ${i + 1}: empty. Click to choose an effect`;
+      const keyed = key?.on ? `, keyed by ${keyName(store, key.track)}` : "";
+      const help = type ? `${who}, insert ${i + 1}: ${label}${x.bypass ? " (bypassed)" : ""}${keyed}${sum ? `: ${sum}` : ""}. Click to edit` : `${who}, insert ${i + 1}: empty. Click to choose an effect`;
       setTitle(s.open, help);
       setAttr(s.open, "aria-label", help);
       if (s.pwr) {
@@ -131,6 +137,7 @@ export class Inserts {
     this.parts = [];                              // views bound to the store, unbound when the body is built again
     this.charts = [];
     this.dims = [];                               // [node, () => off]: controls that do nothing just now
+    this.updaters = [];                           // parts that follow every `state` (the side-chain)
     this.observers = [];
     this.sig = "";
     this.gen = 0;                                 // counts hello messages: the effects may be others
@@ -285,6 +292,7 @@ export class Inserts {
     const sig = `${t}:${id}:${slot}:${type}:${this.choosing}:${this.gen}:${this.root.classList.contains("narrow")}`;
     if (sig !== this.built) { this.built = sig; this.#build(x); }
     this.#header(x);
+    for (const u of this.updaters) u(x);
   }
 
   #header(x) {
@@ -315,6 +323,7 @@ export class Inserts {
     this.observers = [];
     this.charts = [];
     this.dims = [];
+    this.updaters = [];
     this.keys = [];
     this.sig = "";
   }
@@ -485,6 +494,52 @@ export class Inserts {
   rest(desc, used, title = "More") {
     const left = desc.params.filter((p) => !used.has(p));
     return left.length ? card(title, knobs(...left.map((p) => this.ctl(p)))) : null;
+  }
+
+  // The external side-chain of a compressor on a bus or the master: a switch (its detector listens
+  // to a track instead of to the slot's own input) and the track.  Picking a track switches it on;
+  // the switch off keeps the track for next time.  What the daemon has is shown after each `state`.
+  sideChain() {
+    const { app } = this, { t, id, slot } = this.sel, who = `${app.store.stripName(this.sel)} insert ${slot + 1}`;
+    const sw = btn("tg sc", "EXTERNAL", () => send({ on: !cur().on }), "");
+    const pick = el("select", "vsel scsrc"), hint = el("div", "info schint");
+    pick.setAttribute("aria-label", `${who}: side-chain source`);
+    pick.title = "The track the detector listens to, after its own inserts and before its fader: it is not heard through here";
+    sw.setAttribute("aria-label", `${who}: external side-chain`);
+    const cur = () => sideChainOf(app.store.insert(t, id, slot));
+    let busy = false, list = "";
+    const send = async (change) => {
+      if (busy) return;
+      busy = true;
+      const now = cur(), on = change.on ?? now.on, track = change.track ?? now.track;
+      await app.run("insert_sidechain", { strip: t, id, slot, on, track }, "Side-chain");
+      busy = false;
+      show(app.store.insert(t, id, slot));
+    };
+    pick.addEventListener("change", () => { const track = Number(pick.value); send({ track, on: track ? true : cur().on }); });
+    const show = (x) => {
+      if (!x || !sw.isConnected) return;
+      const k = sideChainOf(x), tracks = app.store.state?.tracks ?? [], gone = k.track && !tracks.some((tr) => tr.id === k.track);
+      const sig = `${tracks.map((tr) => `${tr.id}=${tr.name}`).join("|")}|${gone ? k.track : ""}`;
+      if (sig !== list) {
+        list = sig;
+        const opts = [new Option("Choose a track…", "0"), ...tracks.map((tr) => new Option(tr.name, String(tr.id)))];
+        if (gone) opts.push(new Option("A removed track", String(k.track)));
+        pick.replaceChildren(...opts);
+      }
+      if (pick.value !== String(k.track)) pick.value = String(k.track);
+      sw.classList.toggle("on", k.on);
+      setAttr(sw, "aria-pressed", k.on);
+      setText(sw, k.on ? "EXTERNAL" : "SELF");
+      setTitle(sw, k.on ? "The detector listens to the track below: click to let it listen to its own input" : "The detector listens to its own input: click to key it by the track below");
+      setText(hint, !k.on ? "Off: compresses by its own input." : !k.track ? "Choose the track that keys it." : gone ? "Its track was removed: it hears silence and does not compress." : `Ducks by ${keyName(app.store, k.track)}: heard only by the detector, before its fader.`);
+      hint.classList.toggle("warn", k.on && (!k.track || gone));
+    };
+    this.updaters.push(show);
+    const box = card("Side-chain", this.labelled("Key", sw), this.labelled("Source", pick), hint);
+    box.classList.add("sccard");
+    queueMicrotask(() => show(app.store.insert(t, id, slot)));
+    return box;
   }
 
   // A graph that fills its box and is drawn again when the box or a value changes.
@@ -782,8 +837,10 @@ function viewComp(ed, desc) {
     knobs(ed.knob(r.thr, "Threshold"), r.ratio.kind === "enum" && r.ratio.options.length <= 6 ? null : ed.knob(r.ratio, "Ratio"), r.att && ed.ctl(r.att, "Attack"), relKnob, r.auto && ed.ctl(r.auto, "Auto release"), r.makeup && ed.knob(r.makeup, "Make-up")));
   const more = [r.mix, r.range, r.knee, r.sc_hp, r.clip, r.on].filter(Boolean);
   const character = more.length ? card("Character", knobs(...more.map((p) => ed.ctl(p, p === r.mix ? (p.id === "wet" ? "Dry / wet" : "Mix") : p === r.sc_hp ? "SC high pass" : shortLabel(p.label))))) : null;
+  // a track cannot be keyed (the daemon keys buses and the master only)
+  const side = desc.sidechain && ed.sel.t !== "track" ? ed.sideChain() : null;
   ed.body.append(curve.box, col("grow", hist.box, env?.box, legend(levelKeys(ed))),
-    col("fixed", main, character, ed.rest(desc, used)));
+    col("fixed", main, side, character, ed.rest(desc, used)));
 }
 
 // Limiter: its static curve against the ceiling, the release as a shape, the strip's real levels,
