@@ -155,7 +155,7 @@ export class MockServer {
       this.clients.add(sock);
       sock.onopen?.({});
       this.#send(sock, {
-        op: "hello", proto: PROTO, version: "mock", client: sock.id, limits: { ...DEFAULT_LIMITS }, sessions_root: this.root, fx: copy(FX),
+        op: "hello", proto: PROTO, version: "mock", client: sock.id, limits: { ...DEFAULT_LIMITS }, sessions_root: this.root, fx: copy(FX), insert_meter: 1,
       });
       this.#sendAll(sock);
     }, 20);
@@ -179,6 +179,10 @@ export class MockServer {
 
   #send(sock, m) { const text = JSON.stringify(m); setTimeout(() => { if (sock.readyState === 1) sock.onmessage?.({ data: text }); }, 1); }
   #broadcast(m, except) { for (const c of this.clients) if (c !== except) this.#send(c, m); }
+  // Tests supply measured-data fixtures explicitly. The mock never invents insert GR from strip levels.
+  insertMeter(sample) {
+    for (const sock of this.clients) if (sock.insertWatch) this.#send(sock, { op: "insert.meter", ...sock.insertWatch, ...sample });
+  }
   #sendAll(sock) {
     this.#send(sock, this.state);
     this.#send(sock, this.#transport());
@@ -528,6 +532,7 @@ export class MockServer {
   }
 
   ops = {
+    "insert.watch": ({ seq, strip, id, slot }, sock) => { sock.insertWatch = strip === null ? null : { seq, strip, id, slot }; },
     "ping": (m, c) => { this.#send(c, { op: "pong", t: m.t }); },
     "insert_set": (m) => {
       const [s, i] = this.#slot(m);

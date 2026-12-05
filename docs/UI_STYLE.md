@@ -596,14 +596,14 @@ shown in the editor has the reference's selected look (`--accent` border,
 radius 8, margin `0 12px 10px`, `clamp(240px, 38vh, 400px)` high; its upper
 edge is a grip for the height (kept in the browser; double-click: back to
 the default). The mixer above it scrolls when the strips need more room. The
-header (`.dhead`): the strip and slot in the reference's `.dpath`, a `.seg`
-of the strip's four slots (a dot marks a full one), the effect's name
-(`.dname`) and what it does (`.dhint`), then ON / BYPASSED (a `.tg`, amber
-on, `--critical` bypassed), Replace… and Remove (`.mini`), and a close
-button. Esc closes it; Tab goes round its controls. Below 760 px of width or
-560 px of height it covers the mixer under the transport bar, with a back
-arrow, and its graphs stand above its controls and scroll, as the
-reference's phone layout.
+header (`.dhead`) starts with **Bypass**: a pressed toggle means the insert is
+bypassed, not enabled. The strip, slot, effect name and actions follow it. Esc
+closes the editor; Tab goes round its visible controls. Below 760 px of width
+or 560 px of height it covers the mixer under the transport bar, with a way
+back. Neither layout scrolls. Wide/tall panels pin the graphs beside named
+settings pages; compact panels put the graphs in the same page picker as the
+settings. Hidden pages cannot receive focus. Controls stay in place when new
+live frames arrive.
 
 **An empty slot** shows the effects as cards of 200 px (a small amber glyph,
 the name, a line about it); arrow keys move between them, a click or Enter
@@ -616,19 +616,20 @@ switches, `.seg` choices, `.chart` graphs with title and read-out):
 - *filter*: the response, 10 Hz to 20 kHz, with an L and an H point to drag
   (left / right = frequency, up / down or the wheel = resonance, double-click
   = that cut on / off); a card per cut.
-- *glue*, *compressor* (and any effect with a threshold and a ratio): the
-  static curve in → out (below 100 % mix with the dry signal mixed in, the
-  compressed path dashed), the attack / release shape, then the settings.
-- *limiter*: the curve against its ceiling (a `--critical` dashed line), the
-  release shape (auto: the two stages), the settings.
-- *multiband*: the three bands over frequency (their split points drag
-  sideways, a band drags up and down for its gain), a row of knobs per band.
-- anything else: its settings as knobs, switches and choices in cards.
+- *glue* and *compressor*: transfer curve (with the wet-only path dashed
+  below 100% Mix), measured input/output point and detector readout, a 10 s
+  gain-reduction history, and a timing preview. Side-chain is a settings page
+  when the selected strip supports it.
+- *limiter*: 10 s of pre/post-insert levels and reduction, a ceiling line, and a
+  separate release preview (Auto: 30 ms fast and 1 s slow time constants).
+- *multiband*: three bands over frequency (split points drag sideways; bands
+  drag vertically for gain), with crossover, per-band and timing pages.
+- anything else: its settings as knobs, switches and choices in pages.
 
-Graphs are drawn from the settings. The only measured thing is the strip's
-level over the last ten seconds (a track's input before the inserts in
-`--text-muted`, the output after the fader in `--level`), from the meter
-frames: the daemon sends no gain-reduction meter, so none is drawn.
+Transfer and timing previews use the settings. Live plots use only measured
+selected-insert telemetry ([protocol section 5.9](PROTOCOL.md#59-inserts)); wet
+GR is not the difference between the input and output levels. Old daemons
+without the feature flag show the previews but no live GR or working point.
 
 The learn bar and the toasts move up above the editor. In TAKE the inserts
 stay editable: they belong to the mixer, live and in every take alike.
