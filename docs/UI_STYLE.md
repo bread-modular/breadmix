@@ -600,10 +600,8 @@ header (`.dhead`) starts with **Bypass**: a pressed toggle means the insert is
 bypassed, not enabled. The strip, compact slot chooser, Add button, effect name and actions follow it. Esc
 closes the editor; Tab goes round its visible controls. Below 760 px of width
 or 560 px of height it covers the mixer under the transport bar, with a way
-back. Neither layout scrolls. Wide/tall panels pin the graphs beside named
-settings pages; compact panels put the graphs in the same page picker as the
-settings. Hidden pages cannot receive focus. Controls stay in place when new
-live frames arrive.
+back. Neither layout scrolls. Master views show the controls beside their graphs, or below them on a phone. No settings
+pager. See the [render comparison](notes/master-views/README.md).
 
 **An empty slot** shows the effects as cards of 200 px (a small amber glyph,
 the name, a line about it); arrow keys move between them, a click or Enter
@@ -616,14 +614,14 @@ switches, `.seg` choices, `.chart` graphs with title and read-out):
 - *filter*: the response, 10 Hz to 20 kHz, with an L and an H point to drag
   (left / right = frequency, up / down or the wheel = resonance, double-click
   = that cut on / off); a card per cut.
-- *glue* and *compressor*: transfer curve (with the wet-only path dashed
-  below 100% Mix), measured input/output point and detector readout, a 10 s
-  gain-reduction history, and a timing preview. Side-chain is a settings page
-  when the selected strip supports it.
+- *glue* and *compressor*: transfer curve with measured input/output point and
+  a timing preview; glue has a GR needle, compressor a 10 s filled level/GR history.
+  Side-chain controls sit with the settings on buses and master.
 - *limiter*: 10 s of pre/post-insert levels and reduction, a ceiling line, and a
   separate release preview (Auto: 30 ms fast and 1 s slow time constants).
 - *multiband*: three bands over frequency (split points drag sideways; bands
-  drag vertically for gain), with crossover, per-band and timing pages.
+  drag vertically for gain). Desktop has three band rows; portrait phones have
+  three band tabs. The selected band exposes the **shared** Kick/Self source.
 - anything else: its settings as knobs, switches and choices in pages.
 
 Transfer and timing previews use the settings. Live plots use only measured

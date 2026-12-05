@@ -91,7 +91,13 @@ export class Firefox {
   // Real input.  at: a selector or [x, y]
   async point(at) {
     if (Array.isArray(at)) return at;
-    const p = await this.eval(`(() => { const r = document.querySelector(${JSON.stringify(at)})?.getBoundingClientRect(); return r && [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`);
+    const p = await this.eval(`(() => { const n = document.querySelector(${JSON.stringify(at)}); if (!n) return null;
+      let r = n.getBoundingClientRect();
+      if (n.closest("#mixer") && !n.contains(document.elementFromPoint(r.x+r.width/2, r.y+r.height/2))) {
+        n.scrollIntoView({block:"nearest", inline:"center", behavior:"instant"});
+        r = n.getBoundingClientRect();
+      }
+      return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`);
     if (!p) throw new Error(`no element ${at}`);
     return p;
   }

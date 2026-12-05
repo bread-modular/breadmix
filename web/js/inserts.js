@@ -8,19 +8,17 @@
 // every 30 ms, and two pages stay in step. Static curves show settings; only the selected
 // insert telemetry can drive the live histories, working point and gain-reduction readout.
 
-import {
-  BANDS, ROLES, blendDb, compGr, cutDb, envelope, fText, findBand, fmtValue, fxSpec, lr4, numberOf, shortLabel,
-  ratioText, roles, secondsOf, slopeOf, snap, summary,
-} from "./fx.js";
+import { fmtValue, fxSpec, ratioText, shortLabel, snap, summary } from "./fx.js";
+import { masterView } from "./master-views.js";
 import { InsertSlotChooser, insertPositions } from "./insert-slots.js";
-import { clamp, minus } from "./levels.js";
+import { clamp } from "./levels.js";
 import { fxKey } from "./protocol.js";
 import { $, btn, confirmBox, el, setText, setTitle } from "./ui.js";
 
 const HISTORY_MS = 10000;
 const NO_FRAMES_MS = 250;
 const MIN_EDITOR_PX = 235;
-const METERED = new Set(["limiter", "compressor", "glue"]);
+const METERED = new Set(["limiter", "compressor", "glue", "multiband", "filter"]);
 
 const SVG = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs, parent) {
@@ -29,12 +27,6 @@ function svgEl(tag, attrs, parent) {
   parent?.append(n);
   return n;
 }
-const path = (pts) => pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join("");
-const LOG_F0 = Math.log10(10), LOG_F1 = Math.log10(20000);
-const fX = (ch, f, l, r) => l + ((Math.log10(f) - LOG_F0) / (LOG_F1 - LOG_F0)) * (ch.w - l - r);
-const xF = (ch, x, l, r) => Math.pow(10, LOG_F0 + ((x - l) / (ch.w - l - r)) * (LOG_F1 - LOG_F0));
-const dbText = (v) => (v <= -100 ? "−∞" : minus(v.toFixed(1)));
-
 // What each effect is for, under its name in the list to choose from.
 const ABOUT = {
   filter: "Low cut and high cut, 12 to 48 dB/oct",
@@ -371,7 +363,7 @@ export class Inserts {
   }
 
   #focusInside() {
-    requestAnimationFrame(() => (this.body.querySelector(".fxpick:not(:disabled), .fxpage:not([hidden]) [role=slider], .fxpage:not([hidden]) button:not(:disabled)") || this.closer).focus({ preventScroll: true }));
+    requestAnimationFrame(() => (this.body.querySelector(".fxpick:not(:disabled), .master-view [role=slider], .fxpage:not([hidden]) [role=slider], .fxpage:not([hidden]) button:not(:disabled)") || this.closer).focus({ preventScroll: true }));
   }
 
   // A new `hello`: the effects may be others.
@@ -403,12 +395,14 @@ export class Inserts {
     if (m.active === false) { this.resetHistory(); return; }
     if (m.active !== true || m.type !== x.type || !Number.isSafeInteger(m.frame) || m.frame < 0 ||
         !Number.isInteger(m.rate) || m.rate <= 0 || !Number.isSafeInteger(m.stream) ||
-        ![m.input_db, m.output_db, m.detector_db, m.gr_db].every(Number.isFinite) || m.gr_db < 0) return;
+        ![m.input_db, m.output_db].every(Number.isFinite) ||
+        (m.type !== "filter" && (![m.detector_db, m.gr_db].every(Number.isFinite) || m.gr_db < 0)) ||
+        (m.type === "multiband" && ![m.gr_lo,m.gr_mid,m.gr_hi].every(v => Number.isFinite(v) && v >= 0))) return;
     const last = this.lastFrame, at = performance.now();
     if (last?.stream === m.stream && last.rate === m.rate && m.frame <= last.frame) return;
     if (last && (at - last.at > NO_FRAMES_MS || last.stream !== m.stream || last.rate !== m.rate)) this.resetHistory();
     this.recordFrame({ at, frame: m.frame, rate: m.rate, stream: m.stream, ms: 1000 * m.frame / m.rate,
-      input: m.input_db, output: m.output_db, detector: m.detector_db, gr: m.gr_db });
+      input: m.input_db, output: m.output_db, detector: m.detector_db, gr: m.gr_db, gr_lo: m.gr_lo, gr_mid: m.gr_mid, gr_hi: m.gr_hi });
   }
 
   // A new `state` (the strips have updated their slots themselves): the editor.
@@ -423,7 +417,7 @@ export class Inserts {
     if (!this.isOpen) return;
     const { store } = this.app, { t, id, slot } = this.sel, x = store.insert(t, id, slot), type = x?.type ?? "";
     if (!type) this.choosing = false;
-    const sig = `${t}:${id}:${slot}:${type}:${this.choosing}:${this.gen}`;
+    const sig = `${t}:${id}:${slot}:${type}:${this.choosing}:${this.gen}:${this.root.clientWidth < 800}`;
     if (sig !== this.built) { this.built = sig; this.#build(x); }
     this.#header(x);
     this.#watch();
@@ -478,8 +472,12 @@ export class Inserts {
           this.choosing ? "Keep this effect" : "Put another effect in this slot: this one's settings are lost"),
         btn("mini danger", "Remove", () => this.#remove(), "Take the effect out of this slot"));
     }
+    const master = !!desc && !this.choosing && MASTER.has(x.type);
+    this.body.classList.toggle("master-view", master);
+    this.body.dataset.type = this.type;
     if (!x || this.choosing) this.#chooser(x);
     else if (!desc) this.body.append(el("div", "pempty", `This breadmixd does not describe the effect "${x.type}" any more. Replace or remove it.`));
+    else if (master) masterView(this, desc, viewGeneric);
     else (VIEWS[x.type] ?? viewGeneric)(this, desc);
     this.sig = "";
     if (had && !this.root.contains(document.activeElement)) this.#focusInside();
@@ -548,13 +546,13 @@ export class Inserts {
   #label(p) { return `${this.app.store.stripName(this.sel)} ${this.desc.label} ${p.label}`; }
 
   // A panel knob: name (click = its default), arc, value (click to type one).
-  knob(p, label = shortLabel(p.label)) {
+  knob(p, label = shortLabel(p.label), format) {
     const { controls } = this.app, key = this.key(p), s = fxSpec(p, this.type), k = controls.knob(key, this.#label(p), s);
     const box = el("div", "kn"), name = btn("klabel", label, () => this.set(p, p.def), `${p.label}: click for ${s.word}`), value = btn("kvalue", "");
     this.parts.push(k.view);
     value.title = "Click to type a value";
     value.setAttribute("aria-label", `${p.label}: type a value`);
-    const view = controls.bind(key, null, { plain: true, show: (v) => setText(value, s.text(v)) });
+    const view = controls.bind(key, null, { plain: true, show: (v) => setText(value, format ? format(v) : s.text(v)) });
     this.parts.push(view);
     value.addEventListener("click", () => {
       const input = el("input", "kinput");
@@ -633,7 +631,6 @@ export class Inserts {
     return pages;
   }
 
-  rest(desc, used, title = "More") { return this.controlPages(title, desc.params.filter((p) => !used.has(p))); }
 
   // Wide/tall panels keep all plots in sight while settings are paged. Compact panels page
   // through the plots and settings in the same navigator; hidden panels cannot receive focus.
@@ -743,6 +740,44 @@ export class Inserts {
     return box;
   }
 
+  // The selected band's detector controls one slot-wide tap (§5.9). Track inserts
+  // have no external tap. Keep a removed key rather than silently substituting one.
+  bandSource() {
+    const { app, sel: { t, id, slot } } = this, box = el("div", "band-source"), seg = el("div", "seg");
+    const pick = el("select", "vsel band-key"), ext = btn("", "Kick", () => send(true)), self = btn("", "Self", () => send(false));
+    pick.setAttribute("aria-label", "External key track (all bands)");
+    box.title = "Detector source for all three bands";
+    seg.append(ext, self); box.append(seg);
+    const supported = t !== "track" && this.desc.sidechain;
+    if (supported) box.append(pick);
+    let busy = false, signature;
+    const current = () => sideChainOf(app.store.insert(t,id,slot));
+    const show = () => {
+      const k = current(), tracks = app.store.state?.tracks ?? [];
+      const options = JSON.stringify(tracks.map(tr => [tr.id,tr.name])) + ":" + k.track;
+      if (signature !== options) {
+        signature = options;
+        pick.replaceChildren(new Option("Key track…", "0"), ...tracks.map(tr => new Option(tr.name,String(tr.id))));
+        if (k.track && !app.store.track(k.track)) pick.add(new Option("Removed track", String(k.track)));
+        pick.value = String(k.track || tracks.find(tr => /^kick$/i.test(tr.name))?.id || 0);
+      }
+      ext.disabled = !supported || busy || !Number(pick.value); self.disabled = !supported || busy;
+      pick.disabled = busy;
+      for (const [button, on] of [[ext,k.on],[self,!k.on]]) {
+        button.classList.toggle("sel", on); setAttr(button,"aria-pressed",on);
+      }
+    };
+    const send = async on => {
+      if (busy || !supported) return;
+      const track = on ? Number(pick.value) : current().track;
+      busy = true; show();
+      try { await app.run("insert_sidechain", { strip:t,id,slot,on,track }, "Detector source"); }
+      finally { busy = false; signature = null; show(); }
+    };
+    pick.onchange = () => send(!!Number(pick.value));
+    this.updaters.push(show); show(); return box;
+  }
+
   // A graph that fills its box and is drawn again when the box or a value changes.
   chart(cls, title, draw, { live = false } = {}) {
     const box = el("div", `chart ${cls}`), svg = svgEl("svg", { role: "img", "aria-label": title }, box), readout = el("div", "readout");
@@ -806,47 +841,6 @@ export class Inserts {
     this.liveDirty = true;
   }
 
-  historyChart({ ceiling = null } = {}) {
-    const isLimiter = !!ceiling;
-    return this.chart("grow fxhistory", isLimiter ? "Level & reduction · 10 s" : "Gain reduction · 10 s", (ch) => {
-      const L = 30, R = isLimiter ? 30 : 12, T = 31, B = 18;
-      const width = ch.w - L - R, height = ch.h - T - B;
-      const x = (ms) => L + (ms / HISTORY_MS + 1) * width;
-      const level = (db) => T + ((6 - clamp(db ?? -60, -60, 6)) / 66) * height;
-      const reduction = (db) => T + (clamp(db, 0, 36) / 36) * height;
-      for (const t of [-10, -5, 0]) {
-        const xx = x(t * 1000);
-        svgEl("line", { class: "gl", x1: xx, x2: xx, y1: T, y2: ch.h - B }, ch.svg);
-        svgEl("text", { class: "ax", x: xx, y: ch.h - 4, "text-anchor": "middle" }, ch.svg).textContent = t ? `${minus(String(t))} s` : "0";
-      }
-      const grid = (dbs, y, side) => dbs.forEach((d) => {
-        svgEl("line", { class: d === 0 ? "gl0" : "gl", x1: L, x2: ch.w - R, y1: y(d), y2: y(d) }, ch.svg);
-        svgEl("text", { class: "ax", x: side ? ch.w - R + 4 : L - 4, y: y(d) + 3, "text-anchor": side ? "start" : "end" }, ch.svg).textContent = minus(String(d));
-      });
-      if (isLimiter) {
-        grid([0, -18, -36, -54], level, false);
-        const y = level(ceiling());
-        svgEl("line", { class: "ceil", x1: L, x2: ch.w - R, y1: y, y2: y }, ch.svg);
-      }
-      grid([0, 12, 24, 36], reduction, isLimiter);
-      const newest = this.lastFrame?.ms ?? 0, data = this.history;
-      const plot = (key, y, cls) => {
-        let d = "", last = -Infinity;
-        for (const p of data) {
-          const v = p[key];
-          if (v === undefined || (v === null && key === "gr")) { last = -Infinity; continue; }
-          d += `${p.ms - last > NO_FRAMES_MS ? "M" : "L"}${x(p.ms - newest).toFixed(1)} ${y(v).toFixed(1)}`;
-          last = p.ms;
-        }
-        if (d.includes("L")) svgEl("path", { d, class: cls }, ch.svg);
-      };
-      if (isLimiter) { plot("input", level, "hin"); plot("output", level, "hout"); }
-      plot("gr", reduction, "hgr");
-      const cur = this.currentFrame();
-      setText(ch.readout, cur ? `GR ${cur.gr.toFixed(1)} dB` : this.bypassed() ? "Bypassed" : "GR —");
-    }, { live: true });
-  }
-
 }
 
 // ---- small builders
@@ -858,326 +852,6 @@ function card(title, ...children) {
   return c;
 }
 const knobs = (...nodes) => { const k = el("div", "knobs"); k.append(...nodes.filter(Boolean)); return k; };
-const plotPane = (...nodes) => { const c = el("div", "fxplot"); c.append(...nodes.filter(Boolean)); return c; };
-function legend(items) {
-  const box = el("div", "legend");
-  for (const [cls, text] of items) { const it = el("span"), sw = el("i", cls); it.append(sw, text); box.append(it); }
-  return box;
-}
-
-// Frequency grid (10 Hz .. 20 kHz) and dB grid.
-function freqGrid(ch, L, R, T, B, dbs, y) {
-  for (const f of (ch.w < 320 ? [20, 100, 500, 2000, 10000] : [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000])) {
-    const x = fX(ch, f, L, R);
-    svgEl("line", { class: "gl", x1: x, x2: x, y1: T, y2: ch.h - B }, ch.svg);
-    svgEl("text", { class: "ax", x, y: ch.h - 5, "text-anchor": "middle" }, ch.svg).textContent = f >= 1000 ? `${f / 1000}k` : f;
-  }
-  for (const d of dbs) {
-    svgEl("line", { class: d === 0 ? "gl0" : "gl", x1: L, x2: ch.w - R, y1: y(d), y2: y(d) }, ch.svg);
-    svgEl("text", { class: "ax", x: L - 4, y: y(d) + 3, "text-anchor": "end" }, ch.svg).textContent = minus(String(d));
-  }
-}
-
-// Transfer curve: input level -> output level, the 1:1 line dashed, the threshold marked.
-function transferDraw(ch, out, { thr, wet, point } = {}) {
-  const L = 34, R = 12, T = 31, B = 20, lo = -60, hi = 12;
-  const x = (d) => L + ((clamp(d, lo, hi) - lo) / (hi - lo)) * (ch.w - L - R);
-  const y = (d) => T + ((hi - clamp(d, lo, hi)) / (hi - lo)) * (ch.h - T - B);
-  const ticks = ch.h < 130 ? [0, -30, -60] : [0, -15, -30, -45, -60];
-  for (const d of ticks) {
-    svgEl("line", { class: d === 0 ? "gl0" : "gl", x1: x(lo), x2: x(hi), y1: y(d), y2: y(d) }, ch.svg);
-    svgEl("line", { class: d === 0 ? "gl0" : "gl", x1: x(d), x2: x(d), y1: y(lo), y2: y(hi) }, ch.svg);
-    svgEl("text", { class: "ax", x: L - 4, y: y(d) + 3, "text-anchor": "end" }, ch.svg).textContent = minus(String(d));
-    svgEl("text", { class: "ax", x: x(d), y: y(lo) + 13, "text-anchor": "middle" }, ch.svg).textContent = minus(String(d));
-  }
-  svgEl("line", { x1: x(lo), y1: y(lo), x2: x(hi), y2: y(hi), class: "unity" }, ch.svg);
-  svgEl("line", { x1: x(thr), x2: x(thr), y1: y(lo), y2: y(hi), class: "mark" }, ch.svg);
-  const pts = (f) => Array.from({ length: 145 }, (_, i) => [x(lo + i / 2), y(f(lo + i / 2))]);
-  if (wet) svgEl("path", { d: path(pts(wet)), class: "cv2" }, ch.svg);
-  svgEl("path", { d: path(pts(out)), class: "cv" }, ch.svg);
-  if (point) svgEl("circle", { cx: x(point.input), cy: y(point.output), r: 5, class: "working-point" }, ch.svg);
-}
-
-// A settings preview, not a live meter. Timing labels are time constants, not time to zero.
-function envelopeDraw(ch, att, rel, label, slow = null) {
-  const L = 12, R = 12, T = 31, B = 18, total = 1.6, burst = 0.4, depth = 10;
-  const x = (t) => L + (t / total) * (ch.w - L - R), y = (gr) => T + (gr / (depth * 1.1)) * (ch.h - T - B);
-  svgEl("line", { class: "gl0", x1: L, x2: ch.w - R, y1: y(0), y2: y(0) }, ch.svg);
-  svgEl("rect", { x: x(0.05), y: ch.h - 10, width: x(0.05 + burst) - x(0.05), height: 4, rx: 2, class: "burst" }, ch.svg);
-  svgEl("text", { class: "ax", x: x(0.05 + burst) + 6, y: ch.h - 5 }, ch.svg).textContent = "Test burst";
-  svgEl("text", { class: "ax", x: ch.w - R, y: ch.h - 5, "text-anchor": "end" }, ch.svg).textContent = `${total} s`;
-  const points = envelope(att, rel, { total, burst, depth, slow }).filter((_, i) => i % 4 === 0).map(([t, g]) => [x(t), y(g)]);
-  svgEl("path", { d: `${path(points)}L${x(total)} ${y(0)}L${x(0)} ${y(0)}Z`, class: "cvfill" }, ch.svg);
-  svgEl("path", { d: path(points), class: "cv thin" }, ch.svg);
-  ch.readout.textContent = label;
-}
-
-function releaseDraw(ch, release, auto) {
-  const L = 30, R = 12, T = 31, B = 18, span = auto ? 1.5 : 4 * release;
-  const x = (t) => L + t / span * (ch.w - L - R), y = (gr) => T + gr / 10 * (ch.h - T - B);
-  for (const d of [0, 5, 10]) {
-    svgEl("line", { class: "gl", x1: L, x2: ch.w - R, y1: y(d), y2: y(d) }, ch.svg);
-    svgEl("text", { class: "ax", x: L - 4, y: y(d) + 3, "text-anchor": "end" }, ch.svg).textContent = d;
-  }
-  const decay = (tau, cls) => {
-    // Native release smooths linear gain toward unity; show its remaining attenuation in dB.
-    const startGain = 10 ** (-10 / 20);
-    const points = Array.from({ length: 181 }, (_, i) => {
-      const t = span * i / 180;
-      return [x(t), y(-20 * Math.log10(1 - (1 - startGain) * Math.exp(-t / tau)))];
-    });
-    svgEl("path", { d: path(points), class: cls }, ch.svg);
-  };
-  if (auto) decay(1, "cv2");
-  decay(auto ? 0.03 : release, "cv thin");
-  svgEl("text", { class: "ax", x: L, y: ch.h - 5 }, ch.svg).textContent = "0";
-  svgEl("text", { class: "ax", x: ch.w - R, y: ch.h - 5, "text-anchor": "end" }, ch.svg).textContent = span >= 1 ? `${+span.toFixed(2)} s` : `${Math.round(span * 1000)} ms`;
-}
-
-// ---- the views of the effects
-
-// Filter: the response with a point per cut to drag (left / right = frequency, up / down or the
-// wheel = resonance, double-click = that cut on / off), and the two cuts' settings.
-function viewFilter(ed, desc) {
-  const r = roles(desc, ROLES.filter), names = { lc: "Low cut", hc: "High cut" };
-  const cuts = ["lc", "hc"].filter((c) => r[`${c}_f`]);
-  if (!cuts.length) return viewGeneric(ed, desc);
-  const fs = () => ed.app.store.state?.engine.sample_rate || 48000;
-  const q = (c, k) => r[`${c}_${k}`];
-  const qOf = (c) => (q(c, "q") ? ed.value(q(c, "q")) : Math.SQRT1_2);
-  const active = (c) => ed.on(r.on) && ed.on(q(c, "on"));
-  const curve = (c, f) => cutDb(c, ed.value(q(c, "f")), slopeOf(q(c, "slope"), ed.value(q(c, "slope"))), qOf(c), f, fs());
-  let selCut = cuts[0], drag = null, hover = null;
-  const L = 32, R = 10, T = 31, B = 18, LO = -36, HI = 24;
-  const graph = ed.chart("grow", "Response", (ch) => {
-    const y = (d) => T + ((HI - clamp(d, LO, HI)) / (HI - LO)) * (ch.h - T - B);
-    freqGrid(ch, L, R, T, B, [18, 12, 6, 0, -12, -24], y);
-    const on = ed.on(r.on), pts = [];
-    for (let x = L; x <= ch.w - R; x += 2) { const f = xF(ch, x, L, R); pts.push([x, y(cuts.reduce((d, c) => (active(c) ? d + curve(c, f) : d), 0))]); }
-    svgEl("path", { d: `${path(pts)}L${ch.w - R} ${ch.h - B}L${L} ${ch.h - B}Z`, class: on ? "cvfill" : "cvfill dim" }, ch.svg);
-    svgEl("path", { d: path(pts), class: on ? "cv" : "cv off" }, ch.svg);
-    ch.dots = {};
-    for (const c of cuts) {
-      const f = ed.value(q(c, "f")), x = fX(ch, f, L, R), yy = y(curve(c, f)), act = active(c);
-      ch.dots[c] = [x, yy];
-      if (c === selCut) svgEl("line", { x1: x, x2: x, y1: T, y2: ch.h - B, class: "mark" }, ch.svg);
-      svgEl("circle", { cx: x, cy: yy, r: c === selCut ? 8 : 7, class: act ? "dot on" : "dot" }, ch.svg);
-      svgEl("text", { x, y: yy + 3.5, "text-anchor": "middle", class: act ? "dotl on" : "dotl" }, ch.svg).textContent = c === "lc" ? "L" : "H";
-    }
-    if (drag) ch.readout.textContent = `${names[drag.cut]}: ${fText(ed.value(q(drag.cut, "f")))}${q(drag.cut, "q") ? ` · Q ${qOf(drag.cut).toFixed(2)}` : ""}`;
-    else if (hover) ch.readout.textContent = `${fText(hover[0])}  ${minus(hover[1].toFixed(1))} dB`;
-    else ch.readout.textContent = cuts.map((c) => `${names[c]} ${active(c) ? fText(ed.value(q(c, "f"))) : "off"}`).join(" · ");
-  });
-  const svg = graph.svg;
-  svg.style.touchAction = "none";
-  const nearest = (e) => {
-    const b = svg.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top;
-    let best = null, bd = e.pointerType === "touch" ? 28 : 16;
-    for (const c of cuts) { const [x, y] = graph.dots?.[c] ?? [-99, -99], d = Math.hypot(mx - x, my - y); if (d < bd) { bd = d; best = c; } }
-    return best;
-  };
-  const qFromDb = (c, d) => {
-    const p = q(c, "q"), f = ed.value(q(c, "f")), base = cutDb(c, f, slopeOf(q(c, "slope"), ed.value(q(c, "slope"))), Math.SQRT1_2, f, fs());
-    return clamp(Math.SQRT1_2 * Math.pow(10, (d - base) / 20), p.min, p.max);
-  };
-  const keysOf = (c) => [q(c, "f"), q(c, "q")].filter(Boolean).map((p) => ed.key(p));
-  svg.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    const cut = nearest(e);
-    if (!cut) return;
-    e.preventDefault();
-    selCut = cut;
-    for (const c of cuts) cards[c].classList.toggle("sel", c === selCut);
-    try { svg.setPointerCapture(e.pointerId); } catch { /* scripted */ }
-    for (const k of keysOf(cut)) ed.app.client.hold(k);
-    drag = { cut, id: e.pointerId, x0: e.clientX, y0: e.clientY, f0: ed.value(q(cut, "f")), d0: graph.dots[cut][1] };
-    graph.render();
-  });
-  svg.addEventListener("pointermove", (e) => {
-    const b = svg.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top;
-    if (!drag) {
-      hover = mx > L && mx < graph.w - R && my > T && my < graph.h - B ? [xF(graph, mx, L, R), HI - ((my - T) / (graph.h - T - B)) * (HI - LO)] : null;
-      svg.style.cursor = nearest(e) ? "grab" : "crosshair";
-      graph.readout.textContent = hover ? `${fText(hover[0])}  ${minus(hover[1].toFixed(1))} dB` : "";
-      return;
-    }
-    if (e.pointerId !== drag.id) return;
-    const fine = e.shiftKey ? 0.2 : 1, fp = q(drag.cut, "f");
-    ed.set(fp, Number(clamp(xF(graph, fX(graph, drag.f0, L, R) + (e.clientX - drag.x0) * fine, L, R), fp.min, fp.max).toPrecision(3)));
-    if (q(drag.cut, "q") && e.clientY !== drag.y0) {
-      const yy = drag.d0 + (e.clientY - drag.y0) * fine, d = HI - ((yy - T) / (graph.h - T - B)) * (HI - LO);
-      ed.set(q(drag.cut, "q"), Number(qFromDb(drag.cut, d).toPrecision(3)));
-    }
-  });
-  const end = (e) => {
-    if (!drag || e.pointerId !== drag.id) return;
-    const keys = keysOf(drag.cut);
-    drag = null;
-    for (const k of keys) ed.app.client.release(k);
-    ed.app.controls.changed(keys);
-    graph.render();
-  };
-  for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) svg.addEventListener(t, end);
-  svg.addEventListener("pointerleave", () => { hover = null; if (!drag) graph.render(); });
-  svg.addEventListener("dblclick", (e) => { const c = nearest(e), p = c && q(c, "on"); if (p) ed.set(p, ed.on(p) ? 0 : 1); });
-  svg.addEventListener("wheel", (e) => {
-    const c = nearest(e), p = c && q(c, "q");
-    if (!p) return;
-    e.preventDefault();
-    ed.set(p, Number(clamp(ed.value(p) * Math.pow(1.1, e.deltaY < 0 ? 1 : -1), p.min, p.max).toPrecision(3)));
-  }, { passive: false });
-
-  const used = new Set(Object.values(r).filter(Boolean)), cards = {}, pages = [];
-  for (const c of cuts) {
-    const on = q(c, "on"), slope = q(c, "slope");
-    const k = card([on ? ed.tg(on, names[c]) : names[c]], knobs(ed.knob(q(c, "f"), "Frequency"),
-      q(c, "q") && ed.knob(q(c, "q"), "Resonance"), slope && ed.ctl(slope, "Slope")));
-    k.addEventListener("pointerdown", () => { selCut = c; for (const d of cuts) cards[d].classList.toggle("sel", d === c); graph.render(); });
-    for (const node of k.querySelectorAll(".kn, .ctl")) ed.dim(node, () => !active(c));
-    cards[c] = k;
-    pages.push([names[c], k]);
-  }
-  cards[selCut].classList.add("sel");
-  ed.mount([["Response", plotPane(graph.box)]], [...pages, ...ed.controlPages("Filter", [r.on]), ...ed.rest(desc, used)]);
-}
-
-// Compressor and glue: static transfer and timing previews beside measured reduction.
-function viewComp(ed, desc) {
-  const r = roles(desc, ROLES.comp);
-  if (!r.thr || !r.ratio) return viewGeneric(ed, desc);
-  const ratio = () => numberOf(r.ratio, ed.value(r.ratio)) || 1;
-  const mixOf = () => r.mix ? clamp(ed.value(r.mix) / (r.mix.max > 1 ? 100 : 1), 0, 1) : 1;
-  const gr = (d) => compGr(d, ed.value(r.thr), ratio(), r.knee ? ed.value(r.knee) : 6, r.range ? ed.value(r.range) : Infinity);
-  const makeup = () => r.makeup ? ed.value(r.makeup) : 0;
-  const curve = ed.chart("sq", "Transfer · dBFS", (ch) => {
-    const m = mixOf(), on = ed.on(r.on), point = ed.currentFrame();
-    transferDraw(ch, (d) => on ? blendDb(d, gr(d), makeup(), m) : d,
-      { thr: ed.value(r.thr), wet: m < 1 && on ? (d) => d - gr(d) + makeup() : null, point });
-    setText(ch.readout, point ? `Key ${dbText(point.detector)} dBFS` : ratioText(r.ratio, ed.value(r.ratio)));
-  }, { live: true });
-  const autoRel = () => r.auto ? ed.on(r.auto) : r.rel?.kind === "enum" && !Number.isFinite(numberOf(r.rel, ed.value(r.rel)));
-  const env = r.att && r.rel ? ed.chart("env", "Timing preview", (ch) => {
-    const a = secondsOf(r.att, ed.value(r.att)), label = fmtValue(r.att, ed.value(r.att));
-    if (autoRel()) envelopeDraw(ch, a, 0.0428, `${label} / auto`, { att: 0.15, rel: 5.1 });
-    else envelopeDraw(ch, a, secondsOf(r.rel, ed.value(r.rel)), `${label} / ${fmtValue(r.rel, ed.value(r.rel))}`);
-  }) : null;
-  const hist = ed.historyChart(), used = new Set(Object.values(r).filter(Boolean));
-  const main = ed.controlPages("Compressor", [[r.thr, "Threshold"], [r.ratio, "Ratio"], r.makeup && [r.makeup, "Make-up"]]);
-  const timing = ed.controlPages("Attack / release", [r.att && [r.att, "Attack"], r.rel && [r.rel, "Release"], r.auto]);
-  if (r.auto && r.rel) ed.dim(timing[0][1].querySelector(`[data-param="${CSS.escape(r.rel.id)}"]`)?.closest(".kn, .ctl"), () => ed.on(r.auto));
-  const character = ed.controlPages("Character", [r.mix && [r.mix, r.mix.id === "wet" ? "Dry / wet" : "Mix"], r.knee, r.range,
-    r.sc_hp && [r.sc_hp, "SC high pass"], r.clip, r.on]);
-  const side = desc.sidechain && ed.sel.t !== "track" ? [["Side-chain", ed.sideChain()]] : [];
-  ed.mount([["Transfer", plotPane(curve.box, legend([["working-point", "Live input → output"]]))],
-    ["10 s history", plotPane(hist.box, legend([["hgr", "Wet GR · dB"]]))], ...(env ? [["Timing preview", plotPane(env.box)]] : [])],
-  [...main, ...timing, ...character, ...side, ...ed.rest(desc, used)]);
-}
-
-// Limiter: selected insert levels, ceiling and actual reduction, plus a release preview.
-function viewLimiter(ed, desc) {
-  const r = roles(desc, ROLES.limiter);
-  if (!r.ceil) return viewGeneric(ed, desc);
-  const hist = ed.historyChart({ ceiling: () => ed.value(r.ceil) });
-  const env = r.rel || r.auto ? ed.chart("env", "Release preview", (ch) => {
-    const auto = !!r.auto && ed.on(r.auto);
-    const release = r.rel ? secondsOf(r.rel, ed.value(r.rel)) : 0.1;
-    releaseDraw(ch, release, auto);
-    setText(ch.readout, auto ? "Auto · 30 ms / 1 s" : fmtValue(r.rel, ed.value(r.rel)));
-  }) : null;
-  const used = new Set(Object.values(r).filter(Boolean)), relKnob = r.rel && ed.knob(r.rel, "Release");
-  if (r.auto) ed.dim(relKnob, () => ed.on(r.auto));
-  ed.mount([["10 s history", plotPane(hist.box, legend([["hin", "In"], ["lin", "Out"], ["ceil", "Ceiling · dBFS"], ["hgr", "GR · dB"]]))],
-    ...(env ? [["Release preview", plotPane(env.box, legend([["cv", "Release / fast"], ["cv2", "Auto slow"]]))]] : [])],
-  [["Limiter", card("Limiter", knobs(r.gain && ed.knob(r.gain, "Gain"), ed.knob(r.ceil, "Ceiling"), r.la && ed.knob(r.la, "Look-ahead")))],
-    ...(relKnob || r.auto ? [["Release", card("Release", knobs(relKnob, r.auto && ed.labelled("Auto release", ed.tg(r.auto, "Auto"), r.auto)))]] : []),
-    ...ed.controlPages("Enabled", [r.on]), ...ed.rest(desc, used)]);
-}
-
-// Multiband: the three bands over frequency (the split points drag left / right, a band drags up /
-// down for its gain); a row of settings per band.
-function viewMultiband(ed, desc) {
-  const r = roles(desc, ROLES.multiband);
-  const bands = BANDS.map((b) => { const x = {}; for (const k in ROLES.band) x[k] = findBand(desc, b, ...ROLES.band[k]); return { ...b, p: x }; });
-  if (!r.f1 || !r.f2) return viewGeneric(ed, desc);
-  const fs = () => ed.app.store.state?.engine.sample_rate || 48000;
-  const L = 30, R = 10, T = 31, B = 18, LO = -30, HI = 18, tones = ["band0", "band1", "band2"];
-  let drag = null, selBand = 0;
-  const graph = ed.chart("grow", "Bands", (ch) => {
-    const y = (d) => T + ((HI - clamp(d, LO, HI)) / (HI - LO)) * (ch.h - T - B);
-    freqGrid(ch, L, R, T, B, [12, 0, -12, -24], y);
-    const f1 = ed.value(r.f1), f2 = ed.value(r.f2), on = ed.on(r.on), out = r.out ? ed.value(r.out) : 0, solo = r.solo ? Math.round(ed.value(r.solo)) : 0;
-    bands.forEach((b, i) => {
-      const gain = on && ed.on(b.p.on) ? (b.p.gain ? ed.value(b.p.gain) : 0) + out : 0, muted = solo && solo !== i + 1;
-      const resp = (f) => (i === 0 ? lr4("hc", f1, f, fs()) : i === 1 ? lr4("lc", f1, f, fs()) + lr4("hc", f2, f, fs()) : lr4("lc", f2, f, fs())) + gain;
-      const pts = [];
-      for (let x = L; x <= ch.w - R; x += 2) pts.push([x, y(resp(xF(ch, x, L, R)))]);
-      svgEl("path", { d: `${path(pts)}L${ch.w - R} ${ch.h - B}L${L} ${ch.h - B}Z`, class: `bfill ${tones[i]}${muted ? " muted" : i === selBand ? " sel" : ""}` }, ch.svg);
-      svgEl("path", { d: path(pts), class: `bline ${tones[i]}${muted ? " muted" : i === selBand ? " sel" : ""}` }, ch.svg);
-      const fc = i === 0 ? Math.sqrt(10 * f1) : i === 1 ? Math.sqrt(f1 * f2) : Math.sqrt(f2 * 20000);
-      svgEl("text", { x: fX(ch, fc, L, R), y: Math.max(T + 10, y(gain) - 8), "text-anchor": "middle", class: "bname" }, ch.svg).textContent = b.name.toUpperCase();
-    });
-    ch.splits = [f1, f2].map((f) => fX(ch, f, L, R));
-    ch.splits.forEach((x, i) => {
-      svgEl("line", { x1: x, x2: x, y1: T, y2: ch.h - B, class: drag?.split === i ? "split on" : "split" }, ch.svg);
-      svgEl("rect", { x: x - 5, y: T - 2, width: 10, height: 14, rx: 2, class: "grip" }, ch.svg);
-    });
-    ch.readout.textContent = `${fText(f1)} · ${fText(f2)}`;
-  });
-  const svg = graph.svg;
-  svg.style.touchAction = "none";
-  const bandAt = (mx) => { const f = xF(graph, mx, L, R); return f < ed.value(r.f1) ? 0 : f < ed.value(r.f2) ? 1 : 2; };
-  const near = (e, mx) => graph.splits?.findIndex((x) => Math.abs(x - mx) < (e.pointerType === "touch" ? 14 : 7)) ?? -1;
-  const keyOf = (d) => ed.key(d.split !== undefined ? (d.split ? r.f2 : r.f1) : bands[d.band].p.gain);
-  svg.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    const b = svg.getBoundingClientRect(), mx = e.clientX - b.left, s = near(e, mx);
-    if (s < 0) { selBand = bandAt(mx); }
-    const d = s >= 0 ? { split: s, x0: e.clientX, f0: ed.value(s ? r.f2 : r.f1) } : bands[selBand].p.gain ? { band: selBand, y0: e.clientY, g0: ed.value(bands[selBand].p.gain) } : null;
-    graph.render();
-    if (!d) return;
-    e.preventDefault();
-    try { svg.setPointerCapture(e.pointerId); } catch { /* scripted */ }
-    drag = { ...d, id: e.pointerId };
-    ed.app.client.hold(keyOf(drag));
-  });
-  svg.addEventListener("pointermove", (e) => {
-    const b = svg.getBoundingClientRect(), mx = e.clientX - b.left;
-    if (!drag) { svg.style.cursor = near(e, mx) >= 0 ? "ew-resize" : "ns-resize"; return; }
-    if (e.pointerId !== drag.id) return;
-    const fine = e.shiftKey ? 0.2 : 1;
-    if (drag.split !== undefined) {
-      const p = drag.split ? r.f2 : r.f1;
-      ed.set(p, Number(clamp(xF(graph, fX(graph, drag.f0, L, R) + (e.clientX - drag.x0) * fine, L, R), p.min, p.max).toPrecision(3)));
-    } else {
-      const p = bands[drag.band].p.gain, perDb = (graph.h - T - B) / (HI - LO);
-      ed.set(p, drag.g0 - ((e.clientY - drag.y0) * fine) / perDb);
-    }
-  });
-  const end = (e) => {
-    if (!drag || e.pointerId !== drag.id) return;
-    const k = keyOf(drag);
-    drag = null;
-    ed.app.client.release(k);
-    ed.app.controls.changed([k]);
-    graph.render();
-  };
-  for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) svg.addEventListener(t, end);
-
-  const used = new Set([...Object.values(r), ...bands.flatMap((b) => Object.values(b.p))].filter(Boolean));
-  const shared = ed.controlPages("Crossovers", [[r.f1, "Low / mid"], [r.f2, "Mid / high"], r.out && [r.out, "Output"]]);
-  const more = ed.controlPages("Multiband", [r.amount, r.solo, r.on, r.sc, r.sc_gain, r.mode, r.knee]);
-  const bandPages = bands.flatMap((b, i) => {
-    const { on, thr, ratio, att, rel, gain } = b.p;
-    const title = on ? [ed.tg(on, `${b.name} band`)] : b.name;
-    const dynamics = card(title, knobs(thr && ed.ctl(thr, "Threshold"), ratio && ed.ctl(ratio, "Ratio"), gain && ed.ctl(gain, "Gain")));
-    const timing = ed.controlPages(`${b.name} timing`, [att && [att, "Attack"], rel && [rel, "Release"]]);
-    for (const node of dynamics.querySelectorAll(".kn, .ctl")) ed.dim(node, () => !ed.on(r.on) || !ed.on(on));
-    dynamics.addEventListener("pointerdown", () => { selBand = i; graph.render(); });
-    return [[`${b.name} band`, dynamics], ...timing];
-  });
-  ed.mount([["Bands", plotPane(graph.box)]], [...shared, ...bandPages, ...more, ...ed.rest(desc, used)]);
-}
-
 function viewGeneric(ed, desc) {
   ed.mount([], desc.params.length ? ed.controlPages("Settings", desc.params) : [["Settings", el("div", "pempty", `${desc.label} has no settings.`)]]);
 }
@@ -1188,4 +862,5 @@ function viewRack(ed, desc) {
   ed.mount([], [["Settings", card(desc.label, row)]]);
 }
 
-const VIEWS = { delayverb: viewRack, resonator: viewRack, filter: viewFilter, glue: viewComp, compressor: viewComp, limiter: viewLimiter, multiband: viewMultiband };
+const VIEWS = { delayverb: viewRack, resonator: viewRack };
+const MASTER = new Set(["filter", "limiter", "compressor", "glue", "multiband"]);

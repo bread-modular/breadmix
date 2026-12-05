@@ -244,8 +244,13 @@ body.fxed-open #mixer { overflow-y: auto; }
 #tracks, #buses, #master { display: grid; grid-row: span 4; grid-template-rows: subgrid; grid-auto-flow: column; row-gap: 0; column-gap: 10px; }
 #tracks > *, #buses > *, #master > * { grid-row: span 4; }
 #tracks { justify-content: start; }
-#trackAdders { display: contents; }
-#trackAdders .adder { grid-row: span 4; }
+/* Keep the creation controls on the leading edge of each bank, not under
+   sticky returns when the session is wider than the mixer. */
+#trackAdders { display: flex; flex-direction: column; gap: 4px; grid-column: 1; }
+#trackAdders .adder { flex: 1; }
+#buses > .adder { grid-column: 1; }
+#mixer { scroll-padding-right: var(--master-w); }
+body.pinbuses #mixer { scroll-padding-right: var(--pinned-w); }
 .adder { width: 34px; }
 .strip { display: grid; grid-template-rows: subgrid; row-gap: 0; }
 .strip.bus > .sec.fad, .strip.master > .sec.fad { margin-top: 0; }
@@ -278,12 +283,19 @@ body.fx-open .fxused:not([hidden]) + .fxslot.free { margin-top: calc((var(--fx-r
 body:not(.fx-open) .fxsummary { display: none; }
 .fxused .fxopen { touch-action: none; }
 .fxslot.dragging { z-index: 2; box-shadow: 0 6px 16px #000a; border-color: var(--accent); }
+/* In the docked laptop layout leave the space recovered by resizing the
+   drawer to the fader, rather than overflowing the mixer with tall FX pills. */
+@media (min-width: 761px) and (min-height: 561px) and (max-height: 760px) {
+  body.fxed-open .slots { --fx-row: 25px; }
+  body.fxed-open .strip .fxsummary { display: none; }
+  body.fxed-open .strip .sec { padding-block: 4px; }
+}
 @media (min-width: 761px) and (min-height: 861px) { body.fx-open .sec.inserts { min-height: 174px; } }
 @media (max-width: 760px) {
   #mixer { padding: 6px 0 4px 4px; grid-template-rows: auto auto auto minmax(100px,1fr) 28px; }
   #tracks, #buses, #master { grid-row: span 5; }
   #tracks > #trackAdders, #buses > .adder { grid-row: 5; grid-column: 1; }
-  #trackAdders { display: flex; gap: 2px; width: clamp(92px, calc((100vw - 24px) / 4), 174px); }
+  #trackAdders { flex-direction: row; gap: 2px; width: clamp(92px, calc((100vw - 24px) / 4), 174px); }
   #mixer .adder { flex: 1; width: auto; min-width: 0; padding: 0; flex-direction: row; gap: 1px; height: 24px; align-self: end; font-size: 11px; }
   #mixer .adder span { font-size: 8px; writing-mode: horizontal-tb; }
   #tracks, #buses, #master { column-gap: 4px; }
@@ -783,3 +795,111 @@ dialog::backdrop { background: #0009; }
   body { -webkit-touch-callout: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Master detail: scoped rules from the pinned firmware page, not mixer chrome. */
+.master-view .dcol { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+.master-view .dcol.grow { flex: 1 1 0; }
+.master-view .dcol.fixed { flex: 0 0 auto; }
+.master-view .card { background: var(--surface-0); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.master-view .card.sel { border-color: var(--accent-dim); }
+.master-view .card h5 { margin: 0; font-size: 10px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); display: flex; align-items: center; gap: 8px; }
+.master-view .card h5 .sp { flex: 1; }
+.master-view .knobs { display: flex; flex-wrap: wrap; gap: 6px 4px; align-items: flex-start; }
+.master-view .chart { position: relative; min-height: 0; min-width: 0; background: var(--surface-0); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.master-view .chart.grow { flex: 1 1 0; }
+.master-view .chart svg { position: absolute; inset: 0; display: block; }
+.master-view .chart svg * { pointer-events: none; }  /* the graph is redrawn while dragging: events stay on the svg */
+.master-view .chart .ctitle { position: absolute; left: 8px; top: 5px; font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-muted); pointer-events: none; }
+.master-view .chart .readout { position: absolute; right: 8px; top: 5px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; pointer-events: none; }
+.master-view .legend { display: flex; gap: 12px; font-size: 10px; color: var(--text-muted); }
+.master-view .legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+.master-view .ax { fill: var(--text-muted); font-size: 9px; font-variant-numeric: tabular-nums; }
+.master-view .gl { stroke: var(--grid); stroke-width: 1; }
+.master-view .gl0 { stroke: #3a3a36; stroke-width: 1; }
+.master-view .bandrow { display: grid; grid-template-columns: 74px repeat(5, 64px) 82px; align-items: center; gap: 2px; padding: 3px 6px; border-radius: 6px; border: 1px solid transparent; }
+.master-view .bandrow.sel { border-color: var(--accent-dim); background: var(--surface-2); }
+.master-view .bandrow .bname { display: grid; gap: 4px; justify-items: start; }
+.master-view .bandrow .grcell { display: grid; gap: 3px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; padding-left: 6px; white-space: nowrap; min-width: 0; }
+.master-view .bandrow .hbar { height: 6px; }
+.master-view .btabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; flex: 0 0 auto; }
+.master-view .btab { display: grid; gap: 6px; justify-items: start; padding: 8px 8px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); cursor: pointer; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; min-width: 0; }
+#fxEditor { container: detail / size; }
+#fxEditor .master-view { gap: 8px; }
+.master-view .dcol.fixed { width: var(--column, auto); }
+.master-view .dgraphs { display: flex; flex: 1; gap: 6px; min-height: 0; }
+.master-view .kn { width: 52px; }
+.master-view .kn svg.knob { width: 40px; height: 40px; flex-basis: 40px; }
+.master-view .klabel, .master-view .kvalue { font-size: 10px; min-height: 0; height: 15px; white-space: nowrap; }
+.master-view .card { padding: 5px 7px; gap: 3px; display: flex; }
+.master-view .knobs { display: flex; flex-wrap: wrap; gap: 4px; }
+.master-view .bandrow { grid-template-columns: 98px repeat(5, 52px) 50px; }
+.master-view .bandrow .bname { display: grid; justify-items: start; gap: 2px; }
+.master-view .band-source { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+.master-view .band-key { max-width: 96px; height: 22px; font-size: 11px; }
+.master-view .btab.sel { border-color: var(--accent); }
+.master-view .btabs { display: flex; gap: 4px; }
+.master-view .btab { flex: 1; background: var(--surface-0); border: 1px solid var(--line); color: var(--text-primary); padding: 5px; border-radius: 4px; }
+.master-view .sccard { flex-flow: row wrap; align-items: center; }
+.master-view .sccard .ctl { margin: 0; gap: 2px; }
+.master-view .sccard .schint { margin: 0; max-width: none; font-size: 10px; }
+.master-view .sccard .klabel { width: auto; }
+.master-view .sccard .scsrc { width: 102px; }
+.master-view .grcell { font-size: 10px; }
+@container detail (max-width: 799px) and (min-height: 360px) {
+  #fxEditor .master-view { flex-direction: column; }
+  .master-view .dcol.fixed { width: auto; }
+  .master-view[data-type="filter"] .fixed > .card { flex: 1; }
+}
+@container detail (max-height: 359px) {
+  .master-view .dcol { gap: 4px; }
+  .master-view .info:not(.schint) { display: none; }
+  .master-view .kn svg.knob { width: 32px; height: 32px; flex-basis: 32px; }
+  .master-view .sccard .schint { position: absolute; clip-path: inset(100%); width: 1px; height: 1px; }
+}
+@container detail (max-width: 799px) and (max-height: 359px) {
+  .master-view .dcol.fixed { width: 53%; }
+  .master-view[data-type="filter"] .fixed { flex-direction: column !important; }
+  .master-view[data-type="filter"] .card { flex-flow: row wrap; align-items: center; }
+}
+@container detail (max-width: 799px), (max-height: 310px) {
+  #fxEditor .master-view .card .tg, .master-view .tg, .master-view .seg button, #fxEditor .master-view .scsrc { height: 23px; min-height: 23px; font-size: 10px; padding: 0 4px; }
+  .master-view .kn { width: 47px; }
+  .master-view .card { padding: 4px; }
+  .master-view .klabel, .master-view .kvalue { height: 13px; }
+}
+@container detail (max-height: 275px) {
+  .master-view .fixed, .master-view .grow > .card { zoom: .8; }
+}
+/* A short, resizable drawer keeps the two dynamics cards and the key on
+   separate rows. Labels move beside the knobs instead of hiding controls. */
+@container detail (min-width: 800px) and (max-height: 340px) {
+  .master-view:is([data-type="glue"], [data-type="compressor"]) .fixed { width: 375px; }
+  .master-view .fixed > .card { flex-direction: row; align-items: center; }
+  .master-view[data-type="glue"] .fixed > .card:first-child { flex-wrap: wrap; }
+  .master-view[data-type="glue"] .fixed > .card:first-child h5 { display: none; }
+  .master-view[data-type="glue"] .fixed > .card:first-child > .ctl { flex-direction: column; }
+  .master-view .fixed .kn { width: 45px; }
+  .master-view[data-type="multiband"] .fixed { gap: 2px; }
+}
+@media (min-width: 545px) and (max-height: 560px) {
+  #fxEditor:has(.master-view) .fxhead { display: flex; gap: 4px; }
+  #fxEditor:has(.master-view) .fxidentity { flex: 1; }
+}
+@container detail (max-height: 359px) {
+  .master-view .sccard h5 { display: none; }
+  .master-view .sccard { padding: 2px; }
+  .master-view[data-type="glue"] .fixed > .card:first-child > .ctl { flex-direction: row; }
+  .master-view .fixed .card > .info:not(.warn) { display: none; }
+}
+@container detail (max-width: 650px) and (max-height: 359px) {
+  .master-view .fixed, .master-view .grow > .card { zoom: .83; }
+}
+@container detail (max-width: 360px) and (min-height: 360px) and (max-height: 620px) {
+  .master-view .fixed { zoom: .87; }
+  .master-view .info:not(.warn) { display: none; }
+  .master-view .sccard h5 { display: none; }
+  .master-view[data-type="glue"] .fixed > .card:first-child > .ctl { flex-direction: row; }
+}
+
+.master-view .band-gr { background: var(--track); height: 5px; width: 100%; border-radius: 2px; overflow: hidden; }
+.master-view .band-gr i { display: block; height: 100%; background: var(--accent); }

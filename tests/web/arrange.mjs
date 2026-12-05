@@ -625,7 +625,7 @@ try {
       const level = `(() => { const x = window.lastFrame, s = breadmix.store.state, b = s.buses.findIndex((b) => b.role === "group"); return x && x.nBuses === s.buses.length && b >= 0 ? x.levels[4 * s.tracks.length + 2 * b] : null; })()`;
 
       // made in the dialog: one group_create; the daemon's state has it
-      await f.eval(`(document.getElementById("addGroup").click(), 1)`);              // after the 16 tracks, out of sight
+      await f.click("#addGroup");
       await f.until(`document.activeElement === document.querySelector("dialog input")`, "the dialog");
       await f.type("Drums");
       for (let i = 1; i <= 3; i++) await f.click(`dialog .gpick label:nth-of-type(${i}) input`);
