@@ -8,7 +8,11 @@ import { el } from "./ui.js";
 
 const HOLD_MS = 1500, CLIP_MS = 2000, FALL_DB_PER_S = 32, NO_DATA_MS = 400;
 const FLOOR = -200;
-const TONES = ["var(--level)", "var(--warning)", "var(--critical)"];
+let palette;
+function meterColors() {
+  const css = getComputedStyle(document.documentElement);
+  return Object.fromEntries(["track", "level", "warning", "critical", "text-primary"].map(k => [k, css.getPropertyValue(`--${k}`).trim()]));
+}
 
 // One bar: the level shown, the held peak, the clip lamp.
 class Bar {
@@ -29,36 +33,45 @@ class Bar {
   clipped(now) { return now - this.clipAt < CLIP_MS; }
 }
 
-// One or more bars side by side.  Each is a full-height element pushed down by a transform
-// (nothing is laid out again); measured against canvases, this is the cheaper one of the two
-// where the browser has no GPU: 60 frames a second with 32 tracks instead of about 55.
+// One narrow bitmap per meter: moving dozens of full-height DOM layers costs
+// more to composite than painting the changed bars, especially on compact strips.
 export class Meter {
   constructor(nBars, { width = 8, gap = 2, input = false } = {}) {
     this.bars = Array.from({ length: nBars }, () => new Bar(input));
-    this.node = el("div", "vmeter");
-    this.node.style.width = `${nBars * width + (nBars - 1) * gap}px`;
-    this.parts = this.bars.map((_, i) => {
-      const bar = el("div", "mbar"), fill = el("i", "fill"), hold = el("i", "hold"), clip = el("i", "clip");
-      bar.style.left = `${i * (width + gap)}px`;
-      bar.style.width = `${width}px`;
-      clip.hidden = true;
-      bar.append(fill, hold, clip);
-      this.node.append(bar);
-      return { fill, hold, clip, y: -1, hy: -1, tone: 0, clipped: false };
-    });
-    this.h = 0;
+    this.width = width;
+    this.stride = width + gap;
+    this.node = el("canvas", "vmeter");
+    this.node.width = nBars * this.stride - gap;
+    this.node.style.width = `${this.node.width}px`;
+    this.ctx = this.node.getContext("2d");
+    palette ??= meterColors();
   }
-  resize(height) { this.h = height; for (const p of this.parts) p.y = p.hy = -1; }
-  draw(now) {
-    const { h } = this;
+  resize(h) {
+    if (h === this.h) return;
+    this.node.height = this.h = h;
+    this.painted = [];
     if (h < 2) return;
-    for (let i = 0; i < this.bars.length; i++) {
-      const b = this.bars[i], p = this.parts[i], y = Math.round(meterFraction(b.level) * h), hy = Math.round(meterFraction(b.hold) * h);
-      const tone = b.level > -1 ? 2 : b.level > -6 ? 1 : 0, clipped = b.clipped(now);
-      if (y !== p.y) { p.y = y; p.fill.style.transform = `translateY(${h - y}px)`; }
-      if (hy !== p.hy) { p.hy = hy; p.hold.style.transform = `translateY(${hy > 1 ? Math.max(0, h - hy) : h + 4}px)`; }
-      if (tone !== p.tone) { p.tone = tone; p.fill.style.background = TONES[tone]; }
-      if (clipped !== p.clipped) { p.clipped = clipped; p.clip.hidden = !clipped; }
+    const c = this.ctx;
+    c.beginPath();
+    this.bars.forEach((_, i) => c.roundRect(i * this.stride, 0, this.width, h, 2));
+    c.clip();
+  }
+  draw(now) {
+    const { ctx: c, h, width } = this;
+    if (!h || h < 2) return;
+    for (const [i, b] of this.bars.entries()) {
+      const x = i * this.stride, y = Math.round(meterFraction(b.level) * h), hy = Math.round(meterFraction(b.hold) * h);
+      const tone = b.level > -1 ? palette.critical : b.level > -6 ? palette.warning : palette.level, clip = b.clipped(now);
+      const p = this.painted[i] ??= {};
+      if (y === p.y && hy === p.hy && tone === p.tone && clip === p.clip) continue;
+      p.y = y; p.hy = hy; p.tone = tone; p.clip = clip;
+      c.fillStyle = palette.track; c.fillRect(x, 0, width, h);
+      c.fillStyle = tone; c.fillRect(x, h - y, width, y);
+      if (hy > 1) {
+        c.fillStyle = palette["text-primary"]; c.globalAlpha = 0.8;
+        c.fillRect(x, h - hy, width, 2); c.globalAlpha = 1;
+      }
+      if (clip) { c.fillStyle = palette.critical; c.fillRect(x, 0, width, 4); }
     }
   }
 }

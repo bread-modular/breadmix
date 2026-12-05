@@ -27,6 +27,8 @@ async function shows(code, want, what, ms = 2000) {
     if (JSON.stringify(got) === JSON.stringify(want) || Date.now() > end) return is(got, want, what);
   }
 }
+// Read the drawn bars, not meter inputs or cached drawing coordinates.
+const meterImage = (selector) => f.eval(`document.querySelector(${JSON.stringify(selector)}).toDataURL()`);
 async function load(query, w, h) {
   await f.viewport(w, h);
   await f.open(`${site.url}/?mock=1&${query}`);
@@ -64,8 +66,9 @@ try {
     is([...new Set(fad)].length, 1, `faders line up ${fad}`);
   });
   await step("meters move and the clock of the page is driven by frames", async () => {
-    const pos = `[...document.querySelectorAll(".vmeter .fill")].map((n) => n.style.transform).join()`;
-    const a = await f.eval(pos); await sleep(400); const b = await f.eval(pos);
+    const pos = "#tracks .track .fadrow .vmeter:last-child";
+    ok(await f.eval(`(() => { const n = document.querySelector("${pos}"); return n.height > 100 && Math.abs(n.getBoundingClientRect().height - n.height) < 1; })()`), "meter fills the fader row");
+    const a = await meterImage(pos); await sleep(400); const b = await meterImage(pos);
     ok(a !== b, "the bars did not move");
   });
   await f.shot(join(shots, "desktop-08-tracks.png"));
@@ -783,9 +786,9 @@ try {
     is([await daemon(`buses.find((b) => b.id === ${g}).solo`), await f.eval(`[...document.querySelectorAll("#buses .strip.silent")].length`), await f.eval(`!document.getElementById("soloOff").hidden`)], [true, 2, true], "solo: the buses are dimmed beside it");
     await f.click("#soloOff"); await sleep(80);
     is(await daemon(`buses.find((b) => b.id === ${g}).solo`), false, "SOLO clears it");
-    const bars = `[...document.querySelectorAll("#tracks .strip.group .vmeter .fill")].map((n) => n.style.transform).join()`, a = await f.eval(bars);
+    const bars = "#tracks .strip.group .vmeter", a = await meterImage(bars);
     await sleep(400);
-    ok(a !== await f.eval(bars), "its meter moves with its tracks");
+    ok(a !== await meterImage(bars), "its meter moves with its tracks");
   });
   await step("groups: a compressor on the group keyed by its kick (external side-chain)", async () => {
     const g = await group(), kick = await f.eval(`breadmix.mock.state.tracks.find((t) => t.name === "Kick").id`);
@@ -1016,6 +1019,9 @@ try {
     await f.eval(`document.getElementById("mixer").scrollLeft = 0`);
     await f.eval("breadmix.modes.openTake(2)");
     await f.until("breadmix.store.transport.take === 2");
+    // A remembered Arrange view must not turn this into a hidden-mixer benchmark.
+    await f.click("#viewMixer");
+    ok(await f.eval(`document.querySelector("#tracks .vmeter").getBoundingClientRect().height > 100`), "visible track meters");
     await f.click("#play");
     await f.until("breadmix.store.transport.state === 'playing'");
     const r = await f.eval(`(async () => {
