@@ -52,10 +52,13 @@ export const FX = [
     P("attack", "Attack", "ms", "log", 0.1, 200, 10), P("release", "Release", "ms", "log", 5, 2000, 100),
     P("makeup", "Make-up", "dB", "lin", 0, 36, 0, 0.1), P("mix", "Mix", "%", "lin", 0, 100, 100, 1),
   ] },
-  { type: "multiband", label: "Multiband", params: [
+  { type: "multiband", label: "Multiband", sidechain: true, params: [
     P("f1", "Low / mid split", "Hz", "log", 40, 800, 120), P("f2", "Mid / high split", "Hz", "log", 1000, 10000, 2500),
-    P("amount", "Amount", "%", "lin", 0, 100, 100, 1), P("out", "Output", "dB", "lin", -12, 12, 0, 0.1),
-    ...band("lo", "Low", 2, 10, 150), ...band("mid", "Mid", 1.5, 3, 100), ...band("hi", "High", 1, 5, 80),
+    P("detector", "Detector", "", "enum", 0, 1, 0, 1, "Peak,RMS"), P("knee", "Soft knee", "", "bool", 0, 1, 1, 1),
+    P("amount", "Amount", "%", "lin", 0, 100, 100, 1), P("out", "Output", "dB", "lin", -24, 12, 0, 0.1),
+    P("solo", "Solo band", "", "enum", 0, 3, 0, 1, "Off,Low,Mid,High"),
+    ...band("lo", "Low", 3, 1, 120), ...band("mid", "Mid", 1.5, 3, 100), ...band("hi", "High", 1, 5, 80),
+    P("sc_gain", "Sidechain gain", "dB", "lin", -24, 24, 0, 0.5),
   ] },
   { type: "delayverb", label: "DelayVerb", params: [
     P("delay", "Delay", "ms", "lin", 0, 88199 / 44.1, 0), P("feedback", "Feedback", "%", "lin", 0, 100, 0),

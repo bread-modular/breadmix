@@ -54,7 +54,7 @@ test("hello.fx: which effects take an external side-chain (true only, as breadmi
     { type: "odd", sidechain: "yes", params: [] }, { type: "old", params: [] }]);
   assert.deepEqual([...fx.values()].map((d) => [d.type, d.sidechain]), [["comp", true], ["lim", false], ["odd", false], ["old", false]]);
   // the mock: the Compressor and the Glue compressor, as bm_fx_sidechain
-  assert.deepEqual(MOCK_FX.filter((d) => d.sidechain).map((d) => d.type), ["glue", "compressor"]);
+  assert.deepEqual(MOCK_FX.filter((d) => d.sidechain).map((d) => d.type), ["glue", "compressor", "multiband"]);
 });
 
 test("values: travel, steps, choices, logarithmic ranges", () => {
