@@ -24,10 +24,19 @@
  * before `from` (frame 0, where the whole take starts from rest, is one);
  * from P to `from` the mixer runs without audio (its state does not depend
  * on the signal), so that `from` has the gains the whole render has there.
+ *
+ * Insert effects.  The model's effects are made here (create, prepare for
+ * the take's rate and BM_RENDER_BLOCK, the model's values, reset), put
+ * into the mixer after the strips' configuration, as bm_app does, and
+ * destroyed with it.  An effect remembers its input, so when there are any
+ * the search for P begins BM_RENDER_FX_PREROLL_MS before `from` and the
+ * mixer runs from P with the take's audio (not on silence): from frame 0
+ * that is the whole render's state exactly.
  */
 #include "breadmix/bm_render.h"
 
 #include "breadmix/bm_edits.h"
+#include "breadmix/bm_fx.h"
 #include "breadmix/bm_mixer.h"
 #include "breadmix/bm_playback.h"
 #include "breadmix/bm_platform.h"
@@ -45,6 +54,7 @@
 #define AUTO_SEND   8
 
 #define STATE_MAX      2048            /* parameters in the log's state */
+#define FX_MAX         ((BM_MAX_TRACKS + BM_MAX_BUSES + 1u) * BM_MAX_INSERTS)
 #define TIMED_LIMIT    (BM_MIX_MAX_TIMED / 2u)
 #define SETTLE_BLOCKS  64u             /* a mixer settles in 20 ms; this is plenty */
 
@@ -78,6 +88,9 @@ struct bm_render {
     int         track_group[BM_MAX_TRACKS];      /* the bus slot of its group, or -1 */
     /* parameters the log does not reach: muted lanes, edits, a stem's */
     uint16_t    fixed_track[BM_MAX_TRACKS], fixed_bus[BM_MAX_BUSES], fixed_master;
+
+    bm_processor *fx[FX_MAX];          /* the insert effects in the mixer */
+    uint32_t    n_fx;
 
     bm_sample_t *audio;                /* tf.n_chans x BM_RENDER_BLOCK */
     bm_sample_t out[2][BM_RENDER_BLOCK];
@@ -253,16 +266,17 @@ static int64_t mix_block(bm_render *r, uint32_t n, float *dst)
  * Where the render starts from (see the head of this file)
  * --------------------------------------------------------------------- */
 
-static int find_start(bm_render *r, bm_auto_event *scratch, bm_frames_t *start, bool *exact)
+static int find_start(bm_render *r, bm_frames_t from, bm_auto_event *scratch, bm_frames_t *start,
+                      bool *exact)
 {
-    *start = r->from;
+    *start = from;
     *exact = true;
-    if (r->from == 0 || !r->log) return BM_OK;
+    if (from == 0 || !r->log) return BM_OK;
     /* Nothing moves at P when no change came in the last ramp before it,
      * nor at P itself. */
     const bm_frames_t gap = bm_mixer_ramp_frames(r->mx, BM_PARAM_GAIN) + 2u;
     const bm_frames_t window = (bm_frames_t)BM_RENDER_PREROLL_MS * r->rate / 1000u;
-    const bm_frames_t s0 = r->from > window ? r->from - window : 0;
+    const bm_frames_t s0 = from > window ? from - window : 0;
     const int n = bm_replay_log_seek(r->log, s0, scratch, STATE_MAX, NULL);
     if (n < 0) return n;
     /* What happened at s0 itself is not seen: count it as a change, unless
@@ -274,7 +288,7 @@ static int find_start(bm_render *r, bm_auto_event *scratch, bm_frames_t *start, 
         const int rc = bm_replay_log_peek(r->log, &ev);
         if (rc == BM_ERR_NOT_FOUND) break;
         if (rc != BM_OK) return rc;
-        if (ev.frame > r->from) break;
+        if (ev.frame > from) break;
         bm_ctl_msg m;
         if (event_msg(r, &ev, &m) && (!have_last || ev.frame != last)) {
             if (!have_last || ev.frame - 1 >= last + gap) {
@@ -286,8 +300,8 @@ static int find_start(bm_render *r, bm_auto_event *scratch, bm_frames_t *start, 
         }
         bm_replay_log_advance(r->log);
     }
-    if (!have_last || r->from >= last + gap) {
-        best = r->from;
+    if (!have_last || from >= last + gap) {
+        best = from;
         found = true;
     }
     *start = found ? best : s0;
@@ -306,6 +320,9 @@ void bm_render_close(bm_render *r)
     bm_take_files_close(&r->tf);
     bm_replay_log_close(r->log);
     bm_mixer_destroy(r->mx);
+    /* The mixer never gives one back: these are all there are. */
+    for (uint32_t i = 0; i < r->n_fx; i++)
+        if (r->fx[i]->vt->destroy) r->fx[i]->vt->destroy(r->fx[i]);
     free(r->audio);
     free(r);
 }
@@ -416,6 +433,101 @@ static void put_strip(bm_render *r, bm_strip_kind kind, uint16_t slot, const str
             put(r, kind, slot, BM_PARAM_SEND, (uint8_t)k, s->v[AUTO_SEND + k]);
 }
 
+/*
+ * The effects of one strip's insert slots into the mixer (its configuration
+ * is there already).  A bypassed slot is never heard: nothing is made for
+ * it.  An effect that cannot be made fails the render, with a problem text.
+ */
+static int add_inserts(bm_render *r, const bm_render_spec *spec, bm_strip_kind kind,
+                       uint16_t slot, uint32_t channels, const bm_fx_slot_model *ins,
+                       const char *name, bm_render_info *info)
+{
+    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++) {
+        const bm_fx_slot_model *s = &ins[i];
+        if (s->type[0] == '\0' || s->bypass) continue;
+        const bm_fx_desc *desc = bm_fx_find(s->type);
+        int rc = BM_OK;
+        bm_processor *p = NULL;
+        if (!desc || desc->n_params > BM_FX_MAX_PARAMS) {
+            rc = BM_ERR_UNSUPPORTED;
+        } else {
+            p = spec->fx_create ? spec->fx_create(spec->fx_user, desc->type) : bm_fx_create(desc->type);
+            if (!p || !p->vt || !p->vt->process) rc = p ? BM_ERR_INVALID : BM_ERR_NOMEM;
+        }
+        if (rc == BM_OK && p->vt->prepare) {
+            const bm_proc_setup setup = { r->rate, BM_RENDER_BLOCK, channels };
+            rc = p->vt->prepare(p, &setup);
+            if (rc > 0) rc = BM_ERR;
+        }
+        if (rc != BM_OK) {
+            if (p && p->vt && p->vt->destroy) p->vt->destroy(p);
+            snprintf(info->problem, sizeof info->problem, "insert %u of %s: %s: %s",
+                     (unsigned)i + 1, name, s->type,
+                     rc == BM_ERR_UNSUPPORTED ? "no such effect" : bm_strerror(rc));
+            return rc;
+        }
+        if (p->vt->set_param)
+            for (uint32_t k = 0; k < desc->n_params; k++) p->vt->set_param(p, k, s->params[k]);
+        if (p->vt->reset) p->vt->reset(p);
+        r->fx[r->n_fx++] = p;
+        bm_ctl_msg m = { 0 };
+        m.frame = BM_FRAME_NOW;
+        m.type = BM_CTL_INSERT_SET;
+        m.strip_kind = (uint8_t)kind;
+        m.strip = slot;
+        m.index = (uint8_t)i;
+        m.data.ptr = p;
+        (void)bm_mixer_rt_apply(r->mx, &m);   /* an empty slot: nothing comes back */
+    }
+    return BM_OK;
+}
+
+/* The insert effects the render hears: for a stem only its track's (the
+ * buses and the master are not in a stem). */
+static int add_all_inserts(bm_render *r, const bm_render_spec *spec, bm_render_info *info)
+{
+    const bm_model *model = spec->model;
+    int rc = BM_OK;
+    for (uint32_t i = 0; rc == BM_OK && i < model->n_tracks; i++) {
+        const bm_track_model *t = &model->tracks[i];
+        if (spec->target == BM_RENDER_TRACK && (int)t->slot != r->target_slot) continue;
+        char name[BM_NAME_LEN + 16];
+        snprintf(name, sizeof name, "track \"%s\"", t->name);
+        rc = add_inserts(r, spec, BM_STRIP_TRACK, t->slot, t->channels, t->inserts, name, info);
+    }
+    if (spec->target == BM_RENDER_TRACK) return rc;
+    for (uint32_t i = 0; rc == BM_OK && i < model->n_buses; i++) {
+        const bm_bus_model *b = &model->buses[i];
+        char name[BM_NAME_LEN + 16];
+        snprintf(name, sizeof name, "bus \"%s\"", b->name);
+        rc = add_inserts(r, spec, BM_STRIP_BUS, b->slot, 2, b->inserts, name, info);
+    }
+    if (rc == BM_OK) rc = add_inserts(r, spec, BM_STRIP_MASTER, 0, 2, model->master.inserts,
+                                      "the master", info);
+    return rc;
+}
+
+/* Whether any strip the render hears has an effect that is not bypassed. */
+static bool hears_inserts(const bm_render *r, const bm_render_spec *spec)
+{
+    const bm_model *model = spec->model;
+    for (uint32_t i = 0; i < model->n_tracks; i++) {
+        if (spec->target == BM_RENDER_TRACK && (int)model->tracks[i].slot != r->target_slot)
+            continue;
+        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
+            if (model->tracks[i].inserts[k].type[0] && !model->tracks[i].inserts[k].bypass)
+                return true;
+    }
+    if (spec->target == BM_RENDER_TRACK) return false;
+    for (uint32_t i = 0; i < model->n_buses; i++)
+        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
+            if (model->buses[i].inserts[k].type[0] && !model->buses[i].inserts[k].bypass)
+                return true;
+    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
+        if (model->master.inserts[k].type[0] && !model->master.inserts[k].bypass) return true;
+    return false;
+}
+
 static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
                    bm_render_info *info, bm_auto_event *scratch)
 {
@@ -493,10 +605,13 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
         return BM_ERR_NOMEM;
     }
 
-    /* Where to start from, and the take's values there. */
+    /* Where to start from, and the take's values there.  With effects
+     * that far earlier, so that they have heard what comes before. */
+    const bool fx = hears_inserts(r, spec);
+    const bm_frames_t fx_pre = fx ? (bm_frames_t)BM_RENDER_FX_PREROLL_MS * r->rate / 1000u : 0;
     bm_frames_t start;
     bool exact;
-    int rc = find_start(r, scratch, &start, &exact);
+    int rc = find_start(r, r->from > fx_pre ? r->from - fx_pre : 0, scratch, &start, &exact);
     if (rc == BM_OK && r->log) {
         const int n = bm_replay_log_seek(r->log, start, scratch, STATE_MAX, NULL);
         if (n < 0) rc = n;
@@ -511,7 +626,7 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
         free(v);
         return rc;
     }
-    info->exact_start = exact;
+    info->exact_start = exact && (!fx || start == 0);
     info->preroll_frames = r->from - start;
 
     /* The strips, as bm_app sends them: configuration, then the values. */
@@ -536,6 +651,12 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
         m.aux = BM_NO_INPUT | (BM_NO_INPUT << 16);
         bm_mixer_rt_apply(r->mx, &m);
     }
+    rc = add_all_inserts(r, spec, info);
+    if (rc != BM_OK) {
+        free(v);
+        return rc;
+    }
+    info->n_inserts = r->n_fx;
     for (uint32_t i = 0; i < model->n_tracks; i++) {
         const bm_track_model *t = &model->tracks[i];
         const bool to_master = spec->target == BM_RENDER_TRACK ? (int)t->slot == r->target_slot
@@ -575,14 +696,20 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
     r->pos = start;
     if (!bm_mixer_rt_settled(r->mx)) return BM_ERR;      /* cannot be */
 
-    /* From the start to `from`, without the audio.  The log is right
-     * behind `start` (the seek above). */
+    /* From the start to `from`: without the audio, unless effects are to
+     * hear it.  The log is right behind `start` (the seek above). */
+    float *heard = fx && r->pos < r->from ? malloc(2u * BM_RENDER_BLOCK * sizeof *heard) : NULL;
+    if (fx && r->pos < r->from && !heard) return BM_ERR_NOMEM;
     while (r->pos < r->from) {
         const bm_frames_t left = r->from - r->pos;
         const int64_t got = mix_block(r, left < BM_RENDER_BLOCK ? (uint32_t)left : BM_RENDER_BLOCK,
-                                      NULL);
-        if (got < 0) return (int)got;
+                                      heard);
+        if (got < 0) {
+            free(heard);
+            return (int)got;
+        }
     }
+    free(heard);
     return BM_OK;
 }
 

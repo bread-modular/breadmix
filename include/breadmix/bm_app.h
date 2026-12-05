@@ -31,6 +31,7 @@
 
 #include "bm_audio_backend.h"
 #include "bm_engine.h"
+#include "bm_insert.h"
 #include "bm_meters.h"
 #include "bm_midi_backend.h"
 #include "bm_model.h"
@@ -193,6 +194,60 @@ int bm_app_set_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
 int bm_app_set_param_gesture(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
                              bm_param param, uint32_t bus_id, float value,
                              bm_origin origin, uint32_t client, uint32_t gesture);
+
+/* ---- insert effects ---------------------------------------------------------
+ *
+ * The BM_MAX_INSERTS slots of every strip (bm_model.h: bm_fx_slot_model,
+ * docs/ARCHITECTURE.md section 12).  `slot` is 0 .. BM_MAX_INSERTS - 1;
+ * strip_id is ignored for the master.  Errors: BM_ERR_NOT_FOUND for an
+ * unknown strip; BM_ERR_INVALID for a bad kind or slot, an unknown type,
+ * and for _bypass and _param an empty slot or a parameter the effect does
+ * not have.  On any error the model is unchanged.
+ *
+ * Allowed at any time, also while recording (a take is recorded before the
+ * inserts) and with the engine stopped (only the model changes; the engine
+ * builds the processors when it starts).  While the engine runs a new
+ * effect is created and prepared on the caller's thread and handed to the
+ * realtime thread, which gives the one it replaces back; that one is
+ * destroyed on the control side (bm_app_poll and every operation).
+ *
+ * Nothing here raises the model's revision (the meters do not move) or
+ * queues an event: the caller tells its clients.  Undo and redo
+ * (bm_app_session_step) cover them, and the session is saved as after any
+ * other change.
+ */
+
+/*
+ * Puts an effect of bm_fx type `type` into the slot, with every parameter
+ * at its default and not bypassed; NULL or "" empties the slot.  The type
+ * that is there already changes nothing (its values stay).  While the
+ * engine runs also BM_ERR_NOMEM, or the error of the processor's prepare,
+ * when the effect cannot be started.
+ */
+int bm_app_insert_set(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t slot,
+                      const char *type);
+
+/* Bypass on / off.  The effect stays in its slot and keeps its values; it
+ * starts from silence again (its history is reset) when bypass is
+ * switched off. */
+int bm_app_insert_bypass(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t slot,
+                         bool bypass);
+
+/*
+ * For tests, which count and fail processors through it: insert processors
+ * are made by `create` (NULL = bm_fx_create again).  It must return what
+ * bm_fx_create(type) returns (a processor of that bm_fx type, not prepared,
+ * every parameter at its default) or NULL.  Takes effect for processors
+ * made from then on.
+ */
+void bm_app_set_fx_factory(bm_app *app, bm_processor *(*create)(void *user, const char *type),
+                           void *user);
+
+/* Sets parameter `param` (its place in the effect's bm_fx_desc.params) to
+ * `value`, limited to its range (NaN = the default; a "bool" or "enum" is
+ * rounded).  The effect moves there smoothly. */
+int bm_app_insert_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t slot,
+                        uint32_t param, float value);
 
 /* ---- transport ------------------------------------------------------------ */
 

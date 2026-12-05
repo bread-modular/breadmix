@@ -155,6 +155,20 @@ void bm_mixer_destroy(bm_mixer *m);
  * between mono and stereo keeps its values; its gains move to the other
  * pan law on a ramp, but the signal itself changes with the block.
  *
+ * Inserts.  BM_CTL_INSERT_SET puts a prepared processor (bm_insert.h) into
+ * a slot of a track, bus or the master, whether the strip is on or not;
+ * BM_CTL_INSERT_BYPASS and _PARAM reach the processor in the slot.  Slots
+ * run in order, in place, for every segment of a block (so with nframes
+ * from 1 to block_frames), on silence as well while the strip is on (an
+ * effect's tail), never while it is off.  A bus or the master gives its
+ * processors 2 channels.  A track gives them its own count, and runs a
+ * processor only while the track has the channel count it had when the
+ * processor was put in: one that was there before a change between mono
+ * and stereo is left out until it is replaced (bm_app sends the new ones
+ * after the CONFIG, in the same group).  Switching a strip on or off does
+ * not touch its slots: whoever removes a strip empties them.  The output
+ * of the inserts is sanitised like every strip input (see the top).
+ *
  * Returns NULL, or for BM_CTL_INSERT_SET the processor that left the slot
  * (the engine sends it back to the control side to be destroyed; for a
  * strip or slot that does not exist that is the processor in the message).

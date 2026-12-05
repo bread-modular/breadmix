@@ -366,6 +366,7 @@ typedef struct track {
     coef     to_grp[BM_MAX_BUSES];     /* post-fader output -> group k's sum */
     coef     send[BM_MAX_BUSES][2];    /* source side -> bus side */
     bm_insert_chain chain;
+    uint8_t  fx_ch[BM_MAX_INSERTS];    /* channels when the slot got its processor */
     meter    in[2], out[2];
 } track;
 
@@ -440,11 +441,29 @@ void bm_mixer_pan_gains(uint32_t channels, float pan, float *left, float *right)
     }
 }
 
-static bool chain_active(const bm_insert_chain *c)
+/* A track's slots that run: occupied, not bypassed, and prepared for the
+ * channel count the track has (a processor installed before a change
+ * between mono and stereo waits for its replacement). */
+static bool track_fx_runs(const track *t, uint32_t i)
+{
+    const bm_insert_slot *sl = &t->chain.slot[i];
+    return sl->proc && !sl->bypass && t->fx_ch[i] == t->channels;
+}
+
+static bool track_fx_active(const track *t)
 {
     for (uint32_t i = 0; i < BM_MAX_INSERTS; i++)
-        if (c->slot[i].proc && !c->slot[i].bypass) return true;
+        if (track_fx_runs(t, i)) return true;
     return false;
+}
+
+static void track_fx_process(track *t, bm_sample_t *const *io, uint32_t n)
+{
+    for (uint32_t i = 0; i < BM_MAX_INSERTS; i++)
+        if (track_fx_runs(t, i)) {
+            bm_processor *p = t->chain.slot[i].proc;
+            p->vt->process(p, io, t->channels, n);
+        }
 }
 
 /* ---- coefficients from parameters ------------------------------------- */
@@ -955,7 +974,8 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
 
     case BM_CTL_INSERT_SET: {
         bm_insert_chain *c = chain_of(m, msg);
-        if (!c) return msg->data.ptr;
+        if (!c || msg->index >= BM_MAX_INSERTS) return msg->data.ptr;
+        if (msg->strip_kind == BM_STRIP_TRACK) m->trk[msg->strip].fx_ch[msg->index] = m->trk[msg->strip].channels;
         return bm_insert_chain_set(c, msg->index, msg->data.ptr);
     }
 
@@ -1008,17 +1028,16 @@ static void mix_track(bm_mixer *m, track *t, const bm_sample_t *const *src,
 
     /* Nothing comes in and no insert could make a sound of its own: the
      * strip is silent, only its ramps move. */
-    if (!have && !chain_active(&t->chain)) return;
+    const bool fx = track_fx_active(t);
+    if (!have && !fx) return;
 
     for (uint32_t c = 0; c < nch; c++) {
         if (src[c]) input_copy(m->tin[c], src[c] + off, n, &t->in[c]);
         else memset(m->tin[c], 0, (size_t)n * sizeof(float));
     }
-    if (chain_active(&t->chain)) {
-        bm_insert_chain_process(&t->chain, m->tin, nch, n);
+    if (fx) {
+        track_fx_process(t, m->tin, n);
         for (uint32_t c = 0; c < nch; c++) k_sanitize(m->tin[c], n);
-    } else {
-        bm_insert_chain_process(&t->chain, m->tin, nch, n);   /* empty: a no-op */
     }
 
     /* A mono track feeds both sides from its one channel. */

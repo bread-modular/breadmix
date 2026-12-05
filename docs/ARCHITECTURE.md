@@ -44,8 +44,8 @@ development machine).
   alone. With a take selected the tracks are that take, with none their
   live inputs. No overdubbing: the transport is
   either recording or playing, never both.
-- **No effects**, but every strip has an insert chain with a fixed
-  block-processing interface (section 12).
+- **Insert effects**: every strip has four insert slots with a fixed
+  block-processing interface (section 12), not automated.
 
 ## 2. Hard rules
 
@@ -448,7 +448,8 @@ realtime entry points with spies at link time).
   is prepared on the control side and travels as a pointer in
   `BM_CTL_INSERT_SET`. The realtime thread swaps pointers and sends the old
   one back in `BM_EVT_INSERT_RETIRED`; the control side destroys it. Nothing
-  is ever freed on the audio thread.
+  is ever freed on the audio thread. What happens to them when the engine
+  stops: [notes/h-inserts.md](notes/h-inserts.md).
 
 ## 9. Several sound cards: drift correction
 
@@ -847,7 +848,10 @@ with every track on `live`, and a session opens with no take selected.
 
 ## 12. Insert slots
 
-`bm_insert.h` fixes the interface effects will use; there are none in v1.
+`bm_insert.h` fixes the interface of an effect; the model holds what each
+slot has (`bm_fx_slot_model`), `bm_app_insert_*` change it, and how a processor
+is made, handed over, given back and destroyed, live and offline, is in
+[notes/h-inserts.md](notes/h-inserts.md).
 
 ```c
 typedef struct bm_processor_vtbl {
