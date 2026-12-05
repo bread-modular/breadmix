@@ -10,7 +10,6 @@
 
 import { fmtValue, fxSpec, ratioText, shortLabel, snap, summary } from "./fx.js";
 import { masterView } from "./master-views.js";
-import { InsertSlotChooser, insertPositions } from "./insert-slots.js";
 import { clamp } from "./levels.js";
 import { fxKey } from "./protocol.js";
 import { $, btn, confirmBox, el, setText, setTitle } from "./ui.js";
@@ -57,6 +56,19 @@ const setAttr = (n, a, v) => { v = String(v); if (n.getAttribute(a) !== v) n.set
 
 // ---- the slots of one strip
 
+// Slot numbers belong to the session. Hiding a hole must not renumber the chain.
+function insertPositions(store, t, id) {
+  const used = [], limit = store.limits.inserts;
+  let hole = -1;
+  for (let i = 0; i < limit; i++) {
+    if (store.insert(t, id, i)) used.push(i);
+    else if (hole < 0) hole = i;
+  }
+  const end = (used.at(-1) ?? -1) + 1;
+  // Append by default; at the end of the address range reuse an earlier hole.
+  return { used, add: end < limit ? end : hole };
+}
+
 class StripSlots {
   constructor(fx, strip) {
     this.fx = fx;
@@ -68,8 +80,9 @@ class StripSlots {
     this.add = this.makeSlot(() => this.next);
     setText(this.add.name, "+");
     this.list.setAttribute("role", "group");
+    this.list.setAttribute("aria-label", "Inserts");
     this.list.append(this.used, this.add.root);
-    this.node.append(btn("cap fold", "Inserts", () => strip.mixer.toggleInserts(), "Effect slots: click to fold or unfold them on every strip"), this.list);
+    this.node.append(el("div", "cap", "Inserts"), this.list);
   }
 
   makeSlot(at) {
@@ -96,7 +109,9 @@ class StripSlots {
       moveTo(e.key === "ArrowUp" ? s.root.previousElementSibling : s.root.nextElementSibling);
     });
     s.open.addEventListener("pointerdown", (e) => {
-      if (e.button || !e.isPrimary || !this.strip.mixer.insertsOpen) return;
+      if (e.button || !e.isPrimary) return;
+      // A finger swipes through long chains; the mouse and keyboard can still reorder them.
+      if (e.pointerType === "touch" && this.used.scrollHeight > this.used.clientHeight) return;
       const rows = siblings();
       if (rows.length < 2) return;
       const centres = rows.map((n) => { const r = n.getBoundingClientRect(); return r.y + r.height / 2; });
@@ -237,26 +252,18 @@ export class Inserts {
     this.back.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1L3 6l5 5"/></svg>';
     this.back.setAttribute("aria-label", "Back to the mixer");
     this.power = el("div", "fxpower");
-    this.where = el("span", "dpath");
-    this.nav = el("div", "seg fxnav");
-    this.nav.setAttribute("role", "group");
-    this.nav.setAttribute("aria-label", "Insert slots");
-    this.slotChooser = new InsertSlotChooser(this.nav, (slot, focus) => this.open({ ...this.sel, slot }, { focus }));
-    this.name = el("span", "dname");
-    this.name.id = "fxName";
-    this.hint = el("span", "dhint");
+    this.title = el("h4", "fxtitle");
+    this.title.id = "fxName";
+    this.title.hidden = true;
     this.acts = el("div", "fxacts");
     this.closer = btn("mini ico fxclose", "", () => this.close(), "Close the insert editor (Esc)");
     this.closer.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>';
     this.closer.setAttribute("aria-label", "Close the insert editor");
-    const identity = el("div", "fxidentity");
-    identity.append(this.name, this.where);
-    this.head.append(this.power, this.back, identity, this.nav, this.hint, this.acts, this.closer);
+    this.head.append(this.power, this.title, this.acts, this.closer, this.back);
     this.body = el("div", "dbody");
     this.grip = el("div", "fxgrip");
     this.root.append(this.grip, this.head, this.body);
     this.#grip();
-    this.root.setAttribute("aria-labelledby", "fxName");
 
     // Esc closes it; Tab and Shift + Tab go round its controls (elsewhere in the mixer Tab switches the view)
     this.root.addEventListener("keydown", (e) => {
@@ -411,25 +418,16 @@ export class Inserts {
     this.refresh();
   }
 
-  // Builds the body again when what it shows changed; the header every time.
+  // Rebuild when the selected effect or mode changes.
   refresh() {
     if (!this.isOpen) return;
     const { store } = this.app, { t, id, slot } = this.sel, x = store.insert(t, id, slot), type = x?.type ?? "";
     if (!type) this.choosing = false;
     const sig = `${t}:${id}:${slot}:${type}:${this.choosing}:${this.gen}:${this.root.clientWidth < 800}`;
     if (sig !== this.built) { this.built = sig; this.#build(x); }
-    this.#header(x);
+    this.root.classList.toggle("byp", !!x && this.bypassed());
     this.#watch();
     for (const u of this.updaters) u(x);
-  }
-
-  #header(x) {
-    const { store } = this.app, { t, id, slot } = this.sel, desc = x && store.fx.get(x.type);
-    setText(this.where, `${store.stripName({ t, id })} · insert ${slot + 1}`);
-    setText(this.name, x ? desc?.label ?? x.type : this.choosing ? "" : "Empty slot");
-    setText(this.hint, x ? (this.choosing ? `Replace ${desc?.label ?? x.type} with:` : `${x.bypass ? "Bypassed. " : ""}${ABOUT[x.type] ?? ""}`) : "Choose an effect for this slot");
-    this.root.classList.toggle("byp", !!x && this.bypassed());
-    this.slotChooser.update(store, t, id, slot);
   }
 
   // ---- the body
@@ -478,6 +476,16 @@ export class Inserts {
     else if (!desc) this.body.append(el("div", "pempty", `This breadmixd does not describe the effect "${x.type}" any more. Replace or remove it.`));
     else if (master) masterView(this, desc, viewGeneric);
     else (VIEWS[x.type] ?? viewGeneric)(this, desc);
+    const name = desc?.label ?? x?.type;
+    setText(this.title, name ?? "");
+    this.title.hidden = !name;
+    if (name && !this.choosing) {
+      this.root.setAttribute("aria-labelledby", this.title.id);
+      this.root.removeAttribute("aria-label");
+    } else {
+      this.root.removeAttribute("aria-labelledby");
+      this.root.setAttribute("aria-label", name ? `Replace ${name}` : "Choose an effect");
+    }
     this.sig = "";
     if (had && !this.root.contains(document.activeElement)) this.#focusInside();
   }

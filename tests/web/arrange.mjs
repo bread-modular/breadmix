@@ -708,8 +708,8 @@ try {
       await f.until(`document.querySelector("${gh} .fxb").classList.contains("used")`, "FX lit: the group has an effect");
       await f.click(`${gh} .fxb`);
       await f.until(`!document.getElementById("fxEditor").hidden && document.getElementById("fxEditor").getBoundingClientRect().top >= document.getElementById("arrange").getBoundingClientRect().bottom`, "the editor under the arrangement");
-      is(await f.eval(`[document.getElementById("mixer").hidden, document.querySelector("#fxEditor .dpath").textContent, document.querySelector("#fxEditor .dname").textContent]`),
-        [true, "Drums · insert 1", await f.eval(`breadmix.store.fx.get(${JSON.stringify(type)}).label`)], "the group's effect, the mixer not shown");
+      is(await f.eval(`[document.getElementById("mixer").hidden, breadmix.fx.sel, document.querySelector("#fxEditor .fxtitle").textContent]`),
+        [true, { t: "bus", id: g, slot: 0 }, await f.eval(`breadmix.store.fx.get(${JSON.stringify(type)}).label`)], "the group's effect, the mixer not shown");
       await shot("groups-fx");
       await f.click("#fxEditor .fxclose");
       await f.until(`document.getElementById("fxEditor").hidden`, "closed");

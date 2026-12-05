@@ -282,7 +282,7 @@ export function masterView(ed, desc, fallback) {
     left.append(hist.box, env.box, legend([["#b9b8ae", "Level"], ["var(--accent)", "Gain reduction"], ["var(--critical)", "Ceiling", true]]));
     const right = el("div", "dcol fixed");
     fixedWidth(right, 280);
-    right.append(card("Limiter", knobs(knob(p("gain"), { label: "Gain" }), knob(p("ceil"), { label: "Ceiling" }), knob(p("la"), { label: "Look-ahead" }))),
+    right.append(card(null, knobs(knob(p("gain"), { label: "Gain" }), knob(p("ceil"), { label: "Ceiling" }), knob(p("la"), { label: "Look-ahead" }))),
       card("Release", knobs(ed.dim(knob(p("rel"), { label: "Release" }), () => !!auto && auto.value >= 0.5), auto ? labelled(auto, "Auto release", toggle(auto, "AUTO")) : null),
         el("div", "info", "Auto: the release follows the music: fast after a lone peak, held at the average reduction while the limiter works all the time.")));
     body.append(left, right);
@@ -308,7 +308,7 @@ export function masterView(ed, desc, fallback) {
     } else mid.append(hist.box, env.box);
     const right = el("div", "dcol fixed");
     fixedWidth(right, 300);
-    right.append(card("Compressor", knobs(knob(p("thr"), { label: "Threshold" }), knob(p("ratio"), { label: "Ratio" }), knob(p("makeup"), { label: "Make-up" }),
+    right.append(card(null, knobs(knob(p("thr"), { label: "Threshold" }), knob(p("ratio"), { label: "Ratio" }), knob(p("makeup"), { label: "Make-up" }),
       knob(p("att"), { label: "Attack" }), knob(p("rel"), { label: "Release" }))),
       card("Mix", knobs(knob(p("knee"), { label: "Knee" }), knob(p("mix"), { label: "Dry / wet" }))));
     if (isMobile()) body.append(mid, right); else body.append(curve.box, mid, right);

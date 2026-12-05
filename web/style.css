@@ -189,39 +189,26 @@ svg.knob { width: 34px; height: 34px; flex: 0 0 34px; cursor: ns-resize; touch-a
 .send .stag[data-maps]::after { margin: 0; }
 
 .inserts { padding: 4px 10px; }
-.cap.fold { border: 0; background: none; padding: 0; width: 100%; margin: 0; cursor: pointer; color: var(--text-muted); font-size: 10px; min-height: 14px; }
-.cap.fold::after { content: "\25b8"; }
-body.fx-open .cap.fold::after { content: "\25be"; }
+.inserts > .cap { margin-bottom: 0; }
 
-/* Occupied insert positions and one Add button. Folded, the effects are marks. */
-.slots { display: flex; justify-content: center; gap: 3px; padding: 3px 0 1px; }
-body.fx-open .slots { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; padding: 3px 0; }
-body.fx-open #tracks .slots { min-height: var(--track-fx-height, 0); }
-.fxused { display: flex; flex: 1 1 auto; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
-body.fx-open .fxused { display: grid; grid-auto-rows: var(--fx-row, 22px); max-height: calc(4 * var(--fx-row, 22px) + 9px); overflow-x: hidden; overflow-y: auto; }
-.fxslot { position: relative; display: flex; align-items: center; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); }
-body.fx-open .fxslot { height: 22px; padding-left: 4px; }
+/* Occupied insert positions in a scrollable list, with one Add button below. */
+.slots { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 3px; padding: 3px 0; }
+#tracks .slots { min-height: var(--track-fx-height, 0); }
+.fxused { display: grid; gap: 3px; min-width: 0; grid-auto-rows: var(--fx-row, 22px); max-height: calc(4 * var(--fx-row, 22px) + 9px); overflow: hidden auto; scrollbar-width: thin; }
+.fxslot { position: relative; display: flex; align-items: center; min-width: 0; height: var(--fx-row, 22px); padding-left: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); }
 .fxopen { flex: 1 1 auto; align-self: stretch; min-width: 0; display: flex; align-items: center; border: 0; background: none; padding: 0 5px; cursor: pointer; text-align: left; border-radius: 5px; }
 .fxname { font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .fxslot:hover { border-color: var(--text-muted); }
 .fxslot.free { border-style: dashed; background: none; }
-.fxused .fxopen { touch-action: pan-x; }
-body.fx-open .fxused .fxopen { touch-action: none; }
+.fxused:not(:has(> :nth-child(5))) .fxopen { touch-action: none; }
 .fxslot.dragging { z-index: 2; border-color: var(--accent); }
-body.fx-open .fxslot.free { justify-self: center; width: 100%; padding-left: 0; }
+.fxslot.free { justify-self: center; width: 100%; padding-left: 0; }
 .fxslot.free .fxopen { justify-content: center; color: var(--text-muted); padding: 0; }
 .fxslot.free .fxname { font-weight: 400; font-size: 13px; line-height: 1; }
 .fxslot.byp .fxname { opacity: 0.45; }
 .fxslot.unknown .fxname { color: var(--warning); }
 .fxslot.sel { border-color: var(--accent); background: var(--surface-2); border-style: solid; }
 .fxopen:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-dim); }
-body:not(.fx-open) .fxslot { flex: 1 1 0; min-width: 8px; height: 10px; border-radius: 3px; }
-body:not(.fx-open) .fxslot.free { flex: 0 0 24px; }
-body:not(.fx-open) .fxslot.free .fxname { display: inline; }
-body:not(.fx-open) .fxslot .pwr, body:not(.fx-open) .fxslot .fxname { display: none; }
-body:not(.fx-open) .fxslot:not(.free) { background: var(--accent); border-color: var(--accent); }
-body:not(.fx-open) .fxslot.byp { background: transparent; border-color: var(--accent-dim); }
-body:not(.fx-open) .fxslot.sel { box-shadow: 0 0 0 1px var(--surface-1), 0 0 0 2px var(--text-primary); }
 .pwr { flex: 0 0 auto; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--text-muted); background: transparent; padding: 0; cursor: pointer; }
 .pwr.on { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 5px color-mix(in srgb, var(--accent) 60%, transparent); }
 .strip.fxsel .shead { box-shadow: inset 0 -2px 0 var(--accent); }
@@ -383,14 +370,9 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .fxgrip:hover, .fxgrip:focus-visible { box-shadow: inset 0 2px 0 var(--accent-dim); }
 .fxhead { display: flex; align-items: center; gap: 6px 12px; padding: 5px 8px 5px 12px; min-height: 38px; border-bottom: 1px solid var(--line); flex: 0 0 auto; min-width: 0; }
 .dback { display: none; }
-.dpath { font-size: 11px; letter-spacing: 0.12em; color: var(--text-muted); font-weight: 700; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; max-width: none; }
-.fxnav { flex: 1 1 50%; min-width: 0; border: 0; }
-.fxnav button { flex: none; border-radius: 4px; }
-.fxnav .fxnavadd { min-width: 28px; }
-.fxidentity { display: flex; flex-direction: column; min-width: 0; }
-.dname { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
-.dhint { color: var(--text-muted); font-size: 11px; flex: 1 1 120px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fxacts { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.fxtitle { min-width: 0; margin: 0; color: var(--text-primary); font-size: 14px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.fxacts { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.fxpower { flex: 0 0 auto; }
 .fxpower:empty { display: none; }
 .fxpow { min-width: 75px; }
 .tg.fxpow.on { background: var(--critical); border-color: var(--critical); color: #fff; }
@@ -402,7 +384,6 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .sccard .schint.warn { color: var(--warning); }
 .fxslot.keyed .fxopen { padding-right: 18px; }
 .fxslot.keyed::after { content: "SC"; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: 8px; font-weight: 700; letter-spacing: 0.04em; color: var(--accent); pointer-events: none; }
-body:not(.fx-open) .fxslot.keyed::after { content: none; }
 .mini.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .mini.danger:hover:enabled { background: var(--critical); border-color: var(--critical); color: #fff; }
 .fxclose { width: 24px; padding: 0; flex: 0 0 auto; }
@@ -509,17 +490,10 @@ svg text { font-family: inherit; }
 body.fxed-open #learnBar { bottom: calc(var(--fx-px) + 28px); }
 body.fxed-open #toasts { bottom: calc(var(--fx-px) + 24px); }
 body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) + 76px); }
-/* Keep a stable two-row header on phones: effect identity and bypass, then slot/actions. */
+/* Keep the editor actions comfortably tappable on phones. */
 @media (max-width: 760px), (max-height: 560px) {
-  .fxhead { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "power title actions back" "nav nav nav nav"; gap: 4px 7px; padding: 5px 8px; }
-  .fxhead .fxpower { grid-area: power; }
-  .fxhead .dback { grid-area: back; }
-  .fxidentity { grid-area: title; }
-  .fxhead .fxnav { grid-area: nav; }
-  .fxhead .fxacts { grid-area: actions; }
-  .fxhead .dhint { display: none; }
-  .fxhead .tg, .fxhead .mini, #fxEditor .dback, .fxhead .fxnav :is(select, button) { height: 40px; }
-  .fxhead .fxnav button { min-width: 38px; }
+  .fxhead { gap: 4px 7px; padding: 5px 8px; }
+  .fxhead .tg, .fxhead .mini, #fxEditor .dback { height: 40px; }
   .fxhead .mini { padding-inline: 7px; }
   .fxhead .fxacts { gap: 4px; }
   .fxhead .fxpower button, #fxEditor .dback { min-width: 44px; }
@@ -528,7 +502,6 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
   .fxpager { grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .fxpager .mini, .fxpager select { height: 40px; }
   #fxEditor .fxenum, #fxEditor .card .tg, #fxEditor .scsrc { min-height: 40px; font-size: 13px; }
-  .fxhead .dname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 @container (max-width: 795px) {
   .fxpicks { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
@@ -734,14 +707,9 @@ dialog::backdrop { background: #0009; }
   .mini { height: 28px; padding: 0 9px; }
   .seg button { height: 28px; }
   .mb { height: 32px; }
-  body.fx-open .slots { --fx-row: 30px; }
-  body.fx-open .fxslot { height: 30px; }
-  body:not(.fx-open) .fxslot { height: 24px; }
-  body:not(.fx-open) .fxslot.free { flex-basis: 32px; }
+  .slots { --fx-row: 30px; }
   .pwr { width: 18px; height: 18px; }
   .kn svg.knob { width: 44px; height: 44px; flex-basis: 44px; }
-  .fxnav :is(select, button) { min-height: 36px; }
-  .fxnav .fxnavadd { min-width: 36px; }
   .mitem { padding: 11px 10px; }
   .btn { height: 38px; }
   body { -webkit-touch-callout: none; }
@@ -803,7 +771,7 @@ dialog::backdrop { background: #0009; }
 .master-view .sccard .scsrc { width: 102px; }
 .master-view .grcell { font-size: 10px; }
 /* Each cut has a switch, a slope selector and a pair of knob columns. */
-.master-view[data-type="filter"] .fixed { flex-direction: row; }
+.master-view[data-type="filter"] .fixed { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; }
 .master-view[data-type="filter"] .fixed > .card { display: grid; align-content: space-evenly; gap: 6px; }
 .master-view[data-type="filter"] h5 { justify-content: center; }
 .master-view[data-type="filter"] .knobs, .master-view .character .knobs { display: grid; grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; width: 100%; }
@@ -812,7 +780,6 @@ dialog::backdrop { background: #0009; }
 @container detail (max-width: 799px) and (min-height: 360px) {
   #fxEditor .master-view { flex-direction: column; }
   .master-view .dcol.fixed { width: auto; }
-  .master-view[data-type="filter"] .fixed > .card { flex: 1; }
 }
 @container detail (max-height: 359px) {
   .master-view .dcol { gap: 4px; }
@@ -822,7 +789,7 @@ dialog::backdrop { background: #0009; }
 }
 @container detail (max-width: 799px) and (max-height: 359px) {
   .master-view .dcol.fixed { width: 53%; }
-  .master-view[data-type="filter"] .fixed { flex-direction: column; }
+  .master-view[data-type="filter"] .fixed { grid-template-columns: minmax(0, 1fr); }
   .master-view[data-type="filter"] .fixed > .card { grid-template-columns: auto 1fr; align-items: center; }
   .master-view[data-type="filter"] .knobs { grid-area: 1 / 2 / span 2; }
 }
@@ -840,20 +807,16 @@ dialog::backdrop { background: #0009; }
 @container detail (min-width: 800px) and (max-height: 340px) {
   .master-view:is([data-type="glue"], [data-type="compressor"]) .fixed { width: 375px; }
   .master-view .fixed > .card { flex-direction: row; align-items: center; }
-  .master-view[data-type="glue"] .fixed > .card:first-child { flex-wrap: wrap; }
-  .master-view[data-type="glue"] .fixed > .card:first-child h5 { display: none; }
-  .master-view[data-type="glue"] .fixed > .card:first-child > .ctl { flex-direction: column; }
+  .master-view[data-type="glue"] .fixed > .card:first-of-type { flex-wrap: wrap; }
+  .master-view[data-type="glue"] .fixed > .card:first-of-type h5 { display: none; }
+  .master-view[data-type="glue"] .fixed > .card:first-of-type > .ctl { flex-direction: column; }
   .master-view .fixed .kn { width: 45px; }
   .master-view[data-type="multiband"] .fixed { gap: 2px; }
-}
-@media (min-width: 545px) and (max-height: 560px) {
-  #fxEditor:has(.master-view) .fxhead { display: flex; gap: 4px; }
-  #fxEditor:has(.master-view) .fxidentity { flex: 1; }
 }
 @container detail (max-height: 359px) {
   .master-view .sccard h5 { display: none; }
   .master-view .sccard { padding: 2px; }
-  .master-view[data-type="glue"] .fixed > .card:first-child > .ctl { flex-direction: row; }
+  .master-view[data-type="glue"] .fixed > .card:first-of-type > .ctl { flex-direction: row; }
   .master-view .fixed .card > .info:not(.warn) { display: none; }
 }
 @container detail (max-width: 650px) and (max-height: 359px) {
@@ -863,7 +826,7 @@ dialog::backdrop { background: #0009; }
   .master-view .fixed { zoom: .87; }
   .master-view .info:not(.warn) { display: none; }
   .master-view .sccard h5 { display: none; }
-  .master-view[data-type="glue"] .fixed > .card:first-child > .ctl { flex-direction: row; }
+  .master-view[data-type="glue"] .fixed > .card:first-of-type > .ctl { flex-direction: row; }
 }
 
 .master-view .band-gr { background: var(--track); height: 5px; width: 100%; border-radius: 2px; overflow: hidden; }
