@@ -29,6 +29,7 @@
 #ifndef BREADMIX_BM_MODEL_H
 #define BREADMIX_BM_MODEL_H
 
+#include "bm_fx.h"          /* BM_FX_MAX_PARAMS */
 #include "bm_types.h"
 
 #ifdef __cplusplus
@@ -41,6 +42,21 @@ typedef struct bm_input_ref {
     uint16_t channel;             /* first channel on that device, from 0; */
                                   /* a stereo track also takes channel + 1 */
 } bm_input_ref;
+
+/*
+ * One insert slot of a strip (docs/ARCHITECTURE.md, section 12): the effect
+ * in it, by its bm_fx type name ("" = empty), and the values of its
+ * parameters, numbered as in its bm_fx_desc (params[i] for i < n_params,
+ * always within [min, max]; the rest are 0).  Slots run in index order.
+ * Not automated: a take is heard through the inserts the strips have now.
+ * An empty slot is all zero.  bm_app keeps the realtime side in step
+ * (bm_app_insert_set, _bypass, _param).
+ */
+typedef struct bm_fx_slot_model {
+    char  type[BM_ID_LEN];        /* "" = empty; zero-filled after the name */
+    bool  bypass;
+    float params[BM_FX_MAX_PARAMS];
+} bm_fx_slot_model;
 
 typedef struct bm_send_model {
     float level_db;               /* BM_GAIN_MIN_DB = off */
@@ -63,6 +79,7 @@ typedef struct bm_track_model {
     bool          rec_arm;        /* recorded by the next take */
     bool          to_master;      /* its own output feeds the master */
     bm_send_model sends[BM_MAX_BUSES];   /* indexed by bus slot */
+    bm_fx_slot_model inserts[BM_MAX_INSERTS];
 } bm_track_model;
 
 /* What a bus is (bm_bus_model.role); the numbers are not stored anywhere. */
@@ -80,11 +97,13 @@ typedef struct bm_bus_model {
     float    pan;                 /* balance */
     bool     mute;
     bool     solo;
+    bm_fx_slot_model inserts[BM_MAX_INSERTS];
 } bm_bus_model;
 
 typedef struct bm_master_model {
     float gain_db;
     bool  mute;
+    bm_fx_slot_model inserts[BM_MAX_INSERTS];
 } bm_master_model;
 
 /* A MIDI controller bound to a parameter ("learn"). */
@@ -115,6 +134,11 @@ typedef struct bm_settings {
     uint16_t        out_right;
 } bm_settings;
 
+/*
+ * About 92 KB with the inserts (4 slots of 196 bytes on 73 strips): copy it
+ * into memory of its own (malloc, a static), never onto the stack of a
+ * thread other than main (512 KB on macOS).
+ */
 typedef struct bm_model {
     /* Increased on every change of structure (strip added / removed /
      * moved, session loaded, engine reconfigured).  Meter frames carry it
@@ -146,15 +170,16 @@ void bm_model_init(bm_model *m);
 
 /*
  * Appends a track with default values (0 dB, centre, armed, live, to
- * master, sends off) and the next free id and slot.  `name` NULL = "Track
+ * master, sends off, every insert slot empty) and the next free id and slot.  `name` NULL = "Track
  * <n>".  Returns its index in m->tracks or a negative bm_err (BM_ERR_FULL,
  * BM_ERR_INVALID for channels other than 1 or 2).
  */
 int bm_model_add_track(bm_model *m, const char *name, uint8_t channels,
                        const bm_input_ref *input);
 
-/* Appends a bus; returns its index or BM_ERR_FULL.  The matching send of
- * every track is reset to "off, post-fader". */
+/* Appends a bus (every insert slot empty); returns its index or
+ * BM_ERR_FULL.  The matching send of every track is reset to "off,
+ * post-fader". */
 int bm_model_add_bus(bm_model *m, const char *name);
 
 /* Removes a strip, keeping the order of the others, and drops the MIDI
@@ -219,6 +244,26 @@ int bm_model_get_param(const bm_model *m, bm_strip_kind kind, uint32_t index_in_
                        bm_param param, uint32_t send_slot, float *value);
 int bm_model_set_param(bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
                        bm_param param, uint32_t send_slot, float value);
+
+/*
+ * The BM_MAX_INSERTS insert slots of a strip, given by its index in the
+ * model's array (ignored for the master); NULL for an unknown kind or an
+ * index out of range.
+ */
+bm_fx_slot_model *bm_model_inserts(bm_model *m, bm_strip_kind kind, uint32_t index_in_model);
+const bm_fx_slot_model *bm_model_inserts_c(const bm_model *m, bm_strip_kind kind,
+                                           uint32_t index_in_model);
+
+/*
+ * Makes `slot` hold a new effect of type `desc` (NULL = empty): the name
+ * zero-filled, not bypassed, every parameter at its default.
+ */
+void bm_model_insert_init(bm_fx_slot_model *slot, const bm_fx_desc *desc);
+
+/* A parameter value limited to the range of parameter `param` of `desc`
+ * (NaN = the default; a "bool" or "enum" rounded to a whole number).
+ * `param` must be < desc->n_params. */
+float bm_model_insert_clamp(const bm_fx_desc *desc, uint32_t param, float value);
 
 #ifdef __cplusplus
 }

@@ -6,6 +6,7 @@
 
 #include "breadmix/bm_util.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -306,4 +307,47 @@ int bm_model_set_param(bm_model *m, bm_strip_kind kind, uint32_t index_in_model,
 {
     float v = bm_param_clamp(param, value);
     return access_param(m, kind, index_in_model, param, send_slot, &v, true);
+}
+
+bm_fx_slot_model *bm_model_inserts(bm_model *m, bm_strip_kind kind, uint32_t index_in_model)
+{
+    switch (kind) {
+    case BM_STRIP_TRACK:
+        return index_in_model < m->n_tracks ? m->tracks[index_in_model].inserts : NULL;
+    case BM_STRIP_BUS:
+        return index_in_model < m->n_buses ? m->buses[index_in_model].inserts : NULL;
+    case BM_STRIP_MASTER:
+        return m->master.inserts;
+    default:
+        return NULL;
+    }
+}
+
+const bm_fx_slot_model *bm_model_inserts_c(const bm_model *m, bm_strip_kind kind,
+                                           uint32_t index_in_model)
+{
+    return bm_model_inserts((bm_model *)(uintptr_t)m, kind, index_in_model);
+}
+
+void bm_model_insert_init(bm_fx_slot_model *slot, const bm_fx_desc *desc)
+{
+    memset(slot, 0, sizeof *slot);
+    if (!desc) return;
+    bm_strlcpy(slot->type, desc->type, sizeof slot->type);
+    for (uint32_t i = 0; i < desc->n_params && i < BM_FX_MAX_PARAMS; i++)
+        slot->params[i] = bm_model_insert_clamp(desc, i, desc->params[i].def);
+}
+
+float bm_model_insert_clamp(const bm_fx_desc *desc, uint32_t param, float value)
+{
+    const bm_fx_param_desc *p = &desc->params[param];
+    if (value != value) value = p->def;            /* NaN */
+    if (value < p->min) value = p->min;
+    if (value > p->max) value = p->max;
+    /* A switch or a choice is a whole number, as the processor takes it. */
+    if (p->kind && (strcmp(p->kind, "bool") == 0 || strcmp(p->kind, "enum") == 0)) {
+        value = roundf(value);
+        if (value > p->max) value = p->max;
+    }
+    return value;
 }

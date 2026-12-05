@@ -3,7 +3,9 @@
 
 #include "breadmix/bm_model.h"
 
+#include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 BM_TEST(model_defaults)
 {
@@ -212,8 +214,79 @@ BM_TEST(model_buses_and_mappings)
     free(m);
 }
 
+BM_TEST(model_insert_slots)
+{
+    bm_model *m = malloc(sizeof *m);
+    BM_REQUIRE(m != NULL);
+    memset(m, 0x5a, sizeof *m);
+    bm_model_init(m);
+    bm_fx_slot_model zero;
+    memset(&zero, 0, sizeof zero);
+    BM_CHECK(memcmp(m->master.inserts, &zero, sizeof zero) == 0);
+    for (uint32_t b = 0; b < m->n_buses; b++)
+        for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
+            BM_CHECK(memcmp(&m->buses[b].inserts[k], &zero, sizeof zero) == 0);
+
+    /* New strips come with empty slots, also where an old one was. */
+    m->tracks[0].inserts[2].type[0] = 'x';
+    m->tracks[1].inserts[3].bypass = true;
+    const int t = bm_model_add_track(m, "A", 2, NULL);
+    BM_REQUIRE(t == 0);
+    for (uint32_t k = 0; k < BM_MAX_INSERTS; k++)
+        BM_CHECK(memcmp(&m->tracks[0].inserts[k], &zero, sizeof zero) == 0);
+    const int t2 = bm_model_add_track(m, "B", 1, NULL);
+    BM_REQUIRE(t2 == 1);
+    BM_CHECK(memcmp(&m->tracks[1].inserts[3], &zero, sizeof zero) == 0);
+
+    /* The accessor. */
+    BM_CHECK(bm_model_inserts(m, BM_STRIP_TRACK, 1) == m->tracks[1].inserts);
+    BM_CHECK(bm_model_inserts(m, BM_STRIP_TRACK, 2) == NULL);
+    BM_CHECK(bm_model_inserts(m, BM_STRIP_BUS, 0) == m->buses[0].inserts);
+    BM_CHECK(bm_model_inserts(m, BM_STRIP_BUS, m->n_buses) == NULL);
+    BM_CHECK(bm_model_inserts(m, BM_STRIP_MASTER, 77) == m->master.inserts);
+    BM_CHECK(bm_model_inserts(m, (bm_strip_kind)9, 0) == NULL);
+    BM_CHECK(bm_model_inserts_c(m, BM_STRIP_TRACK, 0) == m->tracks[0].inserts);
+
+    /* A slot made for an effect: its name zero-filled, its defaults within
+     * range, switches and choices whole. */
+    static const bm_fx_param_desc params[] = {
+        { "level", "Level", "dB", "lin", "", -12.0f, 12.0f, 3.0f, 0.0f },
+        { "on", "On", "", "bool", "", 0.0f, 1.0f, 1.0f, 1.0f },
+        { "mode", "Mode", "", "enum", "a,b,c", 0.0f, 2.0f, 2.0f, 1.0f },
+        { "odd", "Odd", "", "lin", "", 0.0f, 1.0f, 5.0f, 0.0f },   /* a default out of range */
+    };
+    static const bm_fx_desc desc = { "toy", "Toy", 4, params };
+    bm_fx_slot_model *s = &m->tracks[1].inserts[1];
+    memset(s, 0x77, sizeof *s);
+    bm_model_insert_init(s, &desc);
+    BM_CHECK_STR(s->type, "toy");
+    for (size_t i = strlen("toy"); i < sizeof s->type; i++) BM_CHECK(s->type[i] == '\0');
+    BM_CHECK(!s->bypass);
+    BM_CHECK(s->params[0] == 3.0f && s->params[1] == 1.0f && s->params[2] == 2.0f);
+    BM_CHECK(s->params[3] == 1.0f);
+    for (uint32_t i = 4; i < BM_FX_MAX_PARAMS; i++) BM_CHECK(s->params[i] == 0.0f);
+    BM_CHECK(bm_model_insert_clamp(&desc, 0, 100.0f) == 12.0f);
+    BM_CHECK(bm_model_insert_clamp(&desc, 0, -100.0f) == -12.0f);
+    BM_CHECK(bm_model_insert_clamp(&desc, 0, 0.3f) == 0.3f);
+    BM_CHECK(bm_model_insert_clamp(&desc, 0, nanf("")) == 3.0f);
+    BM_CHECK(bm_model_insert_clamp(&desc, 1, 0.4f) == 0.0f);
+    BM_CHECK(bm_model_insert_clamp(&desc, 1, 0.5f) == 1.0f);
+    BM_CHECK(bm_model_insert_clamp(&desc, 2, 1.4f) == 1.0f);
+    BM_CHECK(bm_model_insert_clamp(&desc, 2, 7.0f) == 2.0f);
+    bm_model_insert_init(s, NULL);
+    BM_CHECK(memcmp(s, &zero, sizeof zero) == 0);
+
+    /* A removed track takes its slots along; the others keep theirs. */
+    bm_model_insert_init(&m->tracks[1].inserts[0], &desc);
+    BM_CHECK_EQ_I(bm_model_remove_track(m, m->tracks[0].id), BM_OK);
+    BM_CHECK_STR(m->tracks[0].name, "B");
+    BM_CHECK_STR(m->tracks[0].inserts[0].type, "toy");
+    free(m);
+}
+
 BM_TEST_MAIN("model",
              BM_CASE(model_defaults),
              BM_CASE(model_tracks_ids_and_slots),
              BM_CASE(model_params),
-             BM_CASE(model_buses_and_mappings))
+             BM_CASE(model_buses_and_mappings),
+             BM_CASE(model_insert_slots))
