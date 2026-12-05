@@ -83,6 +83,7 @@ export class Mixer {
   layout() {
     const pinned = this.buses.offsetWidth + this.masterBox.offsetWidth;
     this.root.style.setProperty("--master-w", `${this.masterBox.offsetWidth}px`);
+    this.root.style.setProperty("--pinned-w", `${pinned}px`);
     document.body.classList.toggle("pinbuses", pinned < this.root.clientWidth * 0.48);
   }
 

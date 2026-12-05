@@ -33,6 +33,14 @@ async function load(query, w, h) {
   await f.until("window.breadmix?.client.link === 'synced' && breadmix.store.status !== null && document.querySelectorAll('.strip').length > 0", "the page to connect");
 }
 // track n (from 0) as the mock daemon has it / a selector for one of its controls
+// Drag far enough to cross the destination strip's centre, at the current strip width.
+async function dragHeader(from, to) {
+  const dx = await f.eval(`(() => {
+    const mid = s => { const r = document.querySelector(s).getBoundingClientRect(); return r.x + r.width / 2; };
+    return mid(${JSON.stringify(to)}) - mid(${JSON.stringify(from)});
+  })()`);
+  await f.drag(`${from} .shead`, Math.round(dx) + Math.sign(dx) * 8, 0, { steps: 45 });
+}
 const daemon = (expr) => f.eval(`breadmix.mock.state.${expr}`);
 const id = (n) => daemon(`tracks[${n}].id`);
 const ctl = async (n, p) => `[data-map="track:${await id(n)}:${p}"]`;
@@ -162,7 +170,7 @@ try {
     await f.until(`breadmix.mock.state.tracks[8].channels === 2`);
     is(await daemon("tracks[8].input"), { device: "mock:UMC1820:0", channel: 4 }, "input");
     await shows(`document.querySelector("#tracks .strip:nth-of-type(9) .ssub").textContent`, "5+6 UMC1820", "subtitle");
-    await f.drag("#tracks .strip:nth-of-type(9) .shead", -300, 0, { steps: 20 });
+    await dragHeader("#tracks .strip:nth-of-type(9)", "#tracks .strip:nth-of-type(6)");
     await f.until(`breadmix.mock.state.tracks.findIndex((t) => t.name === "Cowbell") === 5`);
     await shows(`[...document.querySelectorAll("#tracks .sname")].map((n) => n.textContent).indexOf("Cowbell")`, 5, "on screen");
     ok(await f.eval(`!document.querySelector(".popover")`), "the drag must not open the menu");
@@ -759,7 +767,7 @@ try {
   });
   await step("groups: the group's strip is a bus: level, balance, mute, solo, inserts, meter", async () => {
     const g = await group(), sel = (p) => `#tracks .strip.group [data-map="bus:${g}:${p}"]`;
-    is(await f.eval(`[...document.querySelectorAll("#tracks .strip.group .cap > span:first-child")].map((n) => n.textContent)`), ["Balance", "Level"], "a bus's sections");
+    is(await f.eval(`[...document.querySelectorAll("#tracks .strip.group .pansec .cap, #tracks .strip.group .fad .cap > span:first-child")].map((n) => n.textContent)`), ["Balance", "Level"], "a bus's sections");
     ok(await f.eval(`!!document.querySelector("#tracks .strip.group .inserts") && !document.querySelector("#tracks .strip.group .sendsec, #tracks .strip.group .mb.arm, #tracks .strip.group .sinput")`), "inserts; no sends, arm or input");
     await f.drag(sel("gain"), 0, -30, { steps: 10 }); await sleep(100);
     ok(await daemon(`buses.find((b) => b.id === ${g}).gain`) > 0, "level");
@@ -829,9 +837,9 @@ try {
     is(await item("Move left"), true);
     await shows(names, ["Tom 1", "Drums", "Snare top", "Kick", "Snare btm", "Hat", "Tom 2", "Overheads", "Room"], "past the whole group");
     // the mouse: Tom 1 dragged right past the group lands after it; a member dragged stays in its group
-    await f.drag(`#tracks .strip:not(.member):not(.group) .shead`, 360, 0, { steps: 12 });
+    await dragHeader("#tracks .strip:not(.member):not(.group)", "#tracks .strip.member.glast");
     await shows(names, ["Drums", "Snare top", "Kick", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room"], "dragged past the group");
-    await f.drag(`#tracks .strip.member.gfirst .shead`, 900, 0, { steps: 45 });                     // the first steps stay on the header
+    await dragHeader("#tracks .strip.member.gfirst", "#tracks .strip.member.glast");
     await shows(names, ["Drums", "Kick", "Snare btm", "Hat", "Snare top", "Tom 1", "Tom 2", "Overheads", "Room"], "dragged to the end of its group, not out of it");
     await head("Snare top");
     is(await item("Out of group Drums"), true);

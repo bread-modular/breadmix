@@ -244,8 +244,13 @@ body.fxed-open #mixer { overflow-y: auto; }
 #tracks, #buses, #master { display: grid; grid-row: span 4; grid-template-rows: subgrid; grid-auto-flow: column; row-gap: 0; column-gap: 10px; }
 #tracks > *, #buses > *, #master > * { grid-row: span 4; }
 #tracks { justify-content: start; }
-#trackAdders { display: contents; }
-#trackAdders .adder { grid-row: span 4; }
+/* Keep the creation controls on the leading edge of each bank, not under
+   sticky returns when the session is wider than the mixer. */
+#trackAdders { display: flex; flex-direction: column; gap: 4px; grid-column: 1; }
+#trackAdders .adder { flex: 1; }
+#buses > .adder { grid-column: 1; }
+#mixer { scroll-padding-right: var(--master-w); }
+body.pinbuses #mixer { scroll-padding-right: var(--pinned-w); }
 .adder { width: 34px; }
 .strip { display: grid; grid-template-rows: subgrid; row-gap: 0; }
 .strip.bus > .sec.fad, .strip.master > .sec.fad { margin-top: 0; }
@@ -278,12 +283,19 @@ body.fx-open .fxused:not([hidden]) + .fxslot.free { margin-top: calc((var(--fx-r
 body:not(.fx-open) .fxsummary { display: none; }
 .fxused .fxopen { touch-action: none; }
 .fxslot.dragging { z-index: 2; box-shadow: 0 6px 16px #000a; border-color: var(--accent); }
+/* In the docked laptop layout leave the space recovered by resizing the
+   drawer to the fader, rather than overflowing the mixer with tall FX pills. */
+@media (min-width: 761px) and (min-height: 561px) and (max-height: 760px) {
+  body.fxed-open .slots { --fx-row: 25px; }
+  body.fxed-open .strip .fxsummary { display: none; }
+  body.fxed-open .strip .sec { padding-block: 4px; }
+}
 @media (min-width: 761px) and (min-height: 861px) { body.fx-open .sec.inserts { min-height: 174px; } }
 @media (max-width: 760px) {
   #mixer { padding: 6px 0 4px 4px; grid-template-rows: auto auto auto minmax(100px,1fr) 28px; }
   #tracks, #buses, #master { grid-row: span 5; }
   #tracks > #trackAdders, #buses > .adder { grid-row: 5; grid-column: 1; }
-  #trackAdders { display: flex; gap: 2px; width: clamp(92px, calc((100vw - 24px) / 4), 174px); }
+  #trackAdders { flex-direction: row; gap: 2px; width: clamp(92px, calc((100vw - 24px) / 4), 174px); }
   #mixer .adder { flex: 1; width: auto; min-width: 0; padding: 0; flex-direction: row; gap: 1px; height: 24px; align-self: end; font-size: 11px; }
   #mixer .adder span { font-size: 8px; writing-mode: horizontal-tb; }
   #tracks, #buses, #master { column-gap: 4px; }
