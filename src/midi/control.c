@@ -54,6 +54,8 @@ float bm_midi_cc_to_value(bm_param param, uint8_t cc)
     case BM_PARAM_GAIN:
     case BM_PARAM_SEND:
         return bm_cc_to_db(cc);
+    case BM_PARAM_TRIM:
+        return cc <= 64 ? (cc - 64.0f) * (24.0f / 64) : (cc - 64.0f) * (24.0f / 63);
     case BM_PARAM_PAN:
         /* 64 is the centre, exactly; both ends are reached. */
         return cc <= 64 ? ((float)cc - 64.0f) / 64.0f : ((float)cc - 64.0f) / 63.0f;

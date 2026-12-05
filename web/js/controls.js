@@ -21,12 +21,17 @@ function svgEl(tag, attrs, parent) {
 
 // What a parameter's range looks like.
 export function spec(p, taper) {
+  if (p === "trim") {
+    const snap = (v) => Math.round(v * 2) / 2;
+    return { def: 0, origin: 0.5, norm: (v) => clamp01((v + 24) / 48), denorm: (n) => snap(48 * n - 24),
+      text: (v) => fmtDb(v, -Infinity), parse: (s) => snap(parseDb(s, -24, 24)), word: "0.0 dB", step: 0.5 };
+  }
   if (p === "pan") {
     return { def: 0, origin: 0.5, norm: (v) => clamp01((v + 1) / 2), denorm: (n) => Math.round((n * 2 - 1) * 100) / 100, text: fmtPan, parse: parsePan, word: "centre", step: 0.02 };
   }
   const off = p === "send" ? "off" : undefined;
   return {
-    def: p === "send" ? taper.min : 0, origin: 0, norm: (v) => taper.toPos(v),
+    def: p === "send" ? taper.min : 0, origin: p === "send" ? taper.toPos(0) : 0, norm: (v) => taper.toPos(v),
     denorm: (n) => { const r = Math.round(taper.toDb(n) * 100) / 100; return r < taper.min + 0.05 ? taper.min : r; },
     text: (v) => fmtDb(v, taper.min, off), parse: (s) => parseDb(s, taper.min, taper.max), word: p === "send" ? "off" : "0.0 dB", step: 0.5,
   };
@@ -126,7 +131,7 @@ export class Controls {
     node.setAttribute("aria-label", label);
     node.setAttribute("aria-valuemin", 0);
     node.setAttribute("aria-valuemax", 100);
-    const put = (v) => { view.n = s.norm(v); this.gliding.delete(view); view.value(v); view.show(v, view.n); this.set(key, v, view); };
+    const put = (v) => { if (!store.canSet(key)) return; view.n = s.norm(v); this.gliding.delete(view); view.value(v); view.show(v, view.n); this.set(key, v, view); };
     const midi = CHOICES.learnable.includes(keyTarget(key).p) ? "; right-click = MIDI" : "";
     let lastTap = -Infinity, tapX = 0, tapY = 0, active = null;
 
@@ -286,7 +291,7 @@ export class Controls {
     input.spellcheck = false;
     input.setAttribute("aria-label", `${label}, value`);
     let typing = false;
-    const view = { plain: true, show: (v) => { if (!typing) { const t = s.text(v); if (input.value !== t) input.value = t; } } };
+    const view = { plain: true, lock: (off) => { input.disabled = off; }, show: (v) => { if (!typing) { const t = s.text(v); if (input.value !== t) input.value = t; } } };
     // the press itself must not place the caret: what is typed replaces the old value
     input.addEventListener("mousedown", (e) => { if (document.activeElement !== input && e.button === 0) { e.preventDefault(); input.focus(); input.select(); } });
     for (const t of ["focus", "input"]) input.addEventListener(t, () => { typing = true; });

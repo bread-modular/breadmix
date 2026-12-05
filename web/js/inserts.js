@@ -70,7 +70,6 @@ class StripSlots {
     this.fx = fx;
     this.strip = strip;
     this.slots = new Map();
-    this.rows = 1;
     this.node = el("div", "sec inserts");
     this.list = el("div", "slots");
     this.used = el("div", "fxused");
@@ -84,10 +83,64 @@ class StripSlots {
   makeSlot(at) {
     const root = el("div", "fxslot free"), name = el("span", "fxname");
     const open = btn("fxopen", "", (e) => this.fx.open({ t: this.strip.kind, id: this.strip.id, slot: at() }, { focus: e.detail === 0 }));
-    open.append(name);
+    const sum = el("span", "fxsummary");
+    open.append(el("span", "fxbody", name, sum));
     open.setAttribute("aria-controls", "fxEditor");
     root.append(open);
-    return { root, open, name, type: null, pwr: null };
+    return { root, open, name, sum, type: null, pwr: null };
+  }
+
+  // Master slotDrag: cross a row centre to change the destination. A tap
+  // still edits, and the power button never starts a move.
+  bindOrder(s, from) {
+    const siblings = () => [...this.used.children];
+    const moveTo = (node) => {
+      if (node && node !== s.root) this.fx.app.run("insert_move", {
+        strip: this.strip.kind, id: this.strip.id, slot: from, to: Number(node.dataset.slot),
+      }, "Move insert");
+    };
+    s.open.addEventListener("keydown", (e) => {
+      if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+      e.preventDefault();
+      moveTo(e.key === "ArrowUp" ? s.root.previousElementSibling : s.root.nextElementSibling);
+    });
+    s.open.addEventListener("pointerdown", (e) => {
+      if (e.button || !e.isPrimary || !this.strip.mixer.insertsOpen) return;
+      const rows = siblings();
+      if (rows.length < 2) return;
+      const centres = rows.map((n) => { const r = n.getBoundingClientRect(); return r.y + r.height / 2; });
+      const i = rows.indexOf(s.root);
+      let dest = i, dragging = false;
+      s.open.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        const dy = ev.clientY - e.clientY;
+        if (!dragging && Math.abs(dy) < 5) return;
+        dragging = true;
+        s.root.classList.add("dragging");
+        s.root.style.transform = `translateY(${dy}px)`;
+        dest = centres.filter((y, j) => j !== i && y < centres[i] + dy).length;
+        rows.forEach((n, j) => {
+          if (j !== i) n.style.transform = j > i && j <= dest ? `translateY(${centres[j-1]-centres[j]}px)`
+            : j < i && j >= dest ? `translateY(${centres[j+1]-centres[j]}px)` : "";
+        });
+      };
+      const end = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        s.open.removeEventListener("pointermove", move);
+        for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) s.open.removeEventListener(t, end);
+        if (!dragging) return;
+        s.root.classList.remove("dragging");
+        rows.forEach((n) => { n.style.transform = ""; });
+        if (ev.type !== "pointerup") return;
+        const swallow = (click) => click.stopImmediatePropagation();
+        s.open.addEventListener("click", swallow, true);
+        setTimeout(() => s.open.removeEventListener("click", swallow, true), 0);
+        moveTo(rows[dest]);
+      };
+      s.open.addEventListener("pointermove", move);
+      for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) s.open.addEventListener(t, end);
+    });
   }
 
   get key() { return stripKey(this.strip.kind, this.strip.id); }
@@ -96,7 +149,6 @@ class StripSlots {
     const { store, controls } = this.fx.app, { kind, id } = this.strip, who = store.stripName({ t: kind, id });
     const { used, add } = insertPositions(store, kind, id);
     this.next = add;
-    this.rows = Math.min(4, used.length) + (add >= 0 ? 1 : 0);
     this.used.hidden = !used.length;
     this.add.root.hidden = add < 0;
     this.add.root.dataset.slot = add;
@@ -119,6 +171,7 @@ class StripSlots {
         s.root.dataset.slot = i;
         this.used.insertBefore(s.root, this.used.children[row] ?? null);
         this.slots.set(i, s);
+        this.bindOrder(s, i);
       }
       const x = store.insert(kind, id, i), type = x.type, desc = store.fx.get(type);
       if (type !== s.type) {
@@ -137,6 +190,7 @@ class StripSlots {
       const key = kind !== "track" && desc?.sidechain ? sideChainOf(x) : null;
       s.root.classList.toggle("keyed", !!key?.on);
       const sum = desc ? summary(desc, x.params) : "";
+      setText(s.sum, sum);
       const keyed = key?.on ? `, keyed by ${keyName(store, key.track)}` : "";
       const help = `${who}, insert ${i + 1}: ${label}${x.bypass ? " (bypassed)" : ""}${keyed}${sum ? `: ${sum}` : ""}. Click to edit`;
       setTitle(s.open, help);

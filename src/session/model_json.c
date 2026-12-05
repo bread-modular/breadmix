@@ -9,7 +9,7 @@ static const char *const kind_names[] = { "track", "bus", "master" };
 
 /* Indexed by bm_param. */
 static const char *const param_names[BM_PARAM_COUNT_] = {
-    "gain", "pan", "mute", "solo", "send", "send_pre", "to_master", "source", "arm"
+    "gain", "pan", "mute", "solo", "send", "send_pre", "to_master", "source", "arm", "trim"
 };
 
 const char *bm_strip_kind_name(uint8_t kind)
@@ -57,7 +57,7 @@ bool bm_bus_role_parse(const char *name, bm_bus_role *out)
 
 bool bm_param_is_switch(bm_param p)
 {
-    return p != BM_PARAM_GAIN && p != BM_PARAM_PAN && p != BM_PARAM_SEND;
+    return p != BM_PARAM_GAIN && p != BM_PARAM_PAN && p != BM_PARAM_SEND && p != BM_PARAM_TRIM;
 }
 
 bool bm_param_is_send(bm_param p)
@@ -128,6 +128,7 @@ void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *
     put_key_str(o, "device", t->input.device);
     put_key_uint(o, "channel", t->input.channel);
     bm_json_end_object(o);
+    put_key_float(o, "trim", t->trim_db);
     put_key_float(o, "gain", t->gain_db);
     put_key_float(o, "pan", t->pan);
     put_key_bool(o, "mute", t->mute);

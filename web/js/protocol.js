@@ -46,7 +46,7 @@ export const CHOICES = Object.freeze({
 // ---- parameter addresses: "track:3:send:2", "bus:1:gain", "master:0:mute" ------------
 
 export const PARAMS = Object.freeze({
-  track: ["gain", "pan", "mute", "solo", "to_master", "source", "arm"],
+  track: ["trim", "gain", "pan", "mute", "solo", "to_master", "source", "arm"],
   bus: ["gain", "pan", "mute", "solo"],
   master: ["gain", "mute"],
 });
@@ -98,7 +98,7 @@ export function stateValues(state) {
   const v = new Map();
   const put = (t, s, p, x) => v.set(paramKey({ t, id: s.id, p }), Number(x));
   for (const s of state.tracks) {
-    for (const p of PARAMS.track) put("track", s, p, p === "source" ? (s.source === "take" ? 1 : 0) : s[p]);
+    for (const p of PARAMS.track) if (p in s) put("track", s, p, p === "source" ? (s.source === "take" ? 1 : 0) : s[p]);
     for (const d of s.sends || []) {
       v.set(paramKey({ t: "track", id: s.id, p: "send", bus: d.bus }), Number(d.level));
       v.set(paramKey({ t: "track", id: s.id, p: "send_pre", bus: d.bus }), Number(d.pre));

@@ -35,12 +35,18 @@ class Bar {
 export class Meter {
   constructor(nBars, { width = 8, gap = 2, input = false } = {}) {
     this.bars = Array.from({ length: nBars }, () => new Bar(input));
-    this.node = el("div", "vmeter");
-    this.node.style.width = `${nBars * width + (nBars - 1) * gap}px`;
+    this.input = input;
+    this.node = el("div", input ? "hmeter" : "vmeter");
+    if (!input) this.node.style.width = `${nBars * width + (nBars - 1) * gap}px`;
     this.parts = this.bars.map((_, i) => {
       const bar = el("div", "mbar"), fill = el("i", "fill"), hold = el("i", "hold"), clip = el("i", "clip");
-      bar.style.left = `${i * (width + gap)}px`;
-      bar.style.width = `${width}px`;
+      if (input) {
+        bar.style.position = "relative";
+        bar.style.height = "3px";
+      } else {
+        bar.style.left = `${i * (width + gap)}px`;
+        bar.style.width = `${width}px`;
+      }
       clip.hidden = true;
       bar.append(fill, hold, clip);
       this.node.append(bar);
@@ -55,6 +61,11 @@ export class Meter {
     for (let i = 0; i < this.bars.length; i++) {
       const b = this.bars[i], p = this.parts[i], y = Math.round(meterFraction(b.level) * h), hy = Math.round(meterFraction(b.hold) * h);
       const tone = b.level > -1 ? 2 : b.level > -6 ? 1 : 0, clipped = b.clipped(now);
+      if (this.input) {
+        if (y !== p.y) { p.y = y; p.fill.style.transform = `scaleX(${y / h})`; }
+        if (tone !== p.tone) { p.tone = tone; p.fill.style.background = TONES[tone]; }
+        continue;
+      }
       if (y !== p.y) { p.y = y; p.fill.style.transform = `translateY(${h - y}px)`; }
       if (hy !== p.hy) { p.hy = hy; p.hold.style.transform = `translateY(${hy > 1 ? Math.max(0, h - hy) : h + 4}px)`; }
       if (tone !== p.tone) { p.tone = tone; p.fill.style.background = TONES[tone]; }
@@ -91,7 +102,7 @@ export class StripMeters {
   resize() {
     const h = this.out.node.parentElement.clientHeight;
     this.out.resize(h);
-    this.input?.resize(h);
+    if (this.input) this.input.resize(this.input.node.clientWidth);
   }
   tick(now, dt, live) {
     let hold = FLOOR, clip = false, inClip = false;

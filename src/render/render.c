@@ -677,6 +677,7 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
         const bm_track_model *t = &model->tracks[i];
         const bool to_master = spec->target == BM_RENDER_TRACK ? (int)t->slot == r->target_slot
                                                                : t->to_master;
+        put(r, BM_STRIP_TRACK, t->slot, BM_PARAM_TRIM, 0, t->trim_db);
         put(r, BM_STRIP_TRACK, t->slot, BM_PARAM_TO_MASTER, 0, to_master ? 1.0f : 0.0f);
         for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
             if (r->bus_id[k] && !r->bus_group[k])

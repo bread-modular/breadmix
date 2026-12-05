@@ -273,7 +273,7 @@ static void notice_locked(bm_app *a, bm_log_level level, const char *fmt, ...)
 /* Queues a command.  While the stream runs a full queue empties within a
  * block, so wait for it a little; before the stream starts nobody reads. */
 /* A full mixer restore has room to enqueue as a single transaction. */
-#define GROUP_MAX (3u + BM_MAX_TRACKS * (10u + 2u * BM_MAX_BUSES) + BM_MAX_BUSES * 6u + \
+#define GROUP_MAX (3u + BM_MAX_TRACKS * (11u + 2u * BM_MAX_BUSES) + BM_MAX_BUSES * 6u + \
                    3u * BM_INSERT_CAPACITY + BM_INSERT_CAPACITY)
 
 static bool push_v(bm_app *a, const bm_ctl_msg *m)
@@ -381,6 +381,7 @@ static void sync_track_v(bm_app *a, const bm_track_model *t)
     push_v(a, &m);
 
     push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_GAIN, 0, t->gain_db);
+    push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_TRIM, 0, t->trim_db);
     push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_PAN, 0, t->pan);
     push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_MUTE, 0, t->mute ? 1.0f : 0.0f);
     push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SOLO, 0, t->solo ? 1.0f : 0.0f);
@@ -1150,7 +1151,7 @@ static void history_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip, bm_pa
     session_dirty_v(a);
     const uint64_t now = bm_time_ns();
     session_edit *last = a->history_pos ? &a->history[a->history_pos - 1] : NULL;
-    const bool continuous = param == BM_PARAM_GAIN || param == BM_PARAM_PAN || param == BM_PARAM_SEND;
+    const bool continuous = param == BM_PARAM_TRIM || param == BM_PARAM_GAIN || param == BM_PARAM_PAN || param == BM_PARAM_SEND;
     if (last && a->history_pos == a->history_len && !last->mixer && !last->settings &&
         !last->fx && continuous && last->kind == kind && last->strip == strip && last->bus == bus &&
         last->param == param && last->origin == origin && last->client == client &&
@@ -3967,7 +3968,7 @@ void bm_app_session_history(bm_app *a, bool *undo, bool *redo)
 /* Apply a mixer snapshot without touching the selected take or rewinding IDs.
  * Both locks are held, transport is idle. The audio queue must accept the
  * entire restore or the model and history remain where they were. */
-static int restore_mixer_v(bm_app *a, bm_model *saved)
+static int restore_mixer_v(bm_app *a, bm_model *saved, bool undo)
 {
     bm_model *current = malloc(sizeof *current);   /* too large for a thread's stack */
     if (!current) return BM_ERR_NOMEM;
@@ -3977,7 +3978,7 @@ static int restore_mixer_v(bm_app *a, bm_model *saved)
     a->model.revision = current->revision + 1;
     a->model.next_id = current->next_id;
     /* The model's source follows NOW, not where the edit was first made. */
-    for (uint32_t i = 0; i < a->model.n_tracks; i++)
+    for (uint32_t i = 0; undo && i < a->model.n_tracks; i++)
         a->model.tracks[i].source = a->tp.take ? BM_SOURCE_TAKE : BM_SOURCE_LIVE;
 
     if (a->rt_open) {
@@ -4026,6 +4027,45 @@ static int restore_mixer_v(bm_app *a, bm_model *saved)
     return BM_OK;
 }
 
+/* Rotate occupied positions only: sparse slot addresses outside this move
+ * never change. Use the same all-or-nothing idle mixer transaction as Undo. */
+int bm_app_insert_move(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t from, uint32_t to)
+{
+    bm_mutex_lock(a->lock);
+    drain_engine_events_locked(a);
+    take_learned_locked(a);
+    bm_mutex_lock(a->vlock);
+    uint32_t index;
+    uint16_t rt_slot;
+    uint8_t channels;
+    int rc = insert_locate(a, kind, strip_id, from, &index, &rt_slot, &channels);
+    if (rc == BM_OK && (!bm_tp_idle(&a->tp) || a->session_changing)) rc = BM_ERR_STATE;
+    if (rc == BM_OK && (to >= BM_MAX_INSERTS || !bm_model_insert_at(&a->model, kind, index, from) ||
+                         !bm_model_insert_at(&a->model, kind, index, to))) rc = BM_ERR_INVALID;
+    if (rc == BM_OK && from != to) {
+        bm_model *next = malloc(sizeof *next);
+        if (!next) rc = BM_ERR_NOMEM;
+        else {
+            *next = a->model;
+            uint32_t dst = from;
+            for (int i = (int)from; i != (int)to;) {
+                i += from < to ? 1 : -1;
+                const bm_fx_slot_model *s = bm_model_insert_at(&a->model, kind, index, (uint32_t)i);
+                if (!s) continue;
+                bm_model_insert_store(next, kind, index, dst, s);
+                dst = (uint32_t)i;
+            }
+            bm_model_insert_store(next, kind, index, to, bm_model_insert_at(&a->model, kind, index, from));
+            rc = restore_mixer_v(a, next, false);  /* success: next now holds the old model */
+            if (rc == BM_OK && a->model.session_dir[0]) history_mixer_v(a, next);
+            else free(next);
+        }
+    }
+    bm_mutex_unlock(a->vlock);
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
 static void pause_session_midi_locked(bm_app *a, bool pause)
 {
     bm_mutex_lock(a->vlock);
@@ -4045,7 +4085,7 @@ int bm_app_session_step(bm_app *a, bool redo)
     int rc = BM_ERR_STATE;
     if (bm_tp_idle(&a->tp) && (redo ? a->history_pos < a->history_len : a->history_pos > 0)) {
         session_edit *e = &a->history[redo ? a->history_pos : a->history_pos - 1];
-        if (e->mixer) rc = restore_mixer_v(a, e->mixer);
+        if (e->mixer) rc = restore_mixer_v(a, e->mixer, true);
         else if (e->settings) {
             const bm_settings old = a->model.settings;
             a->session_changing = true;

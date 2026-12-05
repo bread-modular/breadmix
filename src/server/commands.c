@@ -1171,6 +1171,19 @@ static int cmd_insert_set(cmd *k)
     return rc;
 }
 
+static int cmd_insert_move(cmd *k)
+{
+    uint32_t slot;
+    int64_t to;
+    int rc = get_insert_slot(k, &slot);
+    if (rc == BM_OK) rc = get_int(k, k->msg, "to", 0, BM_MAX_INSERTS - 1, &to);
+    if (rc != BM_OK) return rc;
+    rc = bm_app_insert_move(k->s->app, k->kind, k->strip_id, slot, (uint32_t)to);
+    if (rc == BM_ERR_STATE) return explain(k, rc, "stop transport before moving inserts");
+    if (rc == BM_OK) k->then = THEN_STATE_ALL;
+    return rc;
+}
+
 static int cmd_insert_bypass(cmd *k)
 {
     uint32_t slot;
@@ -1321,6 +1334,7 @@ static const struct {
     { "session.redo", cmd_session_redo },
     { "session.clone", cmd_session_clone },
     { "session.close", cmd_session_close },
+    { "insert_move", cmd_insert_move },
     { "insert_set", cmd_insert_set },
     { "insert.watch", cmd_insert_watch },
     { "insert_bypass", cmd_insert_bypass },

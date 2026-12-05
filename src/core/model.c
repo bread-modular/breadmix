@@ -250,6 +250,7 @@ bool bm_param_applies(bm_strip_kind kind, bm_param param)
     case BM_PARAM_TO_MASTER:
     case BM_PARAM_SOURCE:
     case BM_PARAM_REC_ARM:
+    case BM_PARAM_TRIM:
         return kind == BM_STRIP_TRACK;
     default:
         return false;
@@ -263,6 +264,8 @@ float bm_param_clamp(bm_param param, float value)
     case BM_PARAM_GAIN:
     case BM_PARAM_SEND:
         return bm_clampf(value, BM_GAIN_MIN_DB, BM_GAIN_MAX_DB);
+    case BM_PARAM_TRIM:
+        return bm_clampf(value, -24.0f, 24.0f);
     case BM_PARAM_PAN:
         return bm_clampf(value, -1.0f, 1.0f);
     default:
@@ -301,6 +304,7 @@ static int access_param(bm_model *m, bm_strip_kind kind, uint32_t idx, bm_param 
     bm_track_model *t = &m->tracks[idx];
     switch (param) {
     case BM_PARAM_GAIN:      BM_ACCESS_F(t->gain_db); break;
+    case BM_PARAM_TRIM:      BM_ACCESS_F(t->trim_db); break;
     case BM_PARAM_PAN:       BM_ACCESS_F(t->pan); break;
     case BM_PARAM_MUTE:      BM_ACCESS_B(t->mute); break;
     case BM_PARAM_SOLO:      BM_ACCESS_B(t->solo); break;
