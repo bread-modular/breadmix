@@ -189,6 +189,7 @@ try {
       await f.eval("document.activeElement?.blur()");
       await f.key("\uE004"); ok(await f.eval("document.getElementById('arrange').hidden && document.activeElement === document.body"), "Tab does nothing in LIVE");
     });
+    const endGain = -30; // distinct from both the ride and the initial 0 dB
     await step("recording: clips and automation grow while it runs", async () => {
       await f.eval("breadmix.arrange.allLanes(true)");
       await f.eval("breadmix.arrange.setFollow(true)");
@@ -214,7 +215,7 @@ try {
       const late = await arr("({ shown: s.take(t.recording_take).tracks[0].frames, at: breadmix.transport.frame })");
       await shot("recording");
       await measure("while recording", "", 120);
-      await f.eval("clearInterval(window.ride)");
+      await f.eval(`(clearInterval(window.ride), breadmix.client.set("track:" + breadmix.arrange.order[0].id + ":gain", ${endGain}))`);
       await sleep(600);
       await f.click("#stop");
       await f.until("breadmix.store.transport.state === 'stopped'", "the stop");
@@ -240,11 +241,11 @@ try {
     });
     await step("the envelope is what the fader did", async () => {
       // the last value is held to the end of the take: its height is the fader's own taper
-      const id = await arr("a.order[0].id"), v = await f.eval(`breadmix.store.value("track:${id}:gain")`);
+      // After stop the control can show the take at the playhead, not the end of the ride.
       const e = await painted(0, 0, "env"), x = (await arr("w.x(a.length)")) | 0, col = e[x - 3];
       ok(col, "drawn to the end");
-      const want = 1 + (1 - ((v + 60) / 72) ** 2) * (42 - 2 - 2);
-      near(col[0], want, 2, `the height of ${v} dB`);
+      const want = 1 + (1 - ((endGain + 60) / 72) ** 2) * (42 - 2 - 2);
+      near(col[0], want, 2, `the height of ${endGain} dB`);
       ok(new Set(e.filter(Boolean).map((q) => q[0])).size > 6, "a ride, not a line");
     });
     await step("zoom at the pointer, down to milliseconds, and back", async () => {
