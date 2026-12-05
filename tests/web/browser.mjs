@@ -1227,6 +1227,86 @@ try {
       }
     }
   });
+  await step("Master panels: captions, selected bands and meters fit their own cards", async () => {
+    // Run inside the real editor: a button can fit while the text it paints does not.
+    function geometry(type) {
+      const panel = document.querySelector(`.master-view[data-type="${type}"]`);
+      const rect = n => n.getBoundingClientRect();
+      const text = n => { const r = document.createRange(); r.selectNodeContents(n); return r.getBoundingClientRect(); };
+      const check = (v, msg) => { if (!v) throw Error(`${innerWidth}×${innerHeight} ${type}: ${msg}`); };
+      const inside = (r, box, msg, inset = 0) => check(r.width > 0 && r.height > 0 && r.left >= box.left + inset - 0.5 &&
+        r.right <= box.right - inset + 0.5 && r.top >= box.top + inset - 0.5 && r.bottom <= box.bottom - inset + 0.5, msg);
+      const center = r => r.x + r.width / 2;
+      if (type !== "multiband") {
+        const filter = type === "filter", cards = panel.querySelectorAll(filter ? ".fixed > .card" : ".character");
+        check(cards.length === (filter ? 2 : 1), "missing cards");
+        for (const card of cards) {
+          inside(rect(card), rect(panel), "card outside panel");
+          const labels = [...card.querySelectorAll(".knobs .klabel")];
+          check(labels.map(n => n.textContent).join("|") === (filter ? "Frequency|Resonance" : "Range|Dry / wet|SC high pass|Soft clip"), "missing caption");
+          let previous;
+          for (const label of labels) {
+            const caption = text(label), control = rect(label.nextElementSibling), value = label.parentNode.querySelector(".kvalue");
+            inside(caption, rect(card), label.textContent);
+            check(Math.abs(center(caption) - center(control)) < 1 && caption.bottom <= control.top + 1, `misaligned ${label.textContent}`);
+            if (previous) check(caption.left >= previous.right + 3 && Math.abs(previous.top - caption.top) < 1, `crowded ${label.textContent}`);
+            if (value) {
+              const v = text(value); inside(v, rect(card), value.textContent);
+              check(Math.abs(center(v) - center(control)) < 1 && v.top >= control.bottom - 1, `misaligned ${value.textContent}`);
+            }
+            previous = caption;
+          }
+          if (filter) {
+            const toggle = rect(card.querySelector(".tg")), slope = rect(card.querySelector(".seg")), knobs = rect(card.querySelector(".knobs"));
+            check(slope.top >= toggle.bottom + 2 && (knobs.top >= slope.bottom + 2 || knobs.left >= slope.right + 2), "cut controls not grouped");
+            for (const n of card.querySelectorAll(".tg,.ctl button")) inside(text(n), rect(card), n.textContent);
+          }
+        }
+        return;
+      }
+      const rows = [...panel.querySelectorAll(".bandrow, .btab")];
+      check(rows.length === 3, "missing band");
+      rows.forEach((row, i) => {
+        inside(rect(row), rect(panel), "band outside panel");
+        const bar = row.querySelector(".band-gr"), label = bar.previousElementSibling;
+        check(label.textContent.endsWith(`${12+i}.5 dB`), `wrong meter ${label.textContent}`);
+        inside(text(label), rect(row), label.textContent, 2);
+        inside(rect(bar), rect(row), "GR track", 2);
+        inside(rect(bar.firstElementChild), rect(bar), "GR fill");
+        check(text(label).bottom < rect(bar).top, "GR label overlaps bar");
+      });
+      const key = panel.querySelector(".key-face");
+      inside(text(key.querySelector("span")), rect(key), "key name");
+      inside(rect(key), rect(key.closest(".bandrow, .card")), "key selector", 1);
+      const stable = [...rows, ...panel.querySelectorAll(".fixed > .card:not([hidden])")];
+      return stable.map(n => { const {x,y,width,height} = rect(n); return [x,y,width,height]; });
+    }
+    const longName = "Parallel drum overheads - far room microphones";
+    for (const [w,h] of [[1366,768], [1024,700], [844,390], [780,700], [390,844], [568,320], [320,568]]) {
+      await load("tracks=2", w, h);
+      await f.eval(`breadmix.mock.ops["track.set"]({id:breadmix.mock.state.tracks[1].id,name:${JSON.stringify(longName)}})`);
+      for (const type of ["filter", "glue", "multiband"]) {
+        await f.eval(`breadmix.mock.ops.insert_set({strip:"master",slot:2,type:"${type}"})`);
+        await f.until(`breadmix.store.state.master.inserts[2]?.type === "${type}"`);
+        await f.eval(`breadmix.fx.open({t:"master",id:0,slot:2})`);
+        await f.until(`!!document.querySelector('.master-view[data-type="${type}"] .chart path[d]')`);
+        if (type !== "multiband") { await f.eval(`(${geometry})("${type}")`); continue; }
+        await f.eval(`(() => { const k = document.querySelector('.band-key'); k.selectedIndex = 2; k.dispatchEvent(new Event('change')); })()`);
+        await f.until(`breadmix.store.state.master.inserts[2].sidechain?.on && document.querySelector('.key-face span').textContent === ${JSON.stringify(longName)}`);
+        let baseline;
+        for (let i = 0; i < 3; i++) {
+          const tab = await f.eval(`!!document.querySelector('.btabs')`), row = `${tab ? '.btab' : '.bandrow'}:nth-child(${i+1})`;
+          await f.click(tab ? row : `${row} .grcell`);
+          await f.until(`!!document.querySelector('${row}.sel')`);
+          await f.eval(`breadmix.mock.insertMeter({active:true,type:"multiband",frame:${i+1},rate:48000,stream:1,input_db:-3,output_db:-15,detector_db:-3,gr_db:12.5,gr_lo:12.5,gr_mid:13.5,gr_hi:14.5})`);
+          await f.until(`document.querySelector('.band-gr').previousElementSibling.textContent.includes('12.5 dB')`);
+          const positions = await f.eval(`(${geometry})("multiband")`);
+          if (baseline) is(positions, baseline, `${w}×${h} band ${i} shifted`);
+          baseline = positions;
+        }
+      }
+    }
+  });
   await step("FX telemetry: native-contract fixtures drive the SVGs, previews react, stale or misrouted data is cleared", async () => {
     await load("tracks=3", 1366, 768);
     const open = (slot) => f.eval(`breadmix.fx.open({t:"master",id:0,slot:${slot}})`);

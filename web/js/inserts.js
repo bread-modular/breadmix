@@ -748,7 +748,10 @@ export class Inserts {
     box.title = "Detector source for all three bands";
     seg.append(ext, self); box.append(seg);
     const supported = t !== "track" && this.desc.sidechain;
-    if (supported) box.append(pick);
+    const face = el("label", "vsel key-face"), name = el("span");
+    name.setAttribute("aria-hidden", "true");
+    face.append(name, pick);
+    if (supported) box.append(face);
     let busy = false, signature;
     const current = () => sideChainOf(app.store.insert(t,id,slot));
     const show = () => {
@@ -761,6 +764,7 @@ export class Inserts {
         pick.value = String(k.track || tracks.find(tr => /^kick$/i.test(tr.name))?.id || 0);
       }
       ext.disabled = !supported || busy || !Number(pick.value); self.disabled = !supported || busy;
+      setText(name, pick.selectedOptions[0]?.text ?? "");
       pick.disabled = busy;
       for (const [button, on] of [[ext,k.on],[self,!k.on]]) {
         button.classList.toggle("sel", on); setAttr(button,"aria-pressed",on);
