@@ -153,7 +153,7 @@ is named by its index in this array. For each:
 | `step` | a useful increment for a control; 0 = continuous |
 
 An effect has `"sidechain": true` when its detector can be keyed by a track
-(an external side-chain, 5.9): the `compressor` and the `glue`. Others have
+(an external side-chain, 5.9): `compressor`, `glue` and `multiband`. Others have
 `false`; a page treats a missing one as `false`.
 
 The list is the same for the whole life of the daemon.
@@ -839,7 +839,7 @@ uint32; use a fresh value for each selection and ignore messages with old
 values. Send `{"op":"insert.watch","seq":18,"strip":null}` to stop, or just
 close the connection. Reconnects start unsubscribed. This is not a session edit.
 
-Available for `compressor`, `limiter` and `glue`. Example WebSocket text
+Available for `compressor`, `limiter`, `glue`, `multiband` and `filter`. Example WebSocket text
 frame (only sent to its subscriber, about 30 Hz):
 
 ```json
@@ -863,6 +863,11 @@ frame (only sent to its subscriber, about 30 Hz):
   zero reduction and the selected detector source level. Limiter reduction
   reads the smoothed gain applied to delayed audio, not requested reduction.
   Window maxima need not be from the same sample.
+- `multiband` additionally sends `gr_lo`, `gr_mid`, `gr_hi`: positive dB,
+  the individual window maxima of amount-scaled gain reduction, excluding
+  band/output gain and solo. `gr_db` is the largest of the three;
+  `detector_db` is the largest detected level across active bands (Peak or RMS).
+  `filter` sends only `input_db` and `output_db` levels: no detector or GR.
 - When unavailable (bypassed, empty, unsupported, missing strip or stopped
   engine), the frame contains only `op`, `seq`, `strip`, `id`, `slot` and
   `active:false`. Clear the display on that, a selection change, connection
@@ -870,6 +875,27 @@ frame (only sent to its subscriber, about 30 Hz):
   addressed slot after edits, with fresh samples only. On session changes,
   clear client history and select again. Frames are best effort and can be
   dropped, not replayed. Existing binary strip meters are unchanged.
+
+#### Multiband controls (Master UI)
+
+Use the normal `insert_param` by index from `hello.fx` parameter IDs. The
+original 25 indices and defaults are unchanged. `sc_gain` is appended at
+25 (−24…+24 dB, default 0); it trims **only the external detector input**.
+The reference's Kick/Self is one source switch for three separate LR4
+band detectors, not three track selectors. On bus/group/master, use
+`insert_sidechain` with `on:true,track:<track id>` for Kick or `on:false`
+for Self; read `sidechain` in slot state. Off (and old projects) defaults
+to Self. An enabled missing key is silence. Tracks support self only.
+The tap is post-track-inserts/pre-fader, not the hardware pre-limiter tap.
+Live and export use the same mixer; there is no key-latency compensation.
+
+`detector` (Peak/RMS), `knee` (SOFT), `amount` (%), `solo` (Off/Low/Mid/High),
+`split_lo`, `split_hi`, `output`, and `{lo,mid,hi}_{on,thr,ratio,attack,release,gain}`
+are existing device parameters. Band off bypasses its compressor, not its
+signal. Solo remains saved as in BreadMix. Use slot bypass for device on/off.
+For other Master inserts use their existing descriptor ranges and IDs;
+parallel compression is BreadMix's dry/wet compressor, not a new hardware
+send/return bus. No synthetic hardware controls or meter estimates.
 
 `limits.inserts` is the number of addressable positions per strip, not the
 length of the `inserts` array in `state`. The array uses stable zero-based

@@ -667,10 +667,63 @@ BM_TEST(metered_processing_keeps_audio_and_reports_the_applied_gain)
     }
 }
 
+/* Only the right key channel carries signal. A full-band ducker, swapped
+ * bands, detector trim applied to program, or a key summed into program
+ * cannot pass. Compare the metered wet output with a keyed, plain render
+ * at a different block size, including a mid-tick boundary. */
+BM_TEST(multiband_external_key_is_split_and_metered)
+{
+    const uint32_t rates[] = { 44100, 48000 };
+    const double freqs[] = { 36, 660, 8900 };
+    for (unsigned r = 0; r < 2; r++) for (int band = 0; band < 3; band++) {
+        const uint32_t n = rates[r] / 2, half = n / 2;
+        float *x = fxt_alloc(n), *plain = fxt_alloc(n), *tone = fxt_alloc(n), *zero = fxt_alloc(n);
+        fxt_sine(tone, n, rates[r], freqs[band], 0.25);
+        fxt_sine(x, half, rates[r], freqs[band], 0.02);
+        memcpy(plain, x, n * sizeof *x);
+        bm_processor *p = fxt_make("multiband", rates[r], 1), *q = fxt_make("multiband", rates[r], 1);
+        BM_REQUIRE(p && q);
+        for (unsigned j = 0; j < 2; j++) {
+            bm_processor *v = j ? p : q;
+            fxt_set(v, "lo_ratio", 4); fxt_set(v, "mid_ratio", 4); fxt_set(v, "hi_ratio", 4);
+            fxt_set(v, "detector", 1); fxt_set(v, "amount", 50); fxt_set(v, "sc_gain", 12);
+            v->vt->reset(v);
+        }
+        bm_dynamics_meter m = {0};
+        double energy = 0;
+        for (uint32_t off = 0; off < n;) {
+            const uint32_t len = n-off < 173 ? n-off : 173;
+            p->vt->process_metered(p, (float *[]){x+off}, 1,
+                                   (const float *[]){zero+off, tone+off}, 2, len, &m);
+            if (off > n/4 && off+len < half)
+                for (uint32_t k = off; k < off+len; k++) energy += x[k]*x[k];
+            off += len;
+        }
+        for (uint32_t off = 0; off < n;) {
+            const uint32_t len = n-off < 256 ? n-off : 256;
+            q->vt->process_keyed(q, (float *[]){plain+off}, 1,
+                                 (const float *[]){zero+off, tone+off}, 2, len);
+            off += len;
+        }
+        BM_CHECK(memcmp(x, plain, n*sizeof *x) == 0);
+        /* RMS of stereo [silence,sine] is half the sine peak, near -6 dB
+         * after +12 dB trim. At -24 threshold, 4:1 and 50%: ~6.75 dB. */
+        BM_CHECK_NEAR(m.band_gr_db[band], 6.75, 0.55);
+        BM_CHECK_NEAR(-20*log10(m.min_gain), m.band_gr_db[band], 0.01);
+        BM_CHECK_NEAR(m.detector, 0.5, 0.065);
+        for (int b = 0; b < 3; b++) if (b != band) BM_CHECK(m.band_gr_db[b] < 0.01);
+        BM_CHECK(energy > 0.035 * n/4 * 0.02*0.02 && energy < 0.15 * n/4 * 0.02*0.02);
+        BM_CHECK(m.output == 0);  /* crossover tail gone; key is still loud */
+        fxt_free(p); fxt_free(q);
+        free(x); free(plain); free(tone); free(zero);
+    }
+}
+
 BM_TEST_MAIN("fx_dynamics",
     BM_CASE(multiband_bands_add_up_flat),
     BM_CASE(multiband_each_band_is_keyed_by_itself),
     BM_CASE(multiband_static_curve),
+    BM_CASE(multiband_external_key_is_split_and_metered),
     BM_CASE(multiband_soft_knee_bends_the_curve),
     BM_CASE(multiband_split_moves_a_tone_between_bands),
     BM_CASE(multiband_solo_band_gain_and_switch),

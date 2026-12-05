@@ -137,8 +137,15 @@ void bm_msg_insert_meter(bm_server *s, const bm_conn *c, const bm_insert_meter_s
         key_uint(o, "stream", stream->cookie);
         key_float(o, "input_db", insert_level_db(m->input));
         key_float(o, "output_db", insert_level_db(m->output));
-        key_float(o, "detector_db", insert_level_db(m->detector));
-        key_float(o, "gr_db", m->min_gain < 1.0f ? -insert_level_db(m->min_gain) : 0.0f);
+        if (strcmp(stream->type, "filter") != 0) {
+            key_float(o, "detector_db", insert_level_db(m->detector));
+            key_float(o, "gr_db", m->min_gain < 1.0f ? -insert_level_db(m->min_gain) : 0.0f);
+        }
+        if (strcmp(stream->type, "multiband") == 0) {
+            key_float(o, "gr_lo", m->band_gr_db[0]);
+            key_float(o, "gr_mid", m->band_gr_db[1]);
+            key_float(o, "gr_hi", m->band_gr_db[2]);
+        }
     }
     bm_json_end_object(o);
 }

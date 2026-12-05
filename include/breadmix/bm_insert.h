@@ -38,6 +38,7 @@ typedef struct bm_processor bm_processor;
  * min_gain is the smallest actual wet dynamics gain (1 = no reduction). */
 typedef struct bm_dynamics_meter {
     float input, output, detector, min_gain;
+    float band_gr_db[3];  /* Multiband: maximum applied reduction, low to high */
 } bm_dynamics_meter;
 
 typedef struct bm_proc_setup {

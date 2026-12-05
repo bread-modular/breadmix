@@ -176,7 +176,7 @@ static void filter_clear(fx_base *b)
 }
 
 static const fx_ops filter_ops = { filter_tick, filter_run, filter_clear, NULL, NULL };
-static const bm_processor_vtbl filter_vt = FX_VTBL("filter");
+static const bm_processor_vtbl filter_vt = FX_VTBL_METERED("filter");
 
 bm_processor *bm_fx_filter_create(void)
 {

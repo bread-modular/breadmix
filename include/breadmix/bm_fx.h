@@ -45,7 +45,7 @@
  * DelayVerb blends a wet-only comb with a hall fed by the input; Resonator
  * is a short wet-only comb. Neither provides a dry tap or needs alignment.
  *
- * External side-chain: the detectors of "compressor" and "glue" can listen
+ * External side-chain: "multiband", "compressor" and "glue" can listen
  * to a key instead of to their input (process_keyed in bm_insert.h,
  * bm_fx_sidechain below): on a bus or the master, the kick ducks the rest.
  *
@@ -116,8 +116,8 @@ const bm_fx_desc *bm_fx_find(const char *type);
 
 /*
  * True when the device's detector can listen to an external side-chain:
- * its processors have process_keyed (bm_insert.h).  "compressor" and
- * "glue".  Keyed, the detector reads the key instead of the input (a
+ * its processors have process_keyed (bm_insert.h).  "multiband", "compressor" and
+ * "glue". Multiband splits the trimmed key at the program crossovers. Keyed, the detector reads the key instead of the input (a
  * stereo key linked as a stereo input is, a mono key alone); the audio,
  * and everything else of the device (the glue's side-chain high pass
  * included, which then filters the key), stay as they are.  False for
