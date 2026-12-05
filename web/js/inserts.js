@@ -75,11 +75,10 @@ class StripSlots {
   makeSlot(at) {
     const root = el("div", "fxslot free"), name = el("span", "fxname");
     const open = btn("fxopen", "", (e) => this.fx.open({ t: this.strip.kind, id: this.strip.id, slot: at() }, { focus: e.detail === 0 }));
-    const sum = el("span", "fxsummary");
-    open.append(el("span", "fxbody", name, sum));
+    open.append(name);
     open.setAttribute("aria-controls", "fxEditor");
     root.append(open);
-    return { root, open, name, sum, type: null, pwr: null };
+    return { root, open, name, type: null, pwr: null };
   }
 
   // Master slotDrag: cross a row centre to change the destination. A tap
@@ -141,6 +140,7 @@ class StripSlots {
     const { store, controls } = this.fx.app, { kind, id } = this.strip, who = store.stripName({ t: kind, id });
     const { used, add } = insertPositions(store, kind, id);
     this.next = add;
+    this.rows = Math.min(4, used.length) + (add >= 0 ? 1 : 0);
     this.used.hidden = !used.length;
     this.add.root.hidden = add < 0;
     this.add.root.dataset.slot = add;
@@ -182,9 +182,8 @@ class StripSlots {
       const key = kind !== "track" && desc?.sidechain ? sideChainOf(x) : null;
       s.root.classList.toggle("keyed", !!key?.on);
       const sum = desc ? summary(desc, x.params) : "";
-      setText(s.sum, sum);
       const keyed = key?.on ? `, keyed by ${keyName(store, key.track)}` : "";
-      const help = `${who}, insert ${i + 1}: ${label}${x.bypass ? " (bypassed)" : ""}${keyed}${sum ? `: ${sum}` : ""}. Click to edit`;
+      const help = `${who}, insert ${i + 1}: ${label}${x.bypass ? " (bypassed)" : ""}${keyed}${sum ? `: ${sum}` : ""}. Click to edit; drag or Alt+↑/↓ to reorder`;
       setTitle(s.open, help);
       setAttr(s.open, "aria-label", help);
       if (s.pwr) {
@@ -749,7 +748,10 @@ export class Inserts {
     box.title = "Detector source for all three bands";
     seg.append(ext, self); box.append(seg);
     const supported = t !== "track" && this.desc.sidechain;
-    if (supported) box.append(pick);
+    const face = el("label", "vsel key-face"), name = el("span");
+    name.setAttribute("aria-hidden", "true");
+    face.append(name, pick);
+    if (supported) box.append(face);
     let busy = false, signature;
     const current = () => sideChainOf(app.store.insert(t,id,slot));
     const show = () => {
@@ -762,6 +764,7 @@ export class Inserts {
         pick.value = String(k.track || tracks.find(tr => /^kick$/i.test(tr.name))?.id || 0);
       }
       ext.disabled = !supported || busy || !Number(pick.value); self.disabled = !supported || busy;
+      setText(name, pick.selectedOptions[0]?.text ?? "");
       pick.disabled = busy;
       for (const [button, on] of [[ext,k.on],[self,!k.on]]) {
         button.classList.toggle("sel", on); setAttr(button,"aria-pressed",on);

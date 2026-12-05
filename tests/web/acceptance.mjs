@@ -221,6 +221,19 @@ try {
     await f.shot(join(shots, "acceptance-mixer.png"));
   });
 
+  await step("track menu: input trim reaches the native mixer without a permanent strip control", async () => {
+    const baseline = (await w.levels()).tracks[0].out;
+    await clickOn(`${strip(ids[0])}.querySelector(".shead")`, "track menu");
+    await clickOn(button("Input trim…"), "input trim");
+    for (const db of [-6.5, 0]) {
+      if (db === 0) await f.click(".popover .vbox input");
+      await f.type(String(db)); await f.key("Enter");
+      await f.until(`breadmix.store.value("track:${ids[0]}:trim") === ${db}`, "trim value");
+      near((await w.levels()).tracks[0].out, baseline + db, 0.4, "post-trim output");
+    }
+    await f.key("Escape");
+  });
+
   await step("live: the inputs are heard through the mixer; mute and solo do what they say", async () => {
     let l = await w.levels();
     near(l.tracks[0].in, -6.02, 0.3, "input level of track 1 (a sine of amplitude 0.5)");

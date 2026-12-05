@@ -259,8 +259,6 @@ export function masterView(ed, desc, fallback) {
     }
     cards.lc.classList.add("sel");
     const row = el("div", "dcol fixed");
-    row.style.flexDirection = "row";
-    row.style.gap = "8px";
     row.append(cards.lc, cards.hc);
     body.append(left, row);
   }
@@ -363,11 +361,13 @@ export function masterView(ed, desc, fallback) {
     const right = el("div", "dcol fixed");
     fixedWidth(right, 330);
     const ms = (v) => p("att").options[Math.round(v)] + " ms", sec = (v) => { const o = p("rel").options[Math.round(v)]; return o === "A" ? "Auto" : o + " s"; };
-    right.append(card("Compressor",
+    const compressor = card("Compressor",
       labelled(p("ratio"), "Ratio", segmented(p("ratio"), p("ratio").options.map((o) => o + ":1"))),
-      knobs(knob(p("thr"), { label: "Threshold" }), knob(p("att"), { label: "Attack", text: ms }), knob(p("rel"), { label: "Release", text: sec }), knob(p("makeup"), { label: "Make-up" }))),
-    card("Character", knobs(knob(p("range"), { label: "Range" }), P("glue_wet") && knob(p("wet"), { label: "Dry / wet" }), P("glue_sc_hp") && knob(p("sc_hp"), { label: "SC high pass", text: (v) => (v <= 20.5 ? "off" : fText(v)) }),
-      P("glue_clip") && labelled(p("clip"), "Soft clip", toggle(p("clip"), "CLIP")))));
+      knobs(knob(p("thr"), { label: "Threshold" }), knob(p("att"), { label: "Attack", text: ms }), knob(p("rel"), { label: "Release", text: sec }), knob(p("makeup"), { label: "Make-up" })));
+    const character = card("Character", knobs(knob(p("range"), { label: "Range" }), P("glue_wet") && knob(p("wet"), { label: "Dry / wet" }), P("glue_sc_hp") && knob(p("sc_hp"), { label: "SC high pass", text: (v) => (v <= 20.5 ? "off" : fText(v)) }),
+      P("glue_clip") && labelled(p("clip"), "Soft clip", toggle(p("clip"), "CLIP"))));
+    character.classList.add("character");
+    right.append(compressor, character);
     if (isMobile()) body.append(mid, right); else body.append(curve.box, mid, right);
   }
 
@@ -465,7 +465,7 @@ export function masterView(ed, desc, fallback) {
         meters[i] = meter(tab, name.toUpperCase() + "  ");
         tab.onclick = () => { selBand = i; selectBand(); graph.render(); };
         tabs.append(tab);
-        const c = card([toggle(P(`mb_${b}_on`), name.toUpperCase()), el("span", "sp")], knobs(knob(P(`mb_${b}_thr`), { label: "Threshold" }), knob(P(`mb_${b}_ratio`), { label: "Ratio" }),
+        const c = card([toggle(P(`mb_${b}_on`), name.toUpperCase())], knobs(knob(P(`mb_${b}_thr`), { label: "Threshold" }), knob(P(`mb_${b}_ratio`), { label: "Ratio" }),
           knob(P(`mb_${b}_att`), { label: "Attack" }), knob(P(`mb_${b}_rel`), { label: "Release" }), knob(P(`mb_${b}_gain`), { label: "Gain" })));
         hosts.push(c.querySelector("h5"));
         rows.push({ classList: { toggle(cls, on) { tab.classList.toggle(cls, on); tab.setAttribute("aria-pressed", on); c.hidden = !on; } } });

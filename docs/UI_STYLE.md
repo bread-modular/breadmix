@@ -374,6 +374,7 @@ section 3 with stereo meters.
 
 1. Header: name (click to rename), and under it the input as subtitle
    ("USB 1", "USB 3+4"; click to choose device and channel).
+   Input trim (dB) is in the track name menu.
 2. Strip buttons: **M** (mute → `--critical` when on, like the reference's
    OFF), **S** (solo → `--accent`), **R** (record arm → `--critical` when
    armed; it pulses only while recording).
@@ -586,7 +587,7 @@ not know still gets its controls.
 **Slots.** In the strip, under "INSERTS", in the shape of the reference's
 `.slot`: a `.pwr` dot (amber: the effect works; empty: bypassed, its name at
 0.45) and the effect's name, 22 px high. Holes have no rows; one dashed
-`+` opens the next insert position. Long chains scroll above that button.
+`+` opens the next insert position. Drag an occupied row or use Alt+Up/Down to reorder. Long chains scroll above that button.
 Folded (short windows), effects are shown as 10 px marks: amber where an
 effect works, outlined in `--accent-dim` where it is bypassed. The slot
 shown in the editor has the reference's selected look (`--accent` border,
@@ -597,7 +598,9 @@ radius 8, margin `0 12px 10px`, `clamp(240px, 38vh, 400px)` high; its upper
 edge is a grip for the height (kept in the browser; double-click: back to
 the default). The mixer above it scrolls when the strips need more room. The
 header (`.dhead`) starts with **Bypass**: a pressed toggle means the insert is
-bypassed, not enabled. The strip, compact slot chooser, Add button, effect name and actions follow it. Esc
+bypassed, not enabled. Numbered effect-name buttons switch the editor without changing the chain;
+the active button is amber. Page arrows appear only when the names do not fit. Add and Replace
+open labeled effect choices. Esc
 closes the editor; Tab goes round its visible controls. Below 760 px of width
 or 560 px of height it covers the mixer under the transport bar, with a way
 back. Neither layout scrolls. Master views show the controls beside their graphs, or below them on a phone. No settings
