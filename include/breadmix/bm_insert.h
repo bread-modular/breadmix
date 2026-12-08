@@ -36,9 +36,16 @@ typedef struct bm_processor bm_processor;
 
 /* Optional RT measurement for one block. Peaks are linear (1 = full scale);
  * min_gain is the smallest actual wet dynamics gain (1 = no reduction). */
+#define BM_SPECTRUM_BINS 80u  /* log-spaced centers, 20 Hz .. 20 kHz */
+typedef struct bm_spectrum {
+    bool ready;
+    uint8_t level[2][BM_SPECTRUM_BINS]; /* pre/post, dBFS + 96, 0 = floor */
+} bm_spectrum;
+
 typedef struct bm_dynamics_meter {
     float input, output, detector, min_gain;
     float band_gr_db[3];  /* Multiband: maximum applied reduction, low to high */
+    bm_spectrum spectrum; /* only set by a watched spectral insert */
 } bm_dynamics_meter;
 
 typedef struct bm_proc_setup {

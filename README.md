@@ -20,6 +20,7 @@ verified source archive in this repository. There is no system LAME to install.
   inputs (stereo). Up to 64 tracks.
 - **Mixer.** Every track has a fader, pan, mute, solo, and one send per bus.
   There are 2 buses to begin with, up to 8, and one master.
+- **Insert effects.** Add **Contour EQ** to a track, bus or master for a five-band filter with live input and output spectra. [Using the EQ](docs/USER_GUIDE.md#contour-eq).
 - **Live monitoring.** You hear the inputs through the mixer.
 - **Recording.** Each armed track goes to its own file, before the fader.
   48 kHz / 24 bit unless you choose otherwise. Fader, pan, send, mute and
@@ -45,7 +46,6 @@ verified source archive in this repository. There is no system LAME to install.
 
 - No overdubbing: it records or it plays, never both.
 - It does not record the master or the buses. Only tracks are recorded.
-- No effects. The mixer shows empty insert slots for them.
 - No other editing: clips cannot be moved, copied or trimmed.
 
 Planned work, open questions and known problems are in

@@ -137,7 +137,15 @@ void bm_msg_insert_meter(bm_server *s, const bm_conn *c, const bm_insert_meter_s
         key_uint(o, "stream", stream->cookie);
         key_float(o, "input_db", insert_level_db(m->input));
         key_float(o, "output_db", insert_level_db(m->output));
-        if (strcmp(stream->type, "filter") != 0) {
+        if (strcmp(stream->type, "contour") == 0) {
+            for (unsigned t = 0; m->spectrum.ready && t < 2; t++) {
+                bm_json_key(o, t ? "post_db" : "pre_db");
+                bm_json_begin_array(o);
+                for (unsigned k = 0; k < BM_SPECTRUM_BINS; k++)
+                    bm_json_put_int(o, (int)m->spectrum.level[t][k] - 96);
+                bm_json_end_array(o);
+            }
+        } else if (strcmp(stream->type, "filter") != 0) {
             key_float(o, "detector_db", insert_level_db(m->detector));
             key_float(o, "gr_db", m->min_gain < 1.0f ? -insert_level_db(m->min_gain) : 0.0f);
         }

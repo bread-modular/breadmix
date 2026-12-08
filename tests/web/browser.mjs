@@ -211,8 +211,8 @@ try {
     const kick = await id(0);
     is(await f.eval(`[...document.querySelectorAll("${kickSlot(1)} .fxname, ${kickSlot(2)} .fxname")].map((n) => n.textContent)`), ["Filter", "+"], "the slots");
     await f.click(`${kickSlot(2)} .fxopen`);
-    await f.until(`!document.getElementById("fxEditor").hidden && document.querySelectorAll("#fxEditor .fxpick").length === 7`, "the list of effects");
-    is(await f.eval(`[...document.querySelectorAll("#fxEditor .fxpick b")].map((n) => n.textContent)`), ["Filter", "Glue compressor", "Limiter", "Compressor", "Multiband", "DelayVerb", "Resonator"], "the effects of hello.fx");
+    await f.until(`!document.getElementById("fxEditor").hidden && document.querySelectorAll("#fxEditor .fxpick").length === 8`, "the list of effects");
+    is(await f.eval(`[...document.querySelectorAll("#fxEditor .fxpick b")].map((n) => n.textContent)`), ["Filter", "Glue compressor", "Limiter", "Compressor", "Multiband", "DelayVerb", "Resonator", "Contour EQ"], "the effects of hello.fx");
     is(await f.eval(`[document.querySelector("${kickSlot(2)}").classList.contains("sel"), breadmix.fx.sel]`), [true, { t: "track", id: kick, slot: 1 }], "the slot is the selected one");
     const ed = await rect("#fxEditor"), mixer = await rect("#mixer"), side = await rect("#side");
     ok(mixer.bottom <= ed.top + 1 && ed.bottom <= 1080 && ed.left >= 0 && ed.right <= side.left, `the editor under the mixer: ${JSON.stringify(ed)}`);
@@ -282,7 +282,7 @@ try {
   });
   await step("inserts: replace, remove; the editor stays on the slot", async () => {
     ok(await button("Replace…"), "Replace…");
-    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 7 && document.querySelector('#fxEditor .fxpick[data-type="compressor"]').disabled`, "the list, the effect there now not to choose");
+    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 8 && document.querySelector('#fxEditor .fxpick[data-type="compressor"]').disabled`, "the list, the effect there now not to choose");
     ok(await button("Cancel"), "Cancel");
     await f.until(`document.querySelectorAll("#fxEditor .kn").length === 7`, "back to the controls");
     await button("Replace…");
@@ -293,7 +293,7 @@ try {
     await button("Remove");
     await f.until(`!!document.querySelector("dialog[open]")`, "asked first");
     await f.click("dialog .btn.active");
-    await f.until(`breadmix.mock.state.tracks[0].inserts[1] === null && document.querySelector("${kickSlot(2)}").classList.contains("free") && document.querySelectorAll("#fxEditor .fxpick").length === 7 && !document.getElementById("fxEditor").hidden`, "removed, the list again");
+    await f.until(`breadmix.mock.state.tracks[0].inserts[1] === null && document.querySelector("${kickSlot(2)}").classList.contains("free") && document.querySelectorAll("#fxEditor .fxpick").length === 8 && !document.getElementById("fxEditor").hidden`, "removed, the list again");
   });
   await step("inserts: channel rows, the graphs' points and splits, a bus and the master", async () => {
     await f.click(`${kickSlot(1)} .fxopen`);
@@ -309,7 +309,7 @@ try {
     await shows(`document.querySelector('${knob("lc_f")} .kvalue').textContent`, `${+lc.toFixed(lc >= 100 ? 0 : 1)} Hz`, "the knob follows the point");
     await f.shot(join(shots, "insert-filter.png"));
     await f.click(`${slot("#buses .strip:first-of-type", 1)} .fxopen`);
-    await f.until(`breadmix.fx.sel.t === "bus" && breadmix.fx.sel.slot === 0 && document.querySelectorAll("#fxEditor .fxpick").length === 7`, "the bus's empty slot");
+    await f.until(`breadmix.fx.sel.t === "bus" && breadmix.fx.sel.slot === 0 && document.querySelectorAll("#fxEditor .fxpick").length === 8`, "the bus's empty slot");
     await f.click(`#fxEditor .fxpick[data-type="multiband"]`);
     await f.until(`breadmix.mock.state.buses[0].inserts[0]?.type === "multiband" && !!document.querySelector("#fxEditor .chart rect.grip") && document.querySelectorAll('#fxEditor .bandrow').length === 3`, "the bands");
     await sleep(100);
@@ -1128,7 +1128,7 @@ try {
     await f.until(`document.querySelectorAll("#tracks .strip:first-of-type .fxused .fxslot").length === 4`, "four occupied slots");
     await f.click("#fxEditor .dback", { type: "touch" });
     await f.click(`${kickSlot(5)} .fxopen`, { type: "touch" });
-    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 7`, "the empty fifth slot");
+    await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 8`, "the empty fifth slot");
     await f.click(`#fxEditor .fxpick[data-type="multiband"]`, { type: "touch" });
     await f.until(`document.querySelectorAll('#fxEditor .btab').length === 3`, "the bands");
     const hi = `${knob("hi_gain")} svg.knob`;
@@ -1138,7 +1138,7 @@ try {
     await f.shot(join(shots, "insert-phone-bands.png"));
     await f.click("#fxEditor .dback", { type: "touch" });
     await f.click(`${kickSlot(6)} .fxopen`, { type: "touch" });
-    await f.until(`breadmix.fx.sel.slot === 5 && document.querySelectorAll("#fxEditor .fxpick").length === 7`, "sixth slot");
+    await f.until(`breadmix.fx.sel.slot === 5 && document.querySelectorAll("#fxEditor .fxpick").length === 8`, "sixth slot");
     await f.click(`#fxEditor .fxpick[data-type="limiter"]`, { type: "touch" });
     await f.until(`breadmix.mock.state.tracks[0].inserts[5]?.type === "limiter"`, "sixth effect installed");
     await f.eval(`breadmix.mock.ops.insert_set({ strip: "track", id: ${await id(0)}, slot: 2, type: "" })`);
@@ -1191,6 +1191,43 @@ try {
     await f.key("Escape");
     await f.until(`document.getElementById("fxEditor").hidden`);
   });
+  await step("Contour EQ: graph drag, band bypass and independent audition modes", async () => {
+    await load("tracks=3", 1366,768);
+    await f.eval(`breadmix.fx.open({t:"master",id:0,slot:2})`);
+    await f.click('.fxpick[data-type="contour"]');
+    await f.until(`document.querySelector('.eq-empty') && !document.querySelector('.eq-empty').hidden`);
+    const values = "breadmix.mock.state.master.inserts[2].params";
+    await f.drag('.eq-well canvas',50,-24);
+    await f.until(`${values}[0] === 1 && ${values}[2] > 650 && ${values}[3] > 0`, "graph sets frequency and gain");
+    const band = await f.eval(`${values}.slice(0,6)`);
+    const center = await f.point('.eq-well canvas'), node = [center[0]+50,center[1]-24];
+    await f.click('.eq-undo'); await f.until(`${values}[0] === 0`, "creating and dragging was one gesture");
+    await f.click('.eq-redo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}'`);
+    await f.click(node,{count:2}); await f.until(`${values}[1] === 0`, "double-click bypasses rather than deleting");
+    await f.click(node,{type:"touch"}); await f.until(`${values}[1] === 1`, "touch toggles back");
+    await f.key("Delete"); await f.until(`${values}[0] === 0`, "Delete removes the focused point");
+    const shortcut = shift => f.eval(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,shiftKey:${shift},bubbles:true,cancelable:true}))`);
+    await shortcut(false); await f.until(`${values}[0] === 1`, "Ctrl-Z restores it");
+    await shortcut(true); await f.until(`${values}[0] === 0`, "Ctrl-Shift-Z redoes deletion");
+    await shortcut(false); await f.until(`${values}[0] === 1`);
+    await f.drag(node,-30,14); await f.until(`${values}[2] < ${band[2]} && ${values}[3] < ${band[3]}`);
+    await f.click('.eq-undo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}'`,"undo both axes at once");
+    await f.click('.eq-add'); await f.until(`${values}[6] === 1`);
+    await f.click('.eq-tab');
+    const buttons = '.eq-band:not([hidden]) .eq-actions button';
+    await f.click(`${buttons}:nth-child(2)`); await f.until(`${values}[30] === 1`);
+    await f.click(`${buttons}:nth-child(3)`); await f.until(`${values}[30] === 6`);
+    await f.click(`${buttons}:first-child`); await f.until(`${values}[30] === 0 && ${values}[1] === 0 && ${values}[0] === 1 && ${values}[6] === 1`);
+    await f.click(`${buttons}:first-child`);
+    await f.eval(`breadmix.mock.insertMeter({type:"contour",active:true,frame:1024,rate:48000,stream:1,input_db:-9,output_db:-12,pre_db:Array(80).fill(-36),post_db:Array(80).fill(-48)})`);
+    await f.until(`document.querySelector('.eq-status').textContent.includes('Live spectrum')`);
+    for (const m of ["pre","post","both"]) {
+      await f.eval(`(()=>{const s=document.querySelector('.eq-display'); s.value='${m}'; s.dispatchEvent(new Event('change'));})()`);
+      is(await f.eval(`[document.querySelector('.eq-pre').hidden,document.querySelector('.eq-post').hidden]`),
+        [m === "post",m === "pre"],`legend follows ${m} display`);
+    }
+    await f.shot(join(shots,"contour-eq.png"));
+  });
   await step("FX pages: all shipped controls and actual SVGs fit on Mac, phone portrait and landscape", async () => {
     const types = ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator"];
     for (const [w, h] of [[1366, 768], [1366, 640], [320, 568], [568, 320], [844, 390]]) {
@@ -1203,7 +1240,7 @@ try {
       if (w >= 844) is(arrow, [false, "addGroup"], "no decorative arrow over + Group");
       else is(arrow[0], false, "no decorative arrow");
       await f.eval(`breadmix.fx.open({t:"master",id:0,slot:2})`);
-      await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 7`, "all seven choices");
+      await f.until(`document.querySelectorAll("#fxEditor .fxpick").length === 8`, "all eight choices");
       const clipped = await f.eval(`(() => {
         const body = document.querySelector("#fxEditor .dbody").getBoundingClientRect();
         return [...document.querySelectorAll("#fxEditor .fxpick")].filter(n => {

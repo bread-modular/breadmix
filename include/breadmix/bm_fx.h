@@ -7,6 +7,7 @@
  * (session file, protocol, page) can build itself.
  *
  *   type         label                 latency (frames)
+ *   "contour"    Contour EQ            0 (five editable parametric bands)
  *   "filter"     Filter                0
  *   "limiter"    Limiter               round(5 ms x rate), whatever the look-ahead
  *   "multiband"  Multiband dynamics    0

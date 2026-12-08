@@ -847,7 +847,7 @@ uint32; use a fresh value for each selection and ignore messages with old
 values. Send `{"op":"insert.watch","seq":18,"strip":null}` to stop, or just
 close the connection. Reconnects start unsubscribed. This is not a session edit.
 
-Available for `compressor`, `limiter`, `glue`, `multiband` and `filter`. Example WebSocket text
+Available for `compressor`, `limiter`, `glue`, `multiband`, `filter` and `contour`. Example WebSocket text
 frame (only sent to its subscriber, about 30 Hz):
 
 ```json
@@ -876,6 +876,11 @@ frame (only sent to its subscriber, about 30 Hz):
   band/output gain and solo. `gr_db` is the largest of the three;
   `detector_db` is the largest detected level across active bands (Peak or RMS).
   `filter` sends only `input_db` and `output_db` levels: no detector or GR.
+- `contour` sends no detector or GR. After the first complete analysis window,
+  `pre_db` and `post_db` are 80 integer dBFS values (floor −96), centered at
+  `20 * 1000^(i/79)` Hz, i = 0…79. Each trace is measured from a 4096-frame
+  Hann-windowed FFT, combining stereo power, not summing the channels. Missing
+  traces mean not ready, not silence.
 - When unavailable (bypassed, empty, unsupported, missing strip or stopped
   engine), the frame contains only `op`, `seq`, `strip`, `id`, `slot` and
   `active:false`. Clear the display on that, a selection change, connection

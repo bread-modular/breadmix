@@ -9,6 +9,7 @@
 // insert telemetry can drive the live histories, working point and gain-reduction readout.
 
 import { fmtValue, fxSpec, ratioText, shortLabel, snap, summary } from "./fx.js";
+import { contourView } from "./contour.js";
 import { masterView } from "./master-views.js";
 import { clamp } from "./levels.js";
 import { fxKey } from "./protocol.js";
@@ -17,7 +18,7 @@ import { $, btn, confirmBox, el, setText, setTitle } from "./ui.js";
 const HISTORY_MS = 10000;
 const NO_FRAMES_MS = 250;
 const MIN_EDITOR_PX = 235;
-const METERED = new Set(["limiter", "compressor", "glue", "multiband", "filter"]);
+const METERED = new Set(["limiter", "compressor", "glue", "multiband", "filter", "contour"]);
 
 const SVG = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs, parent) {
@@ -28,6 +29,7 @@ function svgEl(tag, attrs, parent) {
 }
 // What each effect is for, under its name in the list to choose from.
 const ABOUT = {
+  contour: "Five-band graphic EQ with a live spectrum and frequency audition",
   filter: "Low cut and high cut, 12 to 48 dB/oct",
   glue: "Bus compressor that holds a mix together",
   limiter: "Look-ahead peak limiter: nothing passes the ceiling",
@@ -37,6 +39,7 @@ const ABOUT = {
   resonator: "FX Rack: short wet-only feedback comb",
 };
 const GLYPH = {
+  contour: "M2 15C9 15 10 4 16 4S24 21 30 21S36 11 46 11",
   filter: "M2 20C8 20 9 6 15 6H33C39 6 40 20 46 20",
   glue: "M2 21L22 9C28 6 36 5 46 4",
   limiter: "M2 21L26 5H46",
@@ -369,7 +372,7 @@ export class Inserts {
   }
 
   #focusInside() {
-    requestAnimationFrame(() => (this.body.querySelector(".fxpick:not(:disabled), .master-view [role=slider], .fxpage:not([hidden]) [role=slider], .fxpage:not([hidden]) button:not(:disabled)") || this.closer).focus({ preventScroll: true }));
+    requestAnimationFrame(() => (this.body.querySelector(".fxpick:not(:disabled), .eq-add:not(:disabled), .master-view [role=slider], .fxpage:not([hidden]) [role=slider], .fxpage:not([hidden]) button:not(:disabled)") || this.closer).focus({ preventScroll: true }));
   }
 
   // A new `hello`: the effects may be others.
@@ -402,11 +405,18 @@ export class Inserts {
     if (m.active !== true || m.type !== x.type || !Number.isSafeInteger(m.frame) || m.frame < 0 ||
         !Number.isInteger(m.rate) || m.rate <= 0 || !Number.isSafeInteger(m.stream) ||
         ![m.input_db, m.output_db].every(Number.isFinite) ||
-        (m.type !== "filter" && (![m.detector_db, m.gr_db].every(Number.isFinite) || m.gr_db < 0)) ||
+        (m.type !== "filter" && m.type !== "contour" && (![m.detector_db, m.gr_db].every(Number.isFinite) || m.gr_db < 0)) ||
         (m.type === "multiband" && ![m.gr_lo,m.gr_mid,m.gr_hi].every(v => Number.isFinite(v) && v >= 0))) return;
     const last = this.lastFrame, at = performance.now();
     if (last?.stream === m.stream && last.rate === m.rate && m.frame <= last.frame) return;
     if (last && (at - last.at > NO_FRAMES_MS || last.stream !== m.stream || last.rate !== m.rate)) this.resetHistory();
+    if (m.type === "contour") {
+      const valid = a => Array.isArray(a) && a.length === 80 && a.every(Number.isFinite);
+      this.lastFrame = { at, frame: m.frame, rate: m.rate, stream: m.stream,
+        pre: valid(m.pre_db) ? m.pre_db : null, post: valid(m.post_db) ? m.post_db : null };
+      this.liveDirty = true;
+      return;
+    }
     this.recordFrame({ at, frame: m.frame, rate: m.rate, stream: m.stream, ms: 1000 * m.frame / m.rate,
       input: m.input_db, output: m.output_db, detector: m.detector_db, gr: m.gr_db, gr_lo: m.gr_lo, gr_mid: m.gr_mid, gr_hi: m.gr_hi });
   }
@@ -832,5 +842,5 @@ function viewRack(ed, desc) {
   ed.mount([], [["Settings", card(desc.label, row)]]);
 }
 
-const VIEWS = { delayverb: viewRack, resonator: viewRack };
+const VIEWS = { contour: contourView, delayverb: viewRack, resonator: viewRack };
 const MASTER = new Set(["filter", "limiter", "compressor", "glue", "multiband"]);

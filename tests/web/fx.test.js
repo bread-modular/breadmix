@@ -3,6 +3,7 @@
 // and the client's insert_set / insert_bypass / insert_param against the mock daemon.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { smoothSpectrum } from "../../web/js/contour-plot.js";
 import * as FX from "../../web/js/fx.js";
 import * as P from "../../web/js/protocol.js";
 import { Store } from "../../web/js/store.js";
@@ -45,7 +46,7 @@ test("hello.fx: options split at commas, kinds, ranges, nonsense left out", () =
   assert.deepEqual(fx.get("bare"), { type: "bare", label: "bare", sidechain: false, params: [] });
   assert.equal(FX.parseFx(undefined).size, 0);
   // the mock offers the effects of the contract, every option list as text
-  assert.deepEqual(MOCK_FX.map((d) => d.type), ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator"]);
+  assert.deepEqual(MOCK_FX.map((d) => d.type), ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator", "contour"]);
   for (const d of MOCK_FX) for (const p of d.params) assert.equal(typeof p.options, "string");
 });
 
@@ -219,7 +220,7 @@ test("client: insert_set, insert_bypass and insert_param; another page in step; 
   const server = new MockServer({ tracks: 2 }), a = join(server), b = join(server);
   try {
     await until(() => a.client.link === "synced" && b.client.link === "synced");
-    assert.deepEqual([...a.store.fx.keys()], ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator"]);
+    assert.deepEqual([...a.store.fx.keys()], ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator", "contour"]);
     const id = server.state.tracks[1].id;
     await a.client.call("insert_set", { strip: "track", id, slot: 2, type: "glue" });
     await until(() => b.store.insert("track", id, 2)?.type === "glue");
@@ -297,4 +298,16 @@ test("client: a page that reconnects finds the inserts as they are now", async (
     assert.equal(a.store.insert("master", 0, 3).bypass, true);
     assert.equal(a.store.value("master:0:fx:3:compressor:on"), 0);
   } finally { a.client.stop(); server.destroy(); }
+});
+
+test("Contour spectrum smooths separate taps, preserves raw data and clears gaps", () => {
+  const frame = (n,pre,post,stream=1) => ({frame:n,at:n,rate:48000,stream,pre:[pre],post:[post]});
+  const start = frame(0,-60,-20), next = frame(50,-20,-60);
+  const state = smoothSpectrum(smoothSpectrum(null,start,0),next,50);
+  assert.ok(state.pre[0] > -60 && state.pre[0] < -20 && state.post[0] > -60 && state.post[0] < -20);
+  assert.ok(state.pre[0]+60 > -20-state.post[0], "rise is faster than decay");
+  assert.deepEqual(start.pre,[-60]); assert.deepEqual(next.post,[-60]);
+  assert.deepEqual(smoothSpectrum(state,frame(51,-90,-80,2),51).pre,[-90]);
+  assert.deepEqual(smoothSpectrum(state,frame(2000,-90,-80),2000).post,[-80]);
+  assert.equal(smoothSpectrum(state,null),null);
 });

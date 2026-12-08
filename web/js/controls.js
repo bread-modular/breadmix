@@ -71,6 +71,10 @@ export class Controls {
   // Called by this page's own controls.
   set(key, v, from) {
     if (!this.store.canSet(key)) return;
+    // Optional edit observers see only this page's writes, never meter frames,
+    // state refreshes or echoes from another controller.
+    for (const view of this.views.get(key) || [])
+      view.localEdit?.(this.store.value(key), v, this.client.gestures.get(this.store.wire(key)));
     this.client.set(key, v);
     from?.node?.classList.toggle("edited", this.store.isEdited(key));
     for (const view of this.views.get(key) || []) if (view !== from) this.#render(view, true);

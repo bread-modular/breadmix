@@ -241,6 +241,11 @@ export function summary(desc, values) {
   const at = (p) => (p ? values[p.index] : undefined), t = (p) => (p ? fxSpec(p, desc.type).text(at(p)) : null);
   const on = (p) => !p || at(p) >= 0.5;
   switch (desc.type) {
+    case "contour": {
+      const count = desc.params.filter(p => p.id.endsWith("_type") && at(p) > 0).length;
+      const listen = find(desc, "listen");
+      return `${count} / 5 bands · ${t(listen)}`;
+    }
     case "filter": {
       const r = roles(desc, ROLES.filter), cut = (n, f, o) => (f ? `${n} ${on(o) ? t(f) : "off"}` : null);
       return [cut("low cut", r.lc_f, r.lc_on), cut("high cut", r.hc_f, r.hc_on)].filter(Boolean).join(" · ");

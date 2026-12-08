@@ -519,6 +519,61 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
   .fxed .card:has(.knobs) { grid-template-columns: minmax(75px, auto) minmax(0, 1fr); align-items: center; }
 }
 
+/* Contour EQ: pastel numbers identify bands; amber is their audible sum. */
+.eq-stage { display:grid; grid-template-columns:minmax(0,1fr) minmax(215px,265px); gap:8px; width:100%; min-height:0; }
+.eq-graph,.eq-inspector { min-width:0; min-height:0; border:1px solid var(--line); background:var(--surface-0); border-radius:6px; }
+.eq-graph { display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
+.eq-heading,.eq-tabs,.eq-bandhead,.eq-actions,.eq-selects,.eq-legend { display:flex; align-items:center; gap:6px; }
+.eq-heading { flex-wrap:wrap; justify-content:space-between; padding:6px 9px; }
+.eq-caption { font-size:10px; letter-spacing:.09em; text-transform:uppercase; color:var(--text-secondary); }
+.eq-legend,.eq-status,.eq-field>span { color:var(--text-muted); font-size:10px; }
+.eq-legend { gap:10px; }
+.eq-legend span::before { content:""; display:inline-block; width:11px; height:2px; margin:0 4px 3px 0; background:var(--accent); }
+.eq-legend { margin-left:auto; }
+.eq-legend .eq-pre::before { height:0; border-top:2px dashed var(--text-muted); background:transparent; }
+.eq-legend .eq-post::before { background:var(--level); }
+.eq-footer { display:flex; flex-wrap:wrap; align-items:center; gap:3px 9px; padding:3px 7px; border-top:1px solid var(--grid); }
+.eq-footer .eq-display { width:auto; height:23px; font-size:11px; }
+.eq-inspector { border-top:3px solid var(--band,var(--line)); }
+.eq-tabs .eq-tab { border-top:3px solid var(--band); }
+.eq-tabs .eq-tab.on { border-top-color:color-mix(in srgb,var(--band) 85%,white); }
+.eq-well canvas:focus-visible { outline:1px solid var(--accent); outline-offset:-1px; }
+.eq-well { position:relative; min-height:0; }
+.eq-well canvas { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:crosshair; }
+.eq-status { font-variant-numeric:tabular-nums; }
+.eq-inspector { display:flex; flex-direction:column; padding:6px 8px; gap:5px; overflow:auto; }
+.eq-tabs { padding-bottom:5px; border-bottom:1px solid var(--line); }
+.eq-add,.eq-delete { margin-left:auto; }
+.eq-tab { width:24px; padding:0; color:var(--band); }
+.eq-tab.on { border-color:var(--band); background:var(--band); color:var(--surface-0); }
+.eq-tab.disabled-band { border-style:dashed; opacity:.7; }
+.eq-band { display:grid; gap:6px; }.eq-bandhead,.eq-field { min-width:0; }
+.eq-field { display:grid; gap:2px; flex:1; }
+.eq-field select { width:100%; min-width:0; height:25px; }
+.eq-knobs { display:flex; justify-content:space-evenly; gap:4px; }
+.eq-knobs .kn { min-width:0; display:grid; align-items:center; justify-items:center; gap:1px; }
+.eq-knobs .kn svg.knob { width:35px; height:35px; }
+.eq-knobs .klabel,.eq-knobs .kvalue,.eq-knobs .kinput { font-size:11px; min-height:0; height:17px; }
+.eq-actions { justify-content:space-between; }.eq-actions button { flex:1; }
+.eq-empty { margin:auto 0; display:grid; gap:5px; padding:6px 2px; font-size:12px; }
+.eq-empty span { color:var(--text-muted); line-height:1.45; }
+@media (min-width:601px) { .eq-inspector { container-type:size; } }
+@container (max-height:209px) {
+  .eq-band { grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:4px; }
+  .eq-bandhead { display:contents; }.eq-bandhead .eq-caption { display:none; }
+  .eq-delete { grid-area:1 / 2; }.eq-selects { grid-area:1 / 1; }
+  .eq-actions,.eq-knobs { grid-column:1 / -1; }
+}
+@media (max-width:600px) {
+  .eq-stage { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(115px,1fr) auto; overflow:auto; }
+  .eq-inspector { max-height:240px; }
+  .eq-actions .tg,.eq-selects select,.eq-tabs button { min-height:30px; }
+  .eq-heading { padding-block:3px; }
+}
+@media (max-height:440px) and (min-width:500px) {
+  .eq-stage { grid-template-columns:minmax(0,1fr) minmax(210px,36%); grid-template-rows:1fr; }
+}
+
 /* ---- MIDI: mapping tags, learn */
 [data-tag][data-maps]::after { content: attr(data-maps); margin-left: 3px; font-size: 8px; font-weight: 700; letter-spacing: 0; vertical-align: 1px; color: var(--accent-ink); background: var(--accent); border-radius: 3px; padding: 0 3px; }
 .mb[data-tag][data-maps]::after { position: absolute; right: -3px; top: -6px; margin: 0; line-height: 10px; box-shadow: 0 0 0 1px var(--surface-1); z-index: 1; text-box: normal; }

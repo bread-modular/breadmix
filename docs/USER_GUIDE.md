@@ -162,6 +162,7 @@ when it plays.
 
 | Effect | What it does |
 |---|---|
+| Contour EQ | a graph-editable five-band parametric filter with input and output spectra |
 | Filter | a low cut and a high cut, each with its own switch, frequency, resonance and slope (12, 24 or 48 dB/oct) |
 | Limiter | look-ahead peak limiter: drive, ceiling, release, automatic release. Nothing passes the ceiling. |
 | Multiband dynamics | three bands with adjustable splits, each compressed on its own |
@@ -212,6 +213,35 @@ when it plays.
 (after the fader). CLIP lights when a level is above full scale. An input that
 reaches full scale is distorted in the recording: turn it down on the sound card
 or preamp.
+
+#### Contour EQ
+
+![Contour EQ filtering the dummy backend's noise: three numbered bands and the live input and output spectra](notes/contour-eq.png)
+
+Choose **Inserts → + → Contour EQ**. It starts flat. Click the graph to place a
+band, or use **+ Band**. The middle starts a bell; at the bass and treble ends,
+clicking starts a shelf, or a high/low pass if you click well below the zero
+line. Change the type in the inspector at any time, including band pass or notch.
+
+Drag a numbered point left/right for frequency and up/down for gain (bells and
+shelves). Use the matching numbered button to select overlapping bands. The
+inspector lets you turn or type frequency, gain and Q. Bell curves can be
+Classic, Broad or Tight at the same Q. **Enabled** bypasses just that band;
+double-click its point with a mouse, or tap it on a touchscreen, to toggle it.
+To select without toggling on touch, use its numbered tab. Press **Delete** or
+**Backspace** on the graph to remove the selected band. **Undo** (Ctrl/⌘ Z) and
+**Redo** (Ctrl/⌘ Shift Z) operate on edits in the open EQ editor, one gesture at
+a time. Undoing a drag restores frequency and gain together.
+
+The amber line is the combined filter response (left scale, dB); each band's
+pastel outline matches its numbered tab. The dashed **Pre** trace is the actual
+input spectrum and the brighter, solid **Post** trace is the output (right
+scale, dBFS). Use the bottom-left menu to see either trace or both. This only
+changes the display, not what you hear.
+**Solo** runs only the selected filter. **Focus** instead passes a narrow slice
+of the original input around its frequency. Press the active button again for
+**Full EQ**. These modes change the insert output and are saved with it: return
+to Full EQ before exporting if you want the complete curve.
 
 ## 3. Live input or take
 
