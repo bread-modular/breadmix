@@ -1336,6 +1336,12 @@ try {
     await f.click(node,{count:2}); await f.until(`${values}[1] === 0`, "double-click bypasses rather than deleting");
     await f.click(node,{type:"touch"}); await f.until(`${values}[1] === 1`, "touch toggles back");
     await f.key("Delete"); await f.until(`${values}[0] === 0`, "Delete removes the focused point");
+    const graphFocusStyle = `(() => {
+      const c = document.querySelector('.eq-well canvas'); c.focus();
+      const s = getComputedStyle(c); return [s.outlineStyle,s.boxShadow];
+    })()`;
+    ok(await f.eval(`document.activeElement.matches('.eq-add')`), "after Delete, focus moves to + Band");
+    is(await f.eval(graphFocusStyle), ["none","none"], "a focused graph never gets a border or ring");
     const shortcut = shift => f.eval(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,shiftKey:${shift},bubbles:true,cancelable:true}))`);
     await shortcut(false); await f.until(`${values}[0] === 1`, "Ctrl-Z restores it");
     await shortcut(true); await f.until(`${values}[0] === 0`, "Ctrl-Shift-Z redoes deletion");
@@ -1369,6 +1375,67 @@ try {
     await f.click('.eq-tab'); await f.until(`!!document.querySelector('.eq-tab.on')`, "overlay just that band");
     is(await f.eval(`JSON.stringify(${values})`),before,"toggling the overlay never edits audio");
     await f.shot(join(shots,"contour-eq.png"));
+  });
+  await step("Contour Escape clears selection, restores compact mode and closes without deleting", async () => {
+    const editor = "document.querySelector('#fxEditor')", tab = '.eq-tab:not([hidden])';
+    const open = () => f.eval(`breadmix.fx.open({t:"master",id:0,slot:2})`);
+    const band = "breadmix.mock.state.master.inserts[2]";
+    const before = await f.eval(`JSON.stringify(${band})`);
+    // Select via the graph as well as the inspector tabs.
+    const node = await f.eval(`(async () => {
+      const {axes} = await import('./js/contour-plot.js'), p = ${band}.params;
+      const r = document.querySelector('.eq-well canvas').getBoundingClientRect();
+      const a = axes(r.width,r.height,48000,12);
+      return [Math.round(r.left+a.x(p[2])),Math.round(r.top+a.handleY(p[3]))];
+    })()`);
+    await f.click(node);
+    await f.until(`document.activeElement.matches('.eq-well canvas') && document.querySelector('.eq-tab.on')`, "the selected graph point");
+    await f.key("Escape");
+    ok(await f.eval(`!${editor}.hidden && !document.querySelector('.eq-tab.on')`), "compact Escape only deselects the point");
+    await f.key("Escape");
+    ok(await f.eval(`${editor}.hidden`), "second Escape closes the compact editor");
+
+    await open(); await f.click('#fxEditor .fxexpand'); await f.click(tab);
+    await f.eval(`document.querySelector('.eq-span').focus()`);
+    await f.key("Escape");
+    ok(await f.eval(`${editor}.dataset.layout === 'expanded' && document.querySelector('.eq-tab.on')`), "Escape in a native select does not dismiss the editor or band");
+    await f.eval(`document.querySelector('.eq-band:not([hidden]) .eq-delete').focus()`);
+    await f.key("Escape");
+    ok(await f.eval(`${editor}.dataset.layout === 'expanded' && !document.querySelector('.eq-tab.on') && document.activeElement.matches('.eq-tab')`), "expanded Escape deselects and leaves focus on the band tab");
+    await f.eval(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', repeat:true, bubbles:true,cancelable:true}))`);
+    ok(await f.eval(`${editor}.dataset.layout === 'expanded'`), "held Escape does not skip layers");
+    await f.key("Escape");
+    ok(await f.eval(`!${editor}.hidden && ${editor}.dataset.layout === 'compact'`), "second Escape restores compact mode");
+    await f.key("Escape");
+    ok(await f.eval(`${editor}.hidden`), "third Escape closes the editor");
+    is(await f.eval(`JSON.stringify(${band})`), before, "Escape leaves the insert and all its bands in place");
+  });
+  await step("Contour Auto gain axis eases the plotted band and tick labels", async () => {
+    await f.eval(`breadmix.fx.open({t:"master",id:0,slot:2})`);
+    await f.until(`document.querySelector('.eq-well canvas')?.clientHeight > 80`);
+    const state = await f.eval(`(() => {
+      const canvas = document.querySelector('.eq-well canvas'), ctx = canvas.getContext('2d');
+      const {arc, fillText, clearRect} = ctx;
+      const frames = []; window.eqAxisFrames = frames;
+      ctx.clearRect = function (...args) { frames.push({}); return clearRect.apply(this,args); };
+      ctx.arc = function (x,y,r,...args) {
+        if (r === 9) frames.at(-1).y ??= y;
+        return arc.call(this,x,y,r,...args);
+      };
+      ctx.fillText = function (text,x,...args) {
+        if (x === 24 && Number(text) === 0) frames.at(-1).zero = this.globalAlpha;
+        if (x === 24 && text === '+36') frames.at(-1).topTick = this.globalAlpha;
+        return fillText.call(this,text,x,...args);
+      };
+      const ed = breadmix.fx; ed.set(ed.desc.params.find(p => p.id === 'b1_gain'),25);
+      const plotHeight = canvas.clientHeight-35;
+      return {top:14, end:14+(1-25/36)*plotHeight/2};
+    })()`);
+    await f.until(`window.eqAxisFrames.some(f => f.topTick === 1 && Math.abs(f.y-${state.end}) < .01)`, "Auto settles on ±36 dB even without telemetry");
+    const frames = await f.eval(`window.eqAxisFrames`);
+    ok(frames.some(f => Math.abs(f.y-state.top) < .01), "the handle starts on the previous scale");
+    ok(frames.some(f => f.y > state.top && f.y < state.end && f.topTick > 0 && f.topTick < 1), "the handle moves and the new tick fades in on intermediate frames");
+    ok(frames.every(f => f.zero === 1), "the 0 dB tick stays visible throughout");
   });
   await step("FX pages: all shipped controls and actual SVGs fit on Mac, phone portrait and landscape", async () => {
     const types = ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator"];

@@ -32,7 +32,8 @@ SVG paths.
 | `--text-muted` | `#8f8e85` | captions, units, tick labels, hints |
 | `--track` | `#2e2e2b` | the unlit part of meters, fader slot, knob arc |
 | `--accent` | `#e3a443` | amber: everything that is *set* or *acts* |
-| `--accent-dim` | `#8a6a35` | focus ring, selected-card border |
+| `--accent-dim` | `#8a6a35` | selected-card border |
+| `--focus-ring` | `var(--text-muted)` | neutral keyboard focus |
 | `--accent-ink` | `#1a1408` | text on an accent background |
 | `--level` | `#b9b8ae` | meter fill in the normal range |
 | `--warning` | `#fab219` | meter above −6 dB, unsaved badge |

@@ -256,17 +256,10 @@ export class Inserts {
     this.#grip();
     this.#layoutEvents();
 
-    // Esc restores the expanded editor before closing it. Keep the compact editor's Tab navigation.
     this.root.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || document.querySelector("dialog[open]") || e.target.closest(".popover")) return;
-      if (e.key === "Escape" && !e.target.closest("input, select")) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (this.root.dataset.layout === "expanded") {
-          this.#setExpanded(false);
-          this.expand.focus({ preventScroll: true });
-        } else this.close();
-      } else if (e.key === "Tab" && this.root.dataset.layout === "compact" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "Escape") this.escape(e);
+      else if (e.key === "Tab" && this.root.dataset.layout === "compact" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const all = [...this.root.querySelectorAll("button, input, select, [tabindex]")].filter((n) => n.tabIndex >= 0 && !n.disabled && n.getClientRects().length && !n.closest("[hidden], [inert]"));
         if (!all.length) return;
         const i = all.indexOf(document.activeElement), next = all[i < 0 ? 0 : (i + (e.shiftKey ? -1 : 1) + all.length) % all.length];
@@ -275,6 +268,19 @@ export class Inserts {
         next.focus();
       }
     });
+  }
+
+  // Give the effect first refusal, then unwind the shell one level at a time.
+  escape(e) {
+    if (!this.isOpen || e.defaultPrevented || e.isComposing || e.target.isContentEditable ||
+        e.target.closest?.("input, select, textarea, dialog, .popover")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat || this.escapeBody?.()) return;
+    if (this.root.dataset.layout === "expanded") {
+      this.#setExpanded(false);
+      this.expand.focus({ preventScroll: true });
+    } else this.close();
   }
 
   // Keep shell geometry independent of the effect currently mounted in the body.
@@ -498,6 +504,7 @@ export class Inserts {
     this.dims = [];
     this.updaters = [];
     this.keys = [];
+    this.escapeBody = null;
     this.sig = "";
   }
 
