@@ -242,9 +242,12 @@ windows preserve fine peaks without making the trace jump. In **Pre + Post**,
 the dashed **Pre** trace is the input spectrum and the brighter, solid **Post** trace is the output (right
 scale, dBFS). Use the bottom-left menu to see either trace or both. This only
 changes the display, not what you hear.
-**Solo** runs only the selected filter. **Focus** instead passes a narrow slice
-of the original input around its frequency. Press the active button again for
-**Full EQ**. These modes change the insert output and are saved with it: return
+**Solo** runs only the selected filter on the full input. **Focus** runs that
+same filter but only lets you hear a narrow range around its frequency. You can
+hear changes to the filter settings as you make them. The graph keeps the Full EQ
+curve for context, highlights the range you're hearing, and grays out the rest.
+Press the active button again for **Full EQ**. These modes change the insert
+output and are saved with it: return
 to Full EQ before exporting if you want the complete curve.
 
 ## 3. Live input or take

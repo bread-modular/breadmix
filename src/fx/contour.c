@@ -5,6 +5,7 @@
 
 enum { EMPTY, BELL, LOW_SHELF, HIGH_SHELF, HP, LP, BP, NOTCH };
 enum { TYPE, ENABLED, HZ, GAIN, Q, CURVE, STRIDE, BANDS = 5, LISTEN = STRIDE * BANDS };
+enum { FOCUS_STAGE = BANDS, SECTIONS };
 #define BAND(i) \
     {"b" #i "_type", "Band " #i " type", "", "enum", "Empty,Bell,Low shelf,High shelf,High pass,Low pass,Band pass,Notch", 0,7,0,1}, \
     {"b" #i "_on", "Band " #i " enabled", "", "bool", "", 0,1,1,1}, \
@@ -25,16 +26,15 @@ typedef struct {
 } eq_band;
 typedef struct {
     fx_base base;
-    eq_band band[BANDS];
+    eq_band section[SECTIONS];
     eq_analyzer analyzer;
 } contour;
 
-static void aim(eq_band *b, const fx_base *base, const float *p, int type, bool focus, bool snap)
+static void aim(eq_band *b, const fx_base *base, const float *p, int type, float q, bool snap)
 {
-    float q = p[Q], a = powf(10, p[GAIN]/40), k = 1/q;
+    float a = powf(10, p[GAIN]/40), k = 1/q;
     float g = tanf(3.14159265f * fminf(p[HZ]/base->fs, 0.45f));
     float dry = 1, band = 0, low = 0;
-    if (focus) { type = BP; k = 1/fmaxf(3, q); }
     switch (type) {
     case BELL:
         k /= a * (p[CURVE] == 1 ? 0.5f : p[CURVE] == 2 ? 2 : 1);
@@ -57,13 +57,18 @@ static void tick(fx_base *base, uint32_t changed, bool snap)
     int listen = fx_index(base->param[LISTEN]), target = (listen+BANDS-1)%BANDS;
     const float *p = &base->param[target*STRIDE];
     if (!p[TYPE] || !p[ENABLED]) listen = 0;
-    for (int i = 0; i < BANDS; i++) {
-        eq_band *b = &eq->band[i];
-        if (changed || snap) {
+    if (changed || snap) {
+        /* Focus adds a band-pass after the soloed EQ band; it doesn't replace it. */
+        bool focus = listen > BANDS;
+        aim(&eq->section[FOCUS_STAGE], base, p, focus ? BP : EMPTY, fmaxf(3, p[Q]), snap);
+        for (int i = 0; i < BANDS; i++) {
             p = &base->param[i*STRIDE];
             int type = p[ENABLED] && (!listen || i == target) ? fx_index(p[TYPE]) : EMPTY;
-            aim(b, base, p, type, listen > BANDS && i == target, snap);
+            aim(&eq->section[i], base, p, type, p[Q], snap);
         }
+    }
+    for (int i = 0; i < SECTIONS; i++) {
+        eq_band *b = &eq->section[i];
         bool dry = true;
         for (int j = 0; j < 6; j++) {
             fx_ramp *r = &b->coef[j];
@@ -81,8 +86,8 @@ static void run(fx_base *base, float *const *io, uint32_t ch, uint32_t n, uint32
     contour *eq = (contour *)base;
     float pre[2][FX_TICK];
     if (base->meter) for (unsigned c = 0; c < ch; c++) memcpy(pre[c], io[c], n*sizeof(float));
-    for (int j = 0; j < BANDS; j++) {
-        eq_band *b = &eq->band[j];
+    for (int j = 0; j < SECTIONS; j++) {
+        eq_band *b = &eq->section[j];
         if (b->dry) continue;
         float start[6], step[6];
         for (int k = 0; k < 6; k++) { start[k] = b->coef[k].cur; step[k] = fx_ramp_d(&b->coef[k]); }
@@ -109,7 +114,7 @@ static int prepare(fx_base *b) { analyzer_prepare(&((contour *)b)->analyzer, b->
 static void clear(fx_base *b)
 {
     contour *eq = (contour *)b;
-    memset(eq->band, 0, sizeof eq->band);
+    memset(eq->section, 0, sizeof eq->section);
     analyzer_reset(&eq->analyzer);
 }
 static const fx_ops ops = { tick, run, clear, prepare, NULL };

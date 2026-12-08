@@ -3,11 +3,10 @@
 export const COLORS = ["#ba816d", "#699eae", "#9e88b7", "#859f78", "#b57e97"];
 export const hasGain = type => type >= 1 && type <= 3;
 export const defaultType = (hz, db) => hz < 80 ? (db < -8 ? 4 : 2) : hz > 6000 ? (db < -8 ? 5 : 3) : 1;
-export function response(b, fs, focus = false) {
+export function response(b, fs) {
   let k = 1 / b.q, g = Math.tan(Math.PI * Math.min(b.freq / fs, 0.45)), dry = 1, bp = 0, lp = 0;
   const a = 10 ** (b.gain / 40);
-  if (focus) k = 1 / Math.max(3, b.q);
-  switch (focus ? 6 : b.type) {
+  switch (b.type) {
     case 1: k /= a * [1, 0.5, 2][b.curve]; bp = k * (a*a-1); break;
     case 2: g /= Math.sqrt(a); bp = k*(a-1); lp = a*a-1; break;
     case 3: g *= Math.sqrt(a); dry = a*a; bp = k*(a-dry); lp = 1-dry; break;
@@ -77,18 +76,29 @@ export function responseModel(bands, selected, listen, fs, bypass, steps) {
   fraction.sort((a,b) => a-b);
   const warped = fraction.map(t => Math.tan(Math.PI*20*Math.exp(log*t)/fs));
   const target = (listen-1)%bands.length, audition = listen && bands[target]?.type && bands[target]?.on;
+  let focus = null;
+  if (!bypass && audition && listen > bands.length) {
+    const b = bands[target], g = Math.tan(Math.PI*Math.min(b.freq/fs,0.45));
+    const k = 1/Math.max(3,b.q); // Focus band-pass from src/fx/contour.c
+    // Half-power edges of the band-pass in warped frequency, then back to Hz.
+    const edge = (Math.hypot(2,k)+k)/2;
+    focus = {target, lowHz:Math.max(20,fs/Math.PI*Math.atan(g/edge)),
+      highHz:Math.min(hi,fs/Math.PI*Math.atan(g*edge))};
+  }
+  const accent = focus?.target ?? selected;
   const sum = fraction.map(() => 0), gainSum = sum.slice();
   let highlight = null, highlightActive = false, extent = 0;
   for (const [i,b] of bands.entries()) {
     if (!b.type) continue;
-    if (hasGain(b.type)) extent = Math.max(extent,Math.abs(b.gain)); // all handles stay reachable
-    const active = !bypass && b.on && (!audition || i === target);
-    if (!active && i !== selected) continue;
-    const focused = audition && listen > bands.length && i === target;
-    const values = warped.map(response(b,fs,focused));
-    if (i === selected) { highlight = values; highlightActive = active; }
+    const gainBand = hasGain(b.type);
+    if (gainBand) extent = Math.max(extent,Math.abs(b.gain)); // all handles stay reachable
+    // Focus keeps the Full EQ curve for context; Solo still shows the audible curve.
+    const active = !bypass && b.on && (focus || !audition || i === target);
+    if (!active && i !== accent && i !== selected) continue;
+    const values = warped.map(response(b,fs));
+    if (i === accent) { highlight = values; highlightActive = active; }
     for (let k=0;k<values.length;k++) {
-      const v = values[k], gainBand = !focused && hasGain(b.type);
+      const v = values[k];
       if (active) { sum[k] += v; if (gainBand) gainSum[k] += v; }
       if (i === selected) extent = Math.max(extent,gainBand ? Math.abs(v) : v);
     }
@@ -96,7 +106,7 @@ export function responseModel(bands, selected, listen, fs, bypass, steps) {
   // Don't zoom out to fit the infinite attenuation of a notch or a pass filter.
   for (let k=0;k<sum.length;k++) extent = Math.max(extent,sum[k],Math.min(-sum[k],-gainSum[k]));
   const span = [12,18,24,36,48,72,96,144,192].find(v => v >= extent*1.06) ?? 240;
-  return {fraction,sum,highlight,highlightActive,span};
+  return {fraction,sum,highlight,highlightActive,accent,focus,span};
 }
 
 // Near a plot edge, open the range progressively. Base the entire gesture on
@@ -162,18 +172,31 @@ export function drawPlot(canvas, bands, selected, fs, meter, display, palette, m
     ctx.strokeStyle = color; ctx.lineWidth = weight; ctx.stroke();
     if (fill) { ctx.lineTo(a.right,a.y(0)); ctx.lineTo(a.left,a.y(0)); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
   }
+  const {focus, accent} = model, muted = "#77786e";
+  if (focus) {
+    const lo = a.x(focus.lowHz), hi = a.x(focus.highHz), height = a.bottom-a.top;
+    ctx.fillStyle = "rgba(16,16,15,.55)";
+    ctx.fillRect(a.left,a.top,lo-a.left,height); ctx.fillRect(hi,a.top,a.right-hi,height);
+    ctx.fillStyle = COLORS[accent]+"22"; ctx.fillRect(lo,a.top,hi-lo,height);
+    line(lo,a.top,lo,a.bottom,COLORS[accent]+"99"); line(hi,a.top,hi,a.bottom,COLORS[accent]+"99");
+    curve(model.sum,muted,2);
+    ctx.save(); ctx.beginPath(); ctx.rect(lo,a.top,hi-lo,height); ctx.clip();
+  }
   if (model.highlight) {
     ctx.setLineDash(model.highlightActive ? [] : [3,4]);
     // A wider outline remains visible under the sum even for a single band.
-    curve(model.highlight,COLORS[selected],4.5,COLORS[selected]+"26");
+    curve(model.highlight,COLORS[accent],4.5,COLORS[accent]+"26");
   }
-  ctx.setLineDash([]); curve(model.sum,palette.sum,2); ctx.restore();
+  ctx.setLineDash([]); curve(model.sum,palette.sum,2);
+  if (focus) ctx.restore();
+  ctx.restore();
   bands.forEach((b,i) => {
     if (!b.type) return;
+    const color = focus && i !== focus.target ? muted : COLORS[i];
     const x = a.x(Math.min(b.freq,a.maxHz)), y = a.y(hasGain(b.type) ? b.gain : 0);
-    ctx.beginPath(); ctx.arc(x,y,9,0,2*Math.PI); ctx.fillStyle = b.on ? COLORS[i] : "#353531"; ctx.fill();
-    ctx.strokeStyle = b.on ? "#201f22" : COLORS[i]; ctx.lineWidth = 1.7; ctx.stroke();
-    if (i === selected) { ctx.beginPath(); ctx.arc(x,y,11.5,0,2*Math.PI); ctx.strokeStyle = COLORS[i]; ctx.lineWidth = 2; ctx.stroke(); }
-    ctx.fillStyle = b.on ? "#131318" : COLORS[i]; ctx.font = "bold 10px system-ui"; ctx.fillText(i+1,x,y+3.5);
+    ctx.beginPath(); ctx.arc(x,y,9,0,2*Math.PI); ctx.fillStyle = b.on ? color : "#353531"; ctx.fill();
+    ctx.strokeStyle = b.on ? "#201f22" : color; ctx.lineWidth = 1.7; ctx.stroke();
+    if (i === selected || i === focus?.target) { ctx.beginPath(); ctx.arc(x,y,11.5,0,2*Math.PI); ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke(); }
+    ctx.fillStyle = b.on ? "#131318" : color; ctx.font = "bold 10px system-ui"; ctx.fillText(i+1,x,y+3.5);
   });
 }

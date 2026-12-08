@@ -312,6 +312,27 @@ test("Contour spectrum smooths separate taps, preserves raw data and clears gaps
   assert.equal(smoothSpectrum(state,null),null);
 });
 
+test("Contour Focus keeps the Full EQ curve and marks the auditioned range", () => {
+  const b = {freq:1000,gain:18,q:2,type:1,on:1,curve:0};
+  const bands = [{...b,freq:400,gain:-20},b];
+  const model = (bs,sel,listen,bypass=false) => responseModel(bs,sel,listen,48000,bypass,160);
+  const full = model(bands,0,0), focus = model(bands,0,4);
+  assert.deepEqual(focus.sum,full.sum);
+  assert.equal(focus.span,full.span);
+  assert.deepEqual(focus.highlight,model(bands,1,0).highlight);
+  assert.equal(focus.accent,1, "the audible band stays highlighted when another band is selected");
+  const {lowHz,highHz} = focus.focus;
+  assert.ok(lowHz < b.freq && b.freq < highHz);
+  const w = f => Math.tan(Math.PI*f/48000)/Math.tan(Math.PI*b.freq/48000);
+  for (const f of [lowHz,highHz]) assert.ok(Math.abs(Math.abs(1-w(f)**2)/w(f)-1/3) < 1e-9);
+  const narrower = model([bands[0],{...b,q:9}],1,4).focus;
+  assert.ok(narrower.lowHz > lowHz && narrower.highHz < highHz);
+  assert.equal(model([bands[0],{...b,freq:20}],1,4).focus.lowHz,20);
+  assert.equal(model([bands[0],{...b,freq:20000}],1,4).focus.highHz,20000);
+  assert.equal(model([bands[0],{...b,on:0}],1,4).focus,null);
+  assert.equal(model(bands,1,4,true).focus,null);
+});
+
 test("Contour shows one selected response, scales for stacked gain and ignores notch tails", () => {
   const b = {freq:1000,gain:30,q:4,type:1,on:1,curve:0};
   const model = (bs,sel=-1,listen=0,bypassed=false) => responseModel(bs,sel,listen,48000,bypassed,160);

@@ -1217,6 +1217,14 @@ try {
     const buttons = '.eq-band:not([hidden]) .eq-actions button';
     await f.click(`${buttons}:nth-child(2)`); await f.until(`${values}[30] === 1`);
     await f.click(`${buttons}:nth-child(3)`); await f.until(`${values}[30] === 6`);
+    await f.until(`(() => {
+      const c = document.querySelector('.eq-well canvas'), ctx = c.getContext('2d');
+      const x = hz => Math.round((29+(c.clientWidth-58)*Math.log(hz/20)/Math.log(1000))*devicePixelRatio);
+      const rgba = hz => ctx.getImageData(x(hz),Math.round(20*devicePixelRatio),1,1).data;
+      const inside = rgba(${values}[2]), outside = rgba(180);
+      return inside[0] > outside[0]+60 && outside[3] > inside[3]+40;
+    })()`, "the canvas highlights the focused frequencies and dims outside them");
+    await f.shot(join(shots,"contour-focus.png"));
     await f.click(`${buttons}:first-child`); await f.until(`${values}[30] === 0 && ${values}[1] === 0 && ${values}[0] === 1 && ${values}[6] === 1`);
     await f.click(`${buttons}:first-child`);
     await f.eval(`breadmix.mock.insertMeter({type:"contour",active:true,frame:1024,rate:48000,stream:1,input_db:-9,output_db:-12,pre_db:Array(384).fill(-36),post_db:Array(384).fill(-48)})`);
