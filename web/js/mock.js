@@ -76,7 +76,7 @@ export const FX = [
     }).flat(), P("listen", "Listen", "", "enum", 0, 10, 0, 1, "Full EQ,Solo 1,Solo 2,Solo 3,Solo 4,Solo 5,Focus 1,Focus 2,Focus 3,Focus 4,Focus 5"),
   ] },
 ];
-const fxNew = (type) => { const d = FX.find((x) => x.type === type); return d && { type, bypass: false, params: d.params.map((p) => p.def) }; };
+const fxNew = (type, instance) => { const d = FX.find((x) => x.type === type); return d && { type, instance, bypass: false, params: d.params.map((p) => p.def) }; };
 const noInserts = () => Array.from({ length: 4 }, () => null);
 
 const NAMES = ["Kick", "Snare top", "Snare btm", "Hat", "Tom 1", "Tom 2", "Overheads", "Room", "Bass DI", "Bass amp", "Gtr L", "Gtr R", "Keys", "Lead vox", "Vox 2", "Talkback"];
@@ -88,6 +88,10 @@ const normalise = (p) => "/" + p.split("/").reduce((a, s) => (s === ".." ? a.sli
 const parentOf = (p) => (p === "/" ? null : p.slice(0, p.lastIndexOf("/")) || "/");
 
 export class MockServer {
+  insertInstance = 0;
+  takeInstance = 0;
+  editTake = 0;
+
   constructor({ tracks = 8, buses = 2, groups = 0, session = true, engine = true } = {}) {
     this.clients = new Set();
     this.nextClient = 1;
@@ -117,8 +121,8 @@ export class MockServer {
       },
       tracks: [], buses: [], master: { gain: 0, mute: false, inserts: noInserts() },
     };
-    this.state.master.inserts[0] = fxNew("glue");
-    this.state.master.inserts[1] = fxNew("limiter");
+    this.state.master.inserts[0] = fxNew("glue", ++this.insertInstance);
+    this.state.master.inserts[1] = fxNew("limiter", ++this.insertInstance);
     for (let i = 0; i < buses; i++) this.#addBus();
     for (let i = 0; i < tracks; i++) {
       const stereo = i % 16 === 6;
@@ -128,7 +132,7 @@ export class MockServer {
       if (t.sends[1]) t.sends[1].level = [-18, -12, -60, -60, -15, -15, -60, -9][i % 8];
       t.arm = i % 8 !== 7;
     }
-    if (tracks) this.state.tracks[0].inserts[0] = fxNew("filter");
+    if (tracks) this.state.tracks[0].inserts[0] = fxNew("filter", ++this.insertInstance);
     this.mappings = tracks ? [{ port: PORTS[0].id, channel: 0, cc: 0, t: "track", id: this.state.tracks[0].id, p: "gain" },
       { port: "", channel: 0, cc: 7, t: "master", p: "gain" }] : [];
     if (this.mappings.length) this.ccNext = 1;
@@ -137,6 +141,7 @@ export class MockServer {
       const g = this.#addGroup(i ? "" : "Drums");
       for (const t of this.state.tracks.slice(4 * i, 4 * i + 4)) t.group_id = g.id;
     }
+    this.#historyFlags();
     this.takes = session ? [
       { take: 1, start_ms: Date.now() - 26 * 3600e3, length: 48000 * 754, sample_rate: 48000, tracks: 7, recording: false, recovered: false },
       { take: 2, start_ms: Date.now() - 25 * 3600e3, length: 48000 * (11 * 3600 + 1834), sample_rate: 48000, tracks: 8, recording: false, recovered: true },
@@ -220,12 +225,14 @@ export class MockServer {
     const f = this.ops[m.op];
     if (!f) return fail("unknown_op", `unknown op "${m.op}"`);
     try {
-      const trackHistory = this.state.session.open && /^(track\.|bus\.|group[_.]|midi\.unmap$|engine\.set$|param$|insert_)/.test(m.op);
-      const before = trackHistory ? this.#sessionSnapshot() : null;
+      const domain = /^(track\.|bus\.|group[_.]|midi\.unmap$|engine\.set$|param$|insert_)/.test(m.op) ? "mixer"
+        : /^(take\.param|take\.reset)$/.test(m.op) && this.tr.take ? `mix:${this.tr.take}`
+        : m.op === "take.cut" ? `cut:${m.take}` : null;
+      if (domain && m.gesture !== undefined && (typeof m.gesture !== "string" || !m.gesture.length))
+        throw new Fail("bad_request", '"gesture" must be a nonempty string');
+      const before = domain && this.#historyView(domain);
       const extra = f.call(this, m, sock) || {};
-      // a knob of an insert turned again and again by one page is one step of the history
-      const gesture = m.op === "param" && m.gesture ? `${sock.id}:${m.gesture}:${paramKey(m)}` : m.op === "insert_param" ? `${sock.id}:fx:${m.strip}:${m.id}:${m.slot}:${m.param}` : null;
-      if (before) this.#sessionEdit(before, gesture);
+      if (domain) this.#recordEdit(domain, before, m.gesture ? `${sock.id}:${m.gesture}` : null);
       if (m.seq !== undefined) this.#send(sock, { op: "ack", seq: m.seq, ...extra });
     } catch (e) {
       if (!(e instanceof Fail)) throw e;
@@ -233,63 +240,121 @@ export class MockServer {
     }
   }
 
-  sessionHistory = [];
-  sessionUndoAt = 0;
+  #journal = [];
+  #cursor = 0;
 
   #sessionSnapshot() {
     const { tracks, buses, master, engine } = this.state;
-    // Running/stopped is transport state, not an audio settings edit.
-    const { running, ...settings } = engine;
-    return copy({ tracks, buses, master, settings, mappings: this.mappings });
+    // Sources, running state and opened streams are not edits.
+    const { running, inputs, outputs, ...settings } = engine;
+    return copy({ tracks: tracks.map(({ source, ...t }) => t), buses, master, settings, mappings: this.mappings });
   }
 
-  #sessionFlags() {
-    const undo = this.sessionUndoAt > 0, redo = this.sessionUndoAt < this.sessionHistory.length;
-    Object.assign(this.state.session, { undo, redo });
-    this.#broadcast({ op: "session_history", undo, redo });
+  #historyView(domain) {
+    if (domain === "mixer") return this.#sessionSnapshot();
+    const [kind, id] = domain.split(":");
+    if (kind === "mix") return [...(this.edits.get(Number(id)) ?? [])].sort(([a], [b]) => a.localeCompare(b));
+    const edits = this.takes.find((t) => t.take === Number(id))?.edits;
+    return copy(edits?.cuts.slice(0, edits.applied) ?? []);
   }
 
-  #sessionEdit(before, gesture = null) {
-    const after = this.#sessionSnapshot();
-    if (JSON.stringify(before) === JSON.stringify(after)) return;
-    const last = this.sessionHistory[this.sessionUndoAt - 1];
-    if (gesture && this.sessionUndoAt === this.sessionHistory.length && last?.gesture === gesture) {
-      if (JSON.stringify(last.before) === JSON.stringify(after)) { this.sessionHistory.pop(); this.sessionUndoAt--; }
-    } else {
-      this.sessionHistory.splice(this.sessionUndoAt, Infinity, { before, gesture });
-      if (this.sessionHistory.length > 128) this.sessionHistory.shift();
-      this.sessionUndoAt = this.sessionHistory.length;
+  #historyFlags() {
+    const canUndo = this.#cursor > 0, canRedo = this.#cursor < this.#journal.length;
+    if (this.state.canUndo === canUndo && this.state.canRedo === canRedo) return;
+    Object.assign(this.state, { canUndo, canRedo });
+    this.#broadcast({ op: "session_history", canUndo, canRedo });
+  }
+
+  #recordEdit(domain, before, gesture = null) {
+    const after = this.#historyView(domain);
+    const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (equal(before, after)) return;
+    let entry = this.#journal[this.#cursor - 1];
+    if (!gesture || entry?.gesture !== gesture || this.#cursor !== this.#journal.length) {
+      entry = { gesture, changes: new Map() };
+      this.#journal.splice(this.#cursor, Infinity, entry);
+      if (this.#journal.length > 500) this.#journal.shift();
     }
-    this.#sessionFlags();
+    const initial = entry.changes.get(domain)?.before ?? before;
+    if (equal(initial, after)) entry.changes.delete(domain);
+    else entry.changes.set(domain, { before: initial, after });
+    if (!entry.changes.size) this.#journal.pop();
+    this.#cursor = this.#journal.length;
+    this.#historyFlags();
   }
 
-  #sessionStep(redo) {
+  #sessionStep(redo, take) {
     this.#stopped();
-    const edit = this.sessionHistory[redo ? this.sessionUndoAt : this.sessionUndoAt - 1];
-    if (!edit) throw new Fail("state", "no session edit to restore");
-    const { settings, mappings, ...mixer } = edit.before;
-    edit.before = this.#sessionSnapshot();
-    edit.gesture = null;
-    this.sessionUndoAt += redo ? 1 : -1;
-    Object.assign(this.state, mixer);
-    Object.assign(this.state.engine, settings);
-    this.mappings = mappings;
-    this.#sessionFlags();
-    this.#transport();        // recompute sources without changing the selected take
-    this.#changed();
-    this.#broadcast(this.#midi());
+    const entry = this.#journal[redo ? this.#cursor : this.#cursor - 1];
+    if (!entry || (take !== undefined && !entry.changes.has(`cut:${take}`)))
+      throw new Fail("not_found", `nothing to ${redo ? "redo" : "undo"}`);
+    let state = false, cuts = false, mix = false;
+    // Restoring audio settings can fail; do it before any take mutations.
+    const domains = [...entry.changes.keys()].sort((a, b) => Number(b === "mixer") - Number(a === "mixer"));
+    for (const domain of domains) {
+      const change = entry.changes.get(domain), next = copy(redo ? change.after : change.before);
+      if (domain === "mixer") {
+        const { settings, mappings, ...mixer } = next;
+        const restart = this.state.engine.running && Object.keys(settings).some(k => JSON.stringify(settings[k]) !== JSON.stringify(this.state.engine[k]));
+        const old = this.state.engine;
+        this.state.engine = { ...old, ...settings };
+        try { if (restart) this.#engineStart(); }
+        catch (err) { this.state.engine = old; throw err; }
+        this.#refreshInsertInstances(mixer, this.state);
+        Object.assign(this.state, mixer);
+        this.mappings = mappings;
+        state = true;
+      } else {
+        const [kind, id] = domain.split(":"), n = Number(id);
+        if (kind === "mix") {
+          this.edits.set(n, new Map(next));
+          mix ||= n === this.tr.take;
+        } else {
+          const t = this.takes.find(x => x.take === n);
+          t.edits = { cuts: next, applied: next.length };
+          cuts = true;
+        }
+      }
+    }
+    this.#cursor += redo ? 1 : -1;
+    entry.gesture = null;
+    this.#historyFlags();
+    if (state) {
+      this.#transport();        // recompute sources without changing the selected take
+      this.#changed();
+      this.#broadcast(this.#midi());
+    }
+    if (cuts) this.#edited();
+    if (mix || (state && this.tr.take)) this.#broadcast(this.#takeMix());
   }
 
-  #clearSessionHistory() { this.sessionHistory = []; this.sessionUndoAt = 0; }
+  cutRedoCount(take) {
+    return this.#journal.slice(this.#cursor).filter(entry => entry.changes.has(`cut:${take}`)).length;
+  }
+
+  #forgetTakeHistory(take) {
+    const keep = entry => !entry.changes.has(`mix:${take}`) && !entry.changes.has(`cut:${take}`);
+    this.#cursor = this.#journal.slice(0, this.#cursor).filter(keep).length;
+    this.#journal = this.#journal.filter(keep);
+    this.#historyFlags();
+  }
+
+  #clearSessionHistory() { this.#journal = []; this.#cursor = 0; this.#historyFlags(); }
 
   // ---- messages
 
   // A play loops when it is (now) before the loop's end.
   #loopFrom() { this.looping = this.tr.loop && this.tr.frame < Math.min(this.tr.loop_end, this.tr.length); }
 
+  #takeInstance() {
+    const take = this.tr.state === "recording" ? 0 : this.tr.take;
+    if (take !== this.editTake) { this.editTake = take; ++this.takeInstance; }
+    return take ? this.takeInstance : 0;
+  }
+
   #transport() {
     for (const t of this.state.tracks) t.source = this.tr.take && this.tr.state !== "recording" ? "take" : "live";
-    return { op: "transport", ...this.tr, frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate, muted_lanes: [...this.muted.values()] };
+    return { op: "transport", ...this.tr, take_instance: this.#takeInstance(), frame: Math.floor(this.tr.frame), sample_rate: this.state.engine.sample_rate, muted_lanes: [...this.muted.values()] };
   }
   // The mix of the selected take: an invented recording (#recorded) and the edits.
   #takeMix() {
@@ -426,20 +491,20 @@ export class MockServer {
     }
     const val = p === "trim" ? clamp(asked, -24, 24) : p === "gain" || p === "send" ? clamp(asked, -60, 12) : p === "pan" ? clamp(asked, -1, 1) : asked ? 1 : 0;
     if (val === now) return;
-    const before = src === "midi" && this.state.session.open ? this.#sessionSnapshot() : null;
+    const before = src === "midi" ? this.#sessionSnapshot() : null;
     put(val);
-    if (before) this.#sessionEdit(before);
+    if (before) this.#recordEdit("mixer", before);
     this.#broadcast({ op: "param", ...keyTarget(paramKey(target)), v: val, src }, val === asked ? from : null);
   }
 
   // Test hook: a controller message arrives.
   controller(port, channel, cc, value) {
     if (this.learn) {
-      const before = this.state.session.open ? this.#sessionSnapshot() : null;
+      const before = this.#sessionSnapshot();
       const key = paramKey(this.learn);
       this.mappings = this.mappings.filter((x) => paramKey(x) !== key && !(x.cc === cc && x.channel === channel && (x.port === port || x.port === "")));
       this.mappings.push({ port, channel, cc, ...this.learn });
-      if (before) this.#sessionEdit(before);
+      if (before) this.#recordEdit("mixer", before);
       this.learn = null;
       this.#broadcast(this.#midi());
       return;
@@ -532,6 +597,22 @@ export class MockServer {
     if (was === "recording") this.#broadcast({ op: "takes", takes: this.takes });
   }
 
+  #checkInstance(expected, current, name, min = 0) {
+    if (expected === undefined) return;
+    if (!Number.isInteger(expected)) throw new Fail("bad_request", `"${name}" must be a whole number`);
+    if (expected < min || expected > 0xffffffff) throw new Fail("invalid", `"${name}" is out of range`);
+    if (expected !== current) throw new Fail("stale_target", name === "take_instance" ? "the selected take changed" : "the insert slot changed");
+  }
+
+  #refreshInsertInstances(mixer, previous) {
+    const stamp = (strip, old) => strip.inserts?.forEach((x, i) => {
+      if (x && (!old?.inserts?.[i] || x.instance !== old.inserts[i].instance)) x.instance = ++this.insertInstance;
+    });
+    stamp(mixer.master, previous?.master);
+    for (const kind of ["tracks", "buses"]) for (const strip of mixer[kind])
+      stamp(strip, previous?.[kind].find((s) => s.id === strip.id));
+  }
+
   // The slot a message of the insert ops names: [strip, slot index].
   #slot(m) {
     let s;
@@ -541,6 +622,7 @@ export class MockServer {
     if (!s) throw new Fail("not_found", `no ${m.strip} with id ${m.id}`);
     if (!Number.isInteger(m.slot) || m.slot < 0 || m.slot >= DEFAULT_LIMITS.inserts) throw new Fail("invalid", `there is no insert slot ${m.slot}`);
     s.inserts ??= noInserts();
+    this.#checkInstance(m.instance, s.inserts[m.slot]?.instance ?? 0, "instance");
     return [s, m.slot];
   }
   #effect(m) {
@@ -560,21 +642,24 @@ export class MockServer {
       const [s, from] = this.#slot(m), to = m.to;
       this.#stopped();
       if (!Number.isInteger(to) || !s.inserts[from] || !s.inserts[to]) throw new Fail("invalid", "expected occupied slots");
+      this.#checkInstance(m.to_instance, s.inserts[to].instance, "to_instance");
+      if (to === from) return;
       const moved = s.inserts[from];
       for (let dst = from, i = from; i !== to;) {
         i += Math.sign(to - from);
-        if (s.inserts[i]) { s.inserts[dst] = s.inserts[i]; dst = i; }
+        if (s.inserts[i]) { s.inserts[dst] = { ...s.inserts[i], instance: ++this.insertInstance }; dst = i; }
       }
-      s.inserts[to] = moved;
+      s.inserts[to] = { ...moved, instance: ++this.insertInstance };
       this.#changedAfterAck();
     },
     "insert_set": (m) => {
       const [s, i] = this.#slot(m);
       if (typeof m.type !== "string") throw new Fail("bad_request", `"type" must be a string`);
       if (m.type && !FX.some((x) => x.type === m.type)) throw new Fail("invalid", `there is no effect "${m.type}"`);
+      if (m.type === (s.inserts[i]?.type ?? "")) return;
       if (m.type) {
         while (s.inserts.length <= i) s.inserts.push(null);
-        s.inserts[i] = fxNew(m.type);
+        s.inserts[i] = fxNew(m.type, ++this.insertInstance);
       } else if (s.inserts[i]) {
         s.inserts[i] = null;
         while (s.inserts.length > 4 && !s.inserts.at(-1)) s.inserts.pop();
@@ -754,6 +839,7 @@ export class MockServer {
       this.#broadcast(this.#takeMix());
     },
     "take.param": (m, c) => {
+      this.#checkInstance(m.take_instance, this.#takeInstance(), "take_instance", 1);
       this.#noRec();
       const key = paramKey(m), p = m.p;
       if (!this.tr.take) throw new Fail("not_found", "no take is selected");
@@ -789,13 +875,24 @@ export class MockServer {
       const t = this.takes[Math.min(i, this.takes.length - 1)];
       if (this.tr.take === m.take) Object.assign(this.tr, { take: t?.take ?? 0, length: t?.length ?? 0, frame: 0 });
       this.edits.delete(m.take);
+      this.#forgetTakeHistory(m.take);
       this.#broadcast({ op: "takes", takes: this.takes });
       this.#broadcast(this.#transport());
       this.#broadcast(this.#takeMix());
     },
-    "take.cut": (m) => { const e = this.#cuts(m.take); e.cuts = [...e.cuts.slice(0, e.applied), { from: m.from, to: m.to, tracks: m.tracks }]; e.applied++; this.#edited(); },
-    "take.undo": (m) => { const e = this.#cuts(m.take); if (!e.applied) throw new Fail("not_found", "nothing to undo"); e.applied--; this.#edited(); },
-    "take.redo": (m) => { const e = this.#cuts(m.take); if (e.applied === e.cuts.length) throw new Fail("not_found", "nothing to redo"); e.applied++; this.#edited(); },
+    "take.cut": (m) => {
+      const t = this.takes.find((x) => x.take === m.take);
+      const e = this.#cuts(m.take);
+      if (t.recording || !Number.isSafeInteger(m.from) || !Number.isSafeInteger(m.to) || m.from < 0 || m.to <= m.from || m.to > t.length)
+        throw new Fail("invalid", "give a range within a finished take");
+      const tracks = this.#trackList(m, false);
+      if (!tracks.length) throw new Fail("invalid", "select one or more tracks");
+      e.cuts = [...e.cuts.slice(0, e.applied), { from: m.from, to: m.to, tracks }];
+      e.applied++;
+      this.#edited();
+    },
+    "take.undo": (m) => this.#sessionStep(false, m.take),
+    "take.redo": (m) => this.#sessionStep(true, m.take),
     "takes.get": (m, c) => { this.#send(c, { op: "takes", takes: this.takes }); },
 
     "midi.learn": (m) => {
@@ -868,6 +965,7 @@ export class MockServer {
         this.mappings = copy(s.snapshot.mappings);
         Object.assign(this.state.engine, s.snapshot.settings);
       }
+      this.#refreshInsertInstances(this.state);
       this.takes = s.snapshot ? copy(s.snapshot.takes)
         : [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
       Object.assign(this.tr, { take: 0, length: 0, frame: 0, loop: false, loop_start: 0, loop_end: 0 });

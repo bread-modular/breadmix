@@ -45,8 +45,6 @@ static const bm_fx_param_desc limiter_params[P_COUNT] = {
     { "lookahead", "Look-ahead",   "ms", "lin",  "", 0,   LA_MAX_MS,  1.5f, 0.1f },
 };
 
-const bm_fx_desc bm_fx_limiter_desc = { "limiter", "Limiter", P_COUNT, limiter_params };
-
 #define GQ_ONE   (1 << 24)
 #define GQ       16777216.0f
 #define AUTO_FAST_S      0.030f
@@ -233,8 +231,14 @@ static void limiter_run(fx_base *b, float *const *io, uint32_t ch, uint32_t n, u
 static const fx_ops limiter_ops = { limiter_tick, limiter_run, limiter_clear, limiter_alloc, limiter_release };
 static const bm_processor_vtbl limiter_vt = FX_VTBL_METERED("limiter");
 
-bm_processor *bm_fx_limiter_create(void)
+static bm_processor *limiter_create(const bm_fx_module *module)
 {
-    limiter *l = (limiter *)fx_new(sizeof(limiter), &bm_fx_limiter_desc, &limiter_ops, &limiter_vt);
+    limiter *l = (limiter *)fx_new(sizeof(limiter), &module->desc, &limiter_ops, module->vt);
     return l ? &l->b.proc : NULL;
 }
+
+const bm_fx_module bm_fx_limiter_module = {
+    .desc = { "limiter", "Limiter", P_COUNT, limiter_params },
+    .vt = &limiter_vt,
+    .create = limiter_create,
+};

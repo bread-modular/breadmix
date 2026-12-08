@@ -53,8 +53,6 @@ static const bm_fx_param_desc multiband_params[P_COUNT] = {
     { "sc_gain", "Sidechain gain", "dB", "lin", "", -24, 24, 0, 0.5f },
 };
 
-const bm_fx_desc bm_fx_multiband_desc = { "multiband", "Multiband dynamics", P_COUNT, multiband_params };
-
 #define BANDS     3
 #define KNEE_DB   6.0f
 #define RANGE_DB  60.0f
@@ -257,9 +255,14 @@ static void multiband_clear(fx_base *b)
 static const fx_ops multiband_ops = { multiband_tick, multiband_run, multiband_clear, NULL, NULL };
 static const bm_processor_vtbl multiband_vt = FX_VTBL_KEYED_METERED("multiband");
 
-bm_processor *bm_fx_multiband_create(void)
+static bm_processor *multiband_create(const bm_fx_module *module)
 {
-    multiband *m = (multiband *)fx_new(sizeof(multiband), &bm_fx_multiband_desc, &multiband_ops,
-                                       &multiband_vt);
+    multiband *m = (multiband *)fx_new(sizeof(multiband), &module->desc, &multiband_ops, module->vt);
     return m ? &m->b.proc : NULL;
 }
+
+const bm_fx_module bm_fx_multiband_module = {
+    .desc = { "multiband", "Multiband dynamics", P_COUNT, multiband_params },
+    .vt = &multiband_vt,
+    .create = multiband_create,
+};

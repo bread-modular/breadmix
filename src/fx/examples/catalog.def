@@ -1,0 +1,3 @@
+/* Opt-in manifest for the documented daemon integration exercise. */
+#include "../registry.def"
+FX_MODULE(gain_demo)

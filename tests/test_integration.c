@@ -494,6 +494,33 @@ BM_TEST(session_edit_history)
     bm_test_rmtree(root);
 }
 
+BM_TEST(history_keeps_the_latest_five_hundred_steps)
+{
+    char root[BM_PATH_LEN];
+    BM_REQUIRE(bm_test_tmpdir(root, sizeof root, "integration"));
+    static irig r;
+    BM_REQUIRE(ir_open_rig(&r, root, NULL, 1, 0, 0, false));
+    BM_REQUIRE(bm_app_engine_stop(r.app) == BM_OK);
+    bool undo, redo;
+    for (int i = 0; i < 501; i++)
+        BM_REQUIRE(bm_app_set_param(r.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0,
+                                    i % 2 ? -2 : -1, BM_ORIGIN_UI, 1) == BM_OK);
+    for (int i = 0; i < 500; i++) BM_REQUIRE(bm_app_session_step(r.app, false) == BM_OK);
+    bm_app_session_history(r.app, &undo, &redo);
+    BM_CHECK(!undo && redo);
+    BM_CHECK_EQ_I(bm_app_session_step(r.app, false), BM_ERR_STATE);
+    bm_model *m = malloc(sizeof *m);
+    BM_REQUIRE(m);
+    bm_app_get_model(r.app, m);
+    BM_CHECK_NEAR(m->master.gain_db, -1, 0);
+    BM_REQUIRE(bm_app_set_param(r.app, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -3, BM_ORIGIN_UI, 1) == BM_OK);
+    bm_app_session_history(r.app, &undo, &redo);
+    BM_CHECK(undo && !redo);
+    free(m);
+    ir_close_rig(&r);
+    bm_test_rmtree(root);
+}
+
 /* A muted track on a loud input has its channel count changed again and
  * again while the stream runs back to back: nothing of it is ever heard.
  * (Every change is a strip's configuration followed by all its values.
@@ -552,4 +579,4 @@ BM_TEST(a_muted_track_stays_silent_when_it_is_changed)
 }
 
 BM_TEST_MAIN("integration", BM_CASE(record_play_quit_open_play), BM_CASE(a_take_that_cannot_start_leaves_nothing),
-             BM_CASE(the_session_is_saved_without_being_asked), BM_CASE(session_edit_history), BM_CASE(a_muted_track_stays_silent_when_it_is_changed))
+             BM_CASE(the_session_is_saved_without_being_asked), BM_CASE(session_edit_history), BM_CASE(history_keeps_the_latest_five_hundred_steps), BM_CASE(a_muted_track_stays_silent_when_it_is_changed))

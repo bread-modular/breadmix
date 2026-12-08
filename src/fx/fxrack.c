@@ -29,9 +29,6 @@ static const bm_fx_param_desc resonator_params[] = {
     { "delay",    "Delay",    "ms", "lin", "", 0, RIGHT_MAX, 0, 0 },
     { "feedback", "Feedback", "%",  "lin", "", 0, 100, 0, 0 },
 };
-const bm_fx_desc bm_fx_delayverb_desc = { "delayverb", "DelayVerb", 4, delayverb_params };
-const bm_fx_desc bm_fx_resonator_desc = { "resonator", "Resonator", 2, resonator_params };
-
 static const uint32_t late_ref[LINES] = {2207, 2411, 2621, 2861, 3119, 3407, 3709, 4049};
 static const uint32_t spread_ms[STAGES] = {4, 9, 18, 36};
 static const uint8_t masks[STAGES] = {0x5a, 0x33, 0x96, 0x69};
@@ -340,15 +337,27 @@ static const fx_ops rack_ops = {
 static const bm_processor_vtbl delayverb_vt = RACK_VTBL("delayverb");
 static const bm_processor_vtbl resonator_vt = RACK_VTBL("resonator");
 
-bm_processor *bm_fx_delayverb_create(void)
+static bm_processor *delayverb_create(const bm_fx_module *module)
 {
-    fx_rack *f = (fx_rack *)fx_new(sizeof(*f), &bm_fx_delayverb_desc, &rack_ops, &delayverb_vt);
+    fx_rack *f = (fx_rack *)fx_new(sizeof(*f), &module->desc, &rack_ops, module->vt);
     if (f) f->verb = true;
     return f ? &f->b.proc : NULL;
 }
 
-bm_processor *bm_fx_resonator_create(void)
+static bm_processor *resonator_create(const bm_fx_module *module)
 {
-    fx_base *b = fx_new(sizeof(fx_rack), &bm_fx_resonator_desc, &rack_ops, &resonator_vt);
+    fx_base *b = fx_new(sizeof(fx_rack), &module->desc, &rack_ops, module->vt);
     return b ? &b->proc : NULL;
 }
+
+const bm_fx_module bm_fx_delayverb_module = {
+    .desc = { "delayverb", "DelayVerb", 4, delayverb_params },
+    .vt = &delayverb_vt,
+    .create = delayverb_create,
+};
+
+const bm_fx_module bm_fx_resonator_module = {
+    .desc = { "resonator", "Resonator", 2, resonator_params },
+    .vt = &resonator_vt,
+    .create = resonator_create,
+};

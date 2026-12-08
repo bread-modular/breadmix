@@ -18,8 +18,6 @@ export class Selection {
     this.tracks = new Set();                          // track ids
     this.drag = null;
     $("arrDel").onclick = () => this.remove();
-    $("arrUndo").onclick = () => this.step("take.undo");
-    $("arrRedo").onclick = () => this.step("take.redo");
     this.#heads();
   }
 
@@ -60,8 +58,6 @@ export class Selection {
   changed() {
     const t = this.view.take, ids = new Set(this.ids()), still = this.app.store.transport.state !== "recording" && !!t && !t.unfinished;
     $("arrDel").disabled = !ids.size || !still;
-    $("arrUndo").disabled = !t?.undo || !still;
-    $("arrRedo").disabled = !t?.redo || !still;
     for (const h of this.view.heads.values()) h.root.classList.toggle("sel", h.kind === "track" && ids.has(h.id));
     this.view.exportAudio?.changed();
     this.view.dirty = true;
@@ -76,19 +72,12 @@ export class Selection {
     const from = Math.floor(this.from / t.scale), to = Math.min(t.length, Math.ceil(this.to / t.scale));
     await this.app.run("take.cut", { take: t.take, from, to, tracks: ids }, "Delete");
   }
-  async step(op) {
-    const t = this.view.take, b = $(op === "take.undo" ? "arrUndo" : "arrRedo");
-    if (t && !b.disabled) await this.app.run(op, { take: t.take }, op === "take.undo" ? "Undo" : "Redo");
-  }
-
   // Keys with and without Ctrl (Cmd); true when it was one of these.
   key(e) {
     const k = e.key.toLowerCase();
     if (e.altKey) return false;
     if (e.ctrlKey || e.metaKey) {
-      if (k === "z") this.step(e.shiftKey ? "take.redo" : "take.undo");
-      else if (k === "y") this.step("take.redo");
-      else if (k === "a") this.all();
+      if (k === "a") this.all();
       else if (k === "l") this.view.loopSelection();
       else return false;
       return true;
@@ -104,8 +93,8 @@ export class Selection {
     menu(at, [
       ids.length ? `${ids.length} track${ids.length === 1 ? "" : "s"}` : this.app.store.takeName(t.take),
       ["Delete", () => this.remove(), { danger: true, disabled: $("arrDel").disabled }],
-      ["Undo", () => this.step("take.undo"), { disabled: $("arrUndo").disabled }],
-      ["Redo", () => this.step("take.redo"), { disabled: $("arrRedo").disabled }],
+      ["Undo", () => this.app.stepHistory(false), { disabled: !this.app.canStepHistory(false) }],
+      ["Redo", () => this.app.stepHistory(true), { disabled: !this.app.canStepHistory(true) }],
       ["Select everything", () => this.all()],
       ["Loop this (Ctrl + L)", () => this.view.loopSelection(), { disabled: !this.view.loopFree || !ids.length }],
       // the tracks, not the stretch of time: a group is the mixer's

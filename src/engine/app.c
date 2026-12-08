@@ -74,23 +74,43 @@ typedef struct take_strip {
     float    value[MIX_PARAMS];
 } take_strip;
 
-#define SESSION_HISTORY 128u
+#define APP_HISTORY_MAX 500u
 #define SESSION_SAVE_NS (500ull * 1000000u)
 #define SESSION_MAX_DELAY_NS (3000ull * 1000000u)
 #define SESSION_RETRY_NS (5000ull * 1000000u)
 
-typedef struct session_edit {
+typedef struct take_identity {
+    uint64_t device, inode;
+    char uuid[33];                   /* empty for legacy takes */
+} take_identity;
+
+typedef struct history_cut {
+    uint32_t before, after, before_n;
+    bool appended;
+    bm_cut added;
+    bm_cut tail[];                  /* prior unapplied cuts displaced by an append */
+} history_cut;
+
+typedef struct history_edit {
     bm_model *mixer;                 /* structural edit or mapping change */
     bm_settings *settings;          /* audio settings edit */
     uint8_t  fx;                     /* insert parameter edit: insert slot + 1 */
     uint32_t fx_param;
-    uint32_t strip, bus, client, gesture;
+    /* Explicit insert gestures can touch several parameters in one slot. */
+    float fx_before[BM_FX_MAX_PARAMS], fx_after[BM_FX_MAX_PARAMS];
+    history_cut *cut;                /* cut metadata only */
+    bm_take_mix *reset;               /* overrides removed by a whole-take reset */
+    take_identity take_id;
+    uint32_t take;
+    uint32_t strip, bus, client, legacy_gesture;
+    char gesture[BM_APP_GESTURE_MAX + 1u];
+    bool before_present, after_present; /* take overrides can be absent */
     bm_strip_kind kind;
     bm_param param;
     bm_origin origin;
     float before, after;
     uint64_t moved_ns;
-} session_edit;
+} history_edit;
 
 struct bm_app {
     bm_app_config cfg;
@@ -100,8 +120,8 @@ struct bm_app {
     bm_model      model;
     /* Under vlock, including MIDI moves. Disk I/O only under lock. */
     uint64_t save_generation, saved_generation, save_due, save_retry, save_deadline;
-    session_edit history[SESSION_HISTORY];
-    unsigned history_pos, history_len;
+    history_edit history[APP_HISTORY_MAX];
+    unsigned history_head, history_pos, history_len;
     unsigned history_reported;      /* last availability sent by poll */
     bm_model *structure_before;     /* structure_begin/end hold both locks */
     bool session_changing;          /* ignore MIDI moves during a session swap */
@@ -168,7 +188,10 @@ struct bm_app {
     bm_frames_t  play_loop_start, play_loop_end;
 
     /* The mix of the selected take ("The mix of the take" below). */
+    uint32_t     take_instance, edit_take;  /* selection lifetime, not the audio/play epoch */
+    uint32_t     insert_instance;         /* slot occupancy serial, including when audio is off */
     char         mix_dir[BM_PATH_LEN];   /* the take it was read from; "" = none */
+    take_identity mix_identity;
     bm_frames_t  mix_frame;              /* the place it was read for */
     bool         mix_layout_dirty;       /* strip IDs/slots restored without a seek */
     bool         mix_moved;              /* the replay has changed it since */
@@ -1011,6 +1034,23 @@ static bm_frames_t tl_start_of(const bm_app *a, uint32_t number)
     return i < 0 ? 0 : a->tl_start[i];
 }
 
+/* Zero is reserved for no instance. */
+static uint32_t next_instance(uint32_t *serial)
+{
+    if (++*serial == 0) ++*serial;
+    return *serial;
+}
+
+static uint32_t take_instance_locked(bm_app *a)
+{
+    const uint32_t take = bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING ? 0 : a->tp.take;
+    if (take != a->edit_take) {
+        a->edit_take = take;
+        next_instance(&a->take_instance);
+    }
+    return take ? a->take_instance : 0;
+}
+
 /* A transport from the beginning, for an engine that goes on running: its
  * count of plays (the epoch) goes on too.  The engine drops timed messages
  * of an epoch it has played already, so a count that began at 0 again
@@ -1020,6 +1060,7 @@ static void tp_reset_locked(bm_app *a)
     const uint32_t epoch = a->tp.epoch;
     bm_tp_init(&a->tp);
     a->tp.epoch = epoch;
+    a->edit_take = 0;
     /* Another session: its takes have nothing to do with the loop. */
     a->loop_on = false;
     a->loop_start = a->loop_end = 0;
@@ -1112,16 +1153,23 @@ static void session_dirty_v(bm_app *a)
     a->save_due = now + SESSION_SAVE_NS;
 }
 
-static void history_free(session_edit *e)
+static history_edit *history_at_v(bm_app *a, unsigned pos)
+{
+    return &a->history[(a->history_head + pos) % APP_HISTORY_MAX];
+}
+
+static void history_free(history_edit *e)
 {
     free(e->mixer);
     free(e->settings);
+    free(e->cut);
+    free(e->reset);
 }
 
 static void history_reset_v(bm_app *a)
 {
-    for (unsigned i = 0; i < a->history_len; i++) history_free(&a->history[i]);
-    a->history_pos = a->history_len = 0;
+    for (unsigned i = 0; i < a->history_len; i++) history_free(history_at_v(a, i));
+    a->history_head = a->history_pos = a->history_len = 0;
     a->saved_generation = a->save_generation;
     a->save_retry = 0;
 }
@@ -1131,70 +1179,115 @@ static unsigned history_flags_v(const bm_app *a)
     return (a->history_pos ? 1u : 0u) | (a->history_pos < a->history_len ? 2u : 0u);
 }
 
-static void history_append_v(bm_app *a, session_edit e)
+static void history_append_v(bm_app *a, history_edit e)
 {
-    while (a->history_len > a->history_pos) history_free(&a->history[--a->history_len]);
-    if (a->history_len == SESSION_HISTORY) {
-        history_free(&a->history[0]);
-        memmove(a->history, a->history + 1, (SESSION_HISTORY - 1) * sizeof e);
+    while (a->history_len > a->history_pos) history_free(history_at_v(a, --a->history_len));
+    if (a->history_len == APP_HISTORY_MAX) {
+        history_free(history_at_v(a, 0));
+        a->history_head = (a->history_head + 1) % APP_HISTORY_MAX;
         a->history_len--;
     }
-    a->history[a->history_len++] = e;
+    /* Seal the predecessor even if this entry later coalesces to a no-op. */
+    if (a->history_len) history_at_v(a, a->history_len - 1)->moved_ns = 0;
+    *history_at_v(a, a->history_len++) = e;
     a->history_pos = a->history_len;
 }
 
-static void history_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip, bm_param param,
-                            uint32_t bus, float old, float value, bm_origin origin,
-                            uint32_t client, uint32_t gesture)
+static int read_take_identity(const char *dir, take_identity *out)
 {
-    if (!a->model.session_dir[0] || (origin != BM_ORIGIN_UI && origin != BM_ORIGIN_MIDI)) return;
-    session_dirty_v(a);
-    const uint64_t now = bm_time_ns();
-    session_edit *last = a->history_pos ? &a->history[a->history_pos - 1] : NULL;
-    const bool continuous = param == BM_PARAM_TRIM || param == BM_PARAM_GAIN || param == BM_PARAM_PAN || param == BM_PARAM_SEND;
-    if (last && a->history_pos == a->history_len && !last->mixer && !last->settings &&
-        !last->fx && continuous && last->kind == kind && last->strip == strip && last->bus == bus &&
-        last->param == param && last->origin == origin && last->client == client &&
-        last->gesture == gesture && last->moved_ns && (gesture ||
-        (origin == BM_ORIGIN_MIDI && now - last->moved_ns < SESSION_SAVE_NS))) {
-        last->after = value;
-        last->moved_ns = now;
-        if (last->before == value) a->history_len = --a->history_pos;
+    bm_fs_info info;
+    const int rc = bm_fs_lstat(dir, &info);
+    if (rc != BM_OK) return rc;
+    if (!info.is_dir) return BM_ERR_NOT_FOUND;
+    *out = (take_identity){ .device = info.device, .inode = info.inode };
+    (void)bm_session_take_uuid(dir, out->uuid);
+    return BM_OK;
+}
+
+static bool same_take_identity(const take_identity *x, const take_identity *y)
+{
+    return x->device == y->device && x->inode == y->inode && strcmp(x->uuid, y->uuid) == 0;
+}
+
+static bool continuous_param(bm_param p)
+{
+    return p == BM_PARAM_TRIM || p == BM_PARAM_GAIN || p == BM_PARAM_PAN || p == BM_PARAM_SEND;
+}
+
+/* Only the tip can absorb a move. Never search back for a matching gesture:
+ * a different accepted edit (including one by another client) splits it. */
+static void history_scalar_v(bm_app *a, history_edit e, const char *gesture, bool debounce)
+{
+    e.client &= ~BM_APP_CLIENT_CLAMPED;
+    if (gesture) bm_strlcpy(e.gesture, gesture, sizeof e.gesture);
+    e.moved_ns = bm_time_ns();
+    history_edit *last = a->history_pos ? history_at_v(a, a->history_pos - 1) : NULL;
+    if (last && last->moved_ns && a->history_pos == a->history_len &&
+        last->kind == e.kind && last->strip == e.strip && last->bus == e.bus &&
+        last->param == e.param && last->fx == e.fx && last->fx_param == e.fx_param &&
+        last->take == e.take && (!e.take || same_take_identity(&last->take_id, &e.take_id)) &&
+        last->origin == e.origin && last->client == e.client &&
+        last->legacy_gesture == e.legacy_gesture && strcmp(last->gesture, e.gesture) == 0 &&
+        (e.gesture[0] || e.legacy_gesture || (debounce && e.moved_ns - last->moved_ns < SESSION_SAVE_NS))) {
+        last->after = e.after;
+        last->after_present = e.after_present;
+        last->moved_ns = e.moved_ns;
+        if (last->before == e.after && last->before_present == e.after_present)
+            a->history_len = --a->history_pos;
     } else {
-        history_append_v(a, (session_edit){ .kind = kind, .strip = strip, .bus = bus,
-            .param = param, .before = old, .after = value, .origin = origin,
-            .client = client, .gesture = gesture, .moved_ns = now });
+        history_append_v(a, e);
     }
 }
 
-/* An insert's parameter moved.  The moves of one parameter that follow each
- * other within SESSION_SAVE_NS are one step (a knob being turned). */
-static void history_fx_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip, uint32_t ins,
-                               uint32_t param, float old, float value)
+/* An explicit insert gesture targets one slot rather than one parameter.
+ * Keep the first value of every field and the final values, including enum
+ * and boolean fields (e.g. engaging a newly placed EQ band). */
+static void history_insert_v(bm_app *a, history_edit e, const char *gesture, uint32_t param,
+                             float old, const float *values)
 {
-    if (!a->model.session_dir[0]) return;
-    session_dirty_v(a);
-    const uint64_t now = bm_time_ns();
-    session_edit *last = a->history_pos ? &a->history[a->history_pos - 1] : NULL;
-    if (last && a->history_pos == a->history_len && last->fx == ins + 1u &&
-        last->kind == kind && last->strip == strip && last->fx_param == param &&
-        last->moved_ns && now - last->moved_ns < SESSION_SAVE_NS) {
-        last->after = value;
-        last->moved_ns = now;
-        if (last->before == value) a->history_len = --a->history_pos;
-    } else {
-        history_append_v(a, (session_edit){ .kind = kind, .strip = strip,
-            .fx = (uint8_t)(ins + 1u), .fx_param = param, .before = old, .after = value,
-            .origin = BM_ORIGIN_UI, .moved_ns = now });
+    e.moved_ns = bm_time_ns();
+    history_edit *last = a->history_pos ? history_at_v(a, a->history_pos - 1) : NULL;
+    if (last && last->moved_ns && a->history_pos == a->history_len &&
+        last->fx == e.fx && last->kind == e.kind && last->strip == e.strip &&
+        last->client == e.client && strcmp(last->gesture, gesture) == 0) {
+        last->fx_after[param] = values[param];
+        last->moved_ns = e.moved_ns;
+        for (uint32_t i = 0; i < BM_FX_MAX_PARAMS; i++)
+            if (last->fx_before[i] != last->fx_after[i]) return;
+        a->history_len = --a->history_pos;
+        return;
     }
+    bm_strlcpy(e.gesture, gesture, sizeof e.gesture);
+    memcpy(e.fx_before, values, sizeof e.fx_before);
+    memcpy(e.fx_after, values, sizeof e.fx_after);
+    e.fx_before[param] = old;
+    history_append_v(a, e);
 }
 
 /* A caller making a structural edit may fail before changing anything. */
 static bm_model *history_copy_v(const bm_app *a)
 {
-    bm_model *before = a->model.session_dir[0] ? malloc(sizeof *before) : NULL;
+    bm_model *before = malloc(sizeof *before);
     if (before) *before = a->model;
     return before;
+}
+
+/* A deleted take is not undoable, and its number can be reused. Keep unrelated
+ * entries and keep the cursor between the same surviving undo/redo entries. */
+static void history_forget_take_v(bm_app *a, uint32_t take, const take_identity *id)
+{
+    unsigned w = 0, pos = 0;
+    for (unsigned i = 0; i < a->history_len; i++) {
+        history_edit *e = history_at_v(a, i);
+        if (e->take == take && (!id || same_take_identity(&e->take_id, id))) history_free(e);
+        else {
+            if (i < a->history_pos) pos++;
+            *history_at_v(a, w++) = *e;
+        }
+    }
+    if (pos && w != a->history_len) history_at_v(a, pos - 1)->moved_ns = 0;
+    a->history_len = w;
+    a->history_pos = pos;
 }
 
 static bool mixer_equal(const bm_model *a, const bm_model *b)
@@ -1214,7 +1307,7 @@ static void history_mixer_v(bm_app *a, bm_model *before)
     if (!before) return;
     if (mixer_equal(before, &a->model)) free(before);
     else {
-        history_append_v(a, (session_edit){ .mixer = before });
+        history_append_v(a, (history_edit){ .mixer = before });
         session_dirty_v(a);
     }
 }
@@ -1545,11 +1638,20 @@ static int mix_index(uint8_t param, uint8_t bus_slot)
     return param == BM_PARAM_SEND ? MIX_SEND + bus_slot : param;
 }
 
+static int write_cached_mix_locked(bm_app *a)
+{
+    take_identity id;
+    const int rc = read_take_identity(a->mix_dir, &id);
+    if (rc != BM_OK) return rc;
+    if (!same_take_identity(&id, &a->mix_identity)) return BM_ERR_NOT_FOUND;
+    return bm_take_mix_save(a->mix_dir, &a->mix);
+}
+
 static void mix_save_locked(bm_app *a)
 {
     if (!a->mix_unsaved) return;
     a->mix_unsaved = false;
-    const int rc = bm_take_mix_save(a->mix_dir, &a->mix);
+    const int rc = write_cached_mix_locked(a);
     if (rc != BM_OK)
         notice_locked(a, BM_LOG_ERROR, "The changes to the take's mix could not be saved: %s",
                       bm_strerror(rc));
@@ -1612,8 +1714,9 @@ static void mix_follow_locked(bm_app *a)
         bm_strlcpy(a->mix_dir, dir, sizeof a->mix_dir);
     }
     if (other || a->mix_frame == BM_FRAME_NOW) {
-        const int rc = dir[0] ? bm_take_mix_load(dir, &a->mix) : BM_OK;
-        if (dir[0] == '\0') a->mix.n = 0;
+        a->mix.n = 0;
+        int rc = dir[0] ? read_take_identity(dir, &a->mix_identity) : BM_OK;
+        if (rc == BM_OK && dir[0]) rc = bm_take_mix_load(dir, &a->mix);
         if (rc != BM_OK)
             notice_locked(a, BM_LOG_WARN,
                           "Take %u: the changes made to its mix cannot be read (%s); it is as recorded",
@@ -1680,20 +1783,20 @@ static void mix_replayed_locked(bm_app *a, const bm_ctl_msg *m)
         emit_take_param_locked(a, m->strip_kind, m->strip, id, m->param, m->index, bus_id, 0);
 }
 
-/* One edit for the engine, or that it is taken back. */
-static void push_edit_v(bm_app *a, const bm_mix_edit *e, bool on)
+/* An edit for the engine, unless its strip or send destination is gone. */
+static bool take_edit_msg(const bm_app *a, const bm_mix_edit *e, bool on, bm_ctl_msg *m)
 {
     uint32_t index;
     uint16_t slot;
     uint8_t send;
     if (locate_strip(a, (bm_strip_kind)e->strip_kind, e->strip_id, &index, &slot) != BM_OK ||
         locate_send(a, (bm_param)e->param, e->bus_id, &send) != BM_OK)
-        return;                             /* the strip has been removed */
-    bm_ctl_msg m = bm_ctl_param((bm_strip_kind)e->strip_kind, slot, (bm_param)e->param, send,
-                                e->value, BM_ORIGIN_INTERNAL);
-    m.type = BM_CTL_TAKE_PARAM;
-    m.aux = on;
-    push_v(a, &m);
+        return false;
+    *m = bm_ctl_param((bm_strip_kind)e->strip_kind, slot, (bm_param)e->param, send,
+                      e->value, BM_ORIGIN_INTERNAL);
+    m->type = BM_CTL_TAKE_PARAM;
+    m->aux = on;
+    return true;
 }
 
 /* A lane muted for the engine, or heard again. */
@@ -1722,18 +1825,32 @@ static void edits_to_engine_locked(bm_app *a)
     m.type = BM_CTL_TAKE_CLEAR;
     bm_mutex_lock(a->vlock);
     push_v(a, &m);
-    for (uint32_t i = 0; a->mix_played && i < a->mix.n; i++) push_edit_v(a, &a->mix.edit[i], true);
+    for (uint32_t i = 0; a->mix_played && i < a->mix.n; i++)
+        if (take_edit_msg(a, &a->mix.edit[i], true, &m)) push_v(a, &m);
     for (uint32_t i = 0; a->mix_played && i < a->lane_muted_n; i++) push_lane_v(a, &a->lane_muted[i], true);
     bm_mutex_unlock(a->vlock);
 }
 
-/* An edit made or taken back during a play that is heard with them. */
-static void edit_now_locked(bm_app *a, const bm_mix_edit *e, bool on)
+/* With both locks held, publish every audible change together, or none.
+ * The caller commits the cache, history and deferred save only on success. */
+static int push_take_edits_now_v(bm_app *a, const bm_mix_edit *edits, uint32_t n, bool on)
 {
-    if (!a->running || !a->mix_played || bm_tp_idle(&a->tp)) return;
-    bm_mutex_lock(a->vlock);
-    push_edit_v(a, e, on);
-    bm_mutex_unlock(a->vlock);
+    if (!a->running || !a->mix_played || bm_tp_idle(&a->tp)) return BM_OK;
+    bm_ctl_msg one;
+    bm_ctl_msg *msgs = n == 1 ? &one : malloc(n * sizeof *msgs);
+    if (!msgs) return BM_ERR_NOMEM;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < n; i++)
+        if (take_edit_msg(a, &edits[i], on, &msgs[count])) count++;
+    int rc = BM_OK;
+    if (count) {
+        bm_ctlq *q = bm_engine_ctl_queue(a->engine);
+        for (int i = 0; i < 500 && bm_ctlq_capacity(q) - bm_ctlq_count(q) < count; i++)
+            bm_sleep_ns(1000 * 1000);
+        if (!bm_ctlq_push_n(q, msgs, count)) rc = BM_ERR_FULL;
+    }
+    if (msgs != &one) free(msgs);
+    return rc;
 }
 
 static void mix_changed_locked(bm_app *a)
@@ -1768,6 +1885,7 @@ static void set_source_locked(bm_app *a, bm_track_model *t, bm_source source)
 
 static void sources_follow_locked(bm_app *a)
 {
+    take_instance_locked(a);
     const bm_transport_state shown = bm_tp_shown(&a->tp);
     const bm_source want = a->tp.take && shown != BM_TRANSPORT_RECORDING ? BM_SOURCE_TAKE : BM_SOURCE_LIVE;
     /* A play that is still fading out: the inputs come back after it. */
@@ -2186,7 +2304,8 @@ static void engine_stop_locked(bm_app *a)
  * --------------------------------------------------------------------- */
 
 static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
-                       uint32_t bus_id, float value, bm_origin origin, uint32_t client, uint32_t gesture);
+                       uint32_t bus_id, float value, bm_origin origin, uint32_t client,
+                       uint32_t legacy_gesture, const char *gesture);
 
 static uint32_t bus_id_of_slot_v(const bm_app *a, uint8_t slot)
 {
@@ -2210,7 +2329,7 @@ static void midi_set_param(void *user, const bm_midi_mapping *mp, float value)
     bm_mutex_lock(a->vlock);
     if (!a->session_changing)
         (void)set_param_v(a, (bm_strip_kind)mp->strip_kind, mp->strip_id, (bm_param)mp->param,
-                          bus_id_of_slot_v(a, mp->index), value, BM_ORIGIN_MIDI, 0, 0);
+                          bus_id_of_slot_v(a, mp->index), value, BM_ORIGIN_MIDI, 0, 0, NULL);
     bm_mutex_unlock(a->vlock);
 }
 
@@ -2289,7 +2408,7 @@ static void collect_learned_locked(bm_app *a, bool cutoff)
     if (target_exists(a, &mp)) {
         bm_mutex_lock(a->vlock);
         bm_model *before = history_copy_v(a);
-        if (a->model.session_dir[0] && !before) {
+        if (!before) {
             bm_mutex_unlock(a->vlock);
             notice_locked(a, BM_LOG_WARN, "Could not save MIDI mapping history: out of memory");
             emit_type_locked(a, BM_APP_EVT_MIDI);
@@ -2528,14 +2647,14 @@ int bm_app_set_settings(bm_app *a, const bm_settings *settings)
     if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
     } else if (memcmp(&a->model.settings, settings, sizeof *settings) != 0) {
-        bm_settings *old = a->model.session_dir[0] ? malloc(sizeof *old) : NULL;
-        if (a->model.session_dir[0] && !old) rc = BM_ERR_NOMEM;
+        bm_settings *old = malloc(sizeof *old);
+        if (!old) rc = BM_ERR_NOMEM;
         else {
-            if (old) *old = a->model.settings;
+            *old = a->model.settings;
             rc = apply_settings_locked(a, settings);
-            if (old && rc == BM_OK && memcmp(old, &a->model.settings, sizeof *old) != 0) {
+            if (rc == BM_OK && memcmp(old, &a->model.settings, sizeof *old) != 0) {
                 bm_mutex_lock(a->vlock);
-                history_append_v(a, (session_edit){ .settings = old });
+                history_append_v(a, (history_edit){ .settings = old });
                 session_dirty_v(a);
                 bm_mutex_unlock(a->vlock);
             } else free(old);
@@ -2571,7 +2690,7 @@ static int structure_begin_v(bm_app *a)
     bm_mutex_lock(a->vlock);
     if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) return BM_ERR_STATE;
     a->structure_before = history_copy_v(a);
-    return a->model.session_dir[0] && !a->structure_before ? BM_ERR_NOMEM : BM_OK;
+    return !a->structure_before ? BM_ERR_NOMEM : BM_OK;
 }
 
 static int structure_begin(bm_app *a)
@@ -2951,7 +3070,8 @@ static int locate_send(const bm_app *a, bm_param param, uint32_t bus_id, uint8_t
 }
 
 static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
-                       uint32_t bus_id, float value, bm_origin origin, uint32_t client, uint32_t gesture)
+                       uint32_t bus_id, float value, bm_origin origin, uint32_t client,
+                       uint32_t legacy_gesture, const char *gesture)
 {
     uint32_t index;
     uint16_t slot;
@@ -2969,13 +3089,19 @@ static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_para
     if (rc == BM_OK && v != old) {
         if (a->rt_open) {
             bm_ctl_msg m = bm_ctl_param(kind, slot, param, send_slot, v, origin);
-            if (!push_v(a, &m)) {
-                if (origin == BM_ORIGIN_INTERNAL) return BM_ERR_FULL;
-                rc = BM_ERR_FULL;
-            }
+            if (!push_v(a, &m)) return BM_ERR_FULL;
         }
         bm_model_set_param(&a->model, kind, index, param, send_slot, v);
-        history_param_v(a, kind, strip_id, param, bus_id, old, v, origin, client, gesture);
+        if (origin == BM_ORIGIN_UI || origin == BM_ORIGIN_MIDI) {
+            session_dirty_v(a);
+            const bool continuous = continuous_param(param);
+            history_scalar_v(a, (history_edit){ .kind = kind,
+                .strip = kind == BM_STRIP_MASTER ? 0 : strip_id,
+                .bus = (param == BM_PARAM_SEND || param == BM_PARAM_SEND_PRE) ? bus_id : 0,
+                .param = param, .before = old, .after = v, .origin = origin, .client = client,
+                .legacy_gesture = continuous ? legacy_gesture : 0 }, continuous ? gesture : NULL,
+                continuous && origin == BM_ORIGIN_MIDI);
+        }
         bm_app_event ev;
         memset(&ev, 0, sizeof ev);
         ev.type = BM_APP_EVT_PARAM;
@@ -2991,16 +3117,34 @@ static int set_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_para
     return rc;
 }
 
+static int set_param_edit(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
+                          bm_param param, uint32_t bus_id, float value,
+                          bm_origin origin, uint32_t client, uint32_t legacy_gesture,
+                          const char *gesture)
+{
+    bm_mutex_lock(a->lock);
+    take_learned_locked(a);
+    bm_mutex_lock(a->vlock);
+    const int rc = set_param_v(a, kind, strip_id, param, bus_id, value, origin,
+                               client, legacy_gesture, gesture);
+    bm_mutex_unlock(a->vlock);
+    bm_mutex_unlock(a->lock);
+    return rc;
+}
+
 int bm_app_set_param_gesture(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
                              bm_param param, uint32_t bus_id, float value,
                              bm_origin origin, uint32_t client, uint32_t gesture)
 {
-    bm_mutex_lock(a->lock);
-    bm_mutex_lock(a->vlock);
-    const int rc = set_param_v(a, kind, strip_id, param, bus_id, value, origin, client, gesture);
-    bm_mutex_unlock(a->vlock);
-    bm_mutex_unlock(a->lock);
-    return rc;
+    return set_param_edit(a, kind, strip_id, param, bus_id, value, origin, client, gesture, NULL);
+}
+
+int bm_app_set_param_edit(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
+                          bm_param param, uint32_t bus_id, float value, bm_origin origin,
+                          uint32_t client, const char *gesture)
+{
+    if (gesture && strlen(gesture) > BM_APP_GESTURE_MAX) return BM_ERR_INVALID;
+    return set_param_edit(a, kind, strip_id, param, bus_id, value, origin, client, 0, gesture);
 }
 
 int bm_app_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
@@ -3086,7 +3230,7 @@ int bm_app_insert_set(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t
     bm_mutex_lock(a->vlock);
     bm_model *before = history_copy_v(a);
     fx_live *l = fx_live_at(a, fi);
-    if (a->model.session_dir[0] && !before) {
+    if (!before) {
         rc = BM_ERR_NOMEM;
     } else if (p && !l && a->fx_live_n == BM_INSERT_CAPACITY) {
         rc = BM_ERR_FULL;
@@ -3094,6 +3238,7 @@ int bm_app_insert_set(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t
         rc = BM_ERR_FULL;               /* the audio thread never saw p */
     } else {
         /* Room was checked above, and nothing can change the pool under lock. */
+        if (desc) next.instance = next_instance(&a->insert_instance);
         (void)bm_model_insert_store(&a->model, kind, index, ins, &next);
         if (p) {
             fx_live_store(a, fi, p, desc, kind == BM_STRIP_MASTER ? 0 : strip_id, channels, &next);
@@ -3128,7 +3273,7 @@ int bm_app_insert_bypass(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint3
         const uint32_t fi = fx_index(kind, rt_slot, ins);
         fx_live *l = fx_live_at(a, fi);
         bm_model *before = history_copy_v(a);
-        if (a->model.session_dir[0] && !before) {
+        if (!before) {
             rc = BM_ERR_NOMEM;
         } else if (a->rt_open && l && !fx_push_bypass_v(a, fi, bypass)) {
             rc = BM_ERR_FULL;
@@ -3146,9 +3291,18 @@ int bm_app_insert_bypass(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint3
     return rc;
 }
 
+static bm_ctl_msg insert_param_msg(bm_strip_kind kind, uint16_t rt_slot, uint32_t ins,
+                                   uint32_t param, float value)
+{
+    return (bm_ctl_msg){ .frame = BM_FRAME_NOW, .type = BM_CTL_INSERT_PARAM,
+        .strip_kind = (uint8_t)kind, .strip = rt_slot, .index = (uint8_t)ins,
+        .aux = param, .value.f = value };
+}
+
 /* Both locks.  `record`: an undo step (not for undo / redo itself). */
 static int insert_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
-                          uint32_t param, float value, bool record)
+                          uint32_t param, float value, bool record, uint32_t client,
+                          const char *gesture, bool legacy_debounce)
 {
     uint32_t index = 0;
     uint16_t rt_slot = 0;
@@ -3163,24 +3317,59 @@ static int insert_param_v(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint
     if (v == old) return BM_OK;
     fx_live *l = fx_live_at(a, fx_index(kind, rt_slot, ins));
     if (a->rt_open && l && l->desc == desc) {
-        bm_ctl_msg m;
-        memset(&m, 0, sizeof m);
-        m.frame = BM_FRAME_NOW;
-        m.type = BM_CTL_INSERT_PARAM;
-        m.strip_kind = (uint8_t)kind;
-        m.strip = rt_slot;
-        m.index = (uint8_t)ins;
-        m.aux = param;
-        m.value.f = v;
+        const bm_ctl_msg m = insert_param_msg(kind, rt_slot, ins, param, v);
         if (!push_v(a, &m)) return BM_ERR_FULL;
         l->params[param] = v;
     }
     bm_fx_slot_model next = *s;
     next.params[param] = v;
     (void)bm_model_insert_store(&a->model, kind, index, ins, &next);
-    if (record) history_fx_param_v(a, kind, kind == BM_STRIP_MASTER ? 0 : strip_id, ins, param,
-                                   old, v);
+    if (record) {
+        session_dirty_v(a);
+        const bool continuous = strcmp(desc->params[param].kind, "bool") != 0 &&
+                                strcmp(desc->params[param].kind, "enum") != 0;
+        history_edit e = { .kind = kind, .strip = kind == BM_STRIP_MASTER ? 0 : strip_id,
+            .fx = (uint8_t)(ins + 1u), .fx_param = param, .before = old, .after = v,
+            .origin = BM_ORIGIN_UI, .client = client & ~BM_APP_CLIENT_CLAMPED };
+        if (gesture && *gesture) history_insert_v(a, e, gesture, param, old, next.params);
+        else history_scalar_v(a, e, NULL, continuous && legacy_debounce);
+    }
     return BM_OK;
+}
+
+/* Replay all touched fields as one update to the model and one publication
+ * to the audio thread. If the whole batch won't fit, change neither. */
+static int restore_insert_gesture_v(bm_app *a, const history_edit *e, bool redo)
+{
+    uint32_t index = 0;
+    uint16_t rt_slot = 0;
+    uint8_t channels = 2;
+    const uint32_t ins = e->fx - 1u;
+    const int rc = insert_locate(a, e->kind, e->strip, ins, &index, &rt_slot, &channels);
+    if (rc != BM_OK) return rc;
+    const bm_fx_slot_model *s = bm_model_insert_at(&a->model, e->kind, index, ins);
+    const bm_fx_desc *desc = s ? insert_desc(s->type) : NULL;
+    if (!desc) return BM_ERR_INVALID;
+    fx_live *l = fx_live_at(a, fx_index(e->kind, rt_slot, ins));
+    const bool live = a->rt_open && l && l->desc == desc;
+    bm_ctl_msg msgs[BM_FX_MAX_PARAMS];
+    uint32_t n = 0;
+    bm_fx_slot_model next = *s;
+    for (uint32_t p = 0; p < desc->n_params; p++) {
+        if (e->fx_before[p] == e->fx_after[p]) continue;
+        const float value = redo ? e->fx_after[p] : e->fx_before[p];
+        next.params[p] = value;
+        if (live) msgs[n++] = insert_param_msg(e->kind, rt_slot, ins, p, value);
+    }
+    if (n) {
+        bm_ctlq *q = bm_engine_ctl_queue(a->engine);
+        for (int i = 0; a->running && i < 500 && bm_ctlq_capacity(q) - bm_ctlq_count(q) < n; i++)
+            bm_sleep_ns(1000 * 1000);
+        if (!bm_ctlq_push_n(q, msgs, n)) return BM_ERR_FULL;
+        memcpy(l->params, next.params, sizeof l->params);
+    }
+    /* The occupied slot is updated in place; this does not allocate. */
+    return bm_model_insert_store(&a->model, e->kind, index, ins, &next);
 }
 
 int bm_app_insert_sidechain(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
@@ -3204,7 +3393,7 @@ int bm_app_insert_sidechain(bm_app *a, bm_strip_kind kind, uint32_t strip_id, ui
         bm_model *before = history_copy_v(a);
         fx_live *l = fx_live_at(a, fi);
         const uint32_t want = !on ? BM_KEY_SELF : t < 0 ? BM_KEY_SILENT : a->model.tracks[t].slot;
-        if (a->model.session_dir[0] && !before) {
+        if (!before) {
             rc = BM_ERR_NOMEM;
         } else if (a->rt_open && l && want != l->key && !push_key_v(a, fi, want)) {
             free(before);
@@ -3232,15 +3421,31 @@ void bm_app_set_fx_factory(bm_app *a, bm_processor *(*create)(void *user, const 
     bm_mutex_unlock(a->lock);
 }
 
-int bm_app_insert_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
-                        uint32_t param, float value)
+static int insert_param_edit(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
+                             uint32_t param, float value, uint32_t client, const char *gesture,
+                             bool legacy_debounce)
 {
     bm_mutex_lock(a->lock);
+    take_learned_locked(a);
     bm_mutex_lock(a->vlock);
-    const int rc = insert_param_v(a, kind, strip_id, ins, param, value, true);
+    const int rc = insert_param_v(a, kind, strip_id, ins, param, value, true, client,
+                                  gesture, legacy_debounce);
     bm_mutex_unlock(a->vlock);
     bm_mutex_unlock(a->lock);
     return rc;
+}
+
+int bm_app_insert_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
+                        uint32_t param, float value)
+{
+    return insert_param_edit(a, kind, strip_id, ins, param, value, 0, NULL, true);
+}
+
+int bm_app_insert_param_edit(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_t ins,
+                             uint32_t param, float value, uint32_t client, const char *gesture)
+{
+    if (gesture && strlen(gesture) > BM_APP_GESTURE_MAX) return BM_ERR_INVALID;
+    return insert_param_edit(a, kind, strip_id, ins, param, value, client, gesture, false);
 }
 
 /* ------------------------------------------------------------------------
@@ -3278,6 +3483,7 @@ void bm_app_get_transport(bm_app *a, bm_transport_info *out)
     out->recording_take = a->rec_take;
     out->sample_rate = engine_rate_locked(a);
     out->automation_replay = a->automation_replay;
+    out->take_instance = take_instance_locked(a);
     out->lanes_muted = lanes_count_locked(a, NULL, 0);
     out->lanes_rev = a->lane_rev;
     out->loop = a->loop_on;
@@ -3535,6 +3741,9 @@ int bm_app_take_delete(bm_app *a, uint32_t number)
         }
         rc = bm_session_take_discard(a->model.session_dir, number, trash, sizeof trash);
         if (rc == BM_OK) {
+            bm_mutex_lock(a->vlock);
+            history_forget_take_v(a, number, NULL);
+            bm_mutex_unlock(a->vlock);
             /* Its mix goes with it: nothing of it is saved any more, and a
              * new take can get the same number. */
             if (take_dir_locked(a, number, dir, sizeof dir) && strcmp(dir, a->mix_dir) == 0) {
@@ -3572,15 +3781,28 @@ static int cut_tracks(const char *dir, const uint32_t *ids, uint32_t n, uint32_t
     return (int)n;
 }
 
+/* Publish a change to the cut metadata without moving the selection. */
+static void cuts_changed_locked(bm_app *a, uint32_t number, const bm_edits *e)
+{
+    if (a->open_take == number) {
+        bm_playback_set_edits(a->playback, e);
+        /* Two seconds are read ahead as they were: read them again. */
+        if (bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING && a->tp.take == number)
+            seek_locked(a, number, play_position_locked(a));
+    }
+    emit_type_locked(a, BM_APP_EVT_TAKES);
+}
+
 static int take_edit(bm_app *a, uint32_t number, edit_what what, bm_span span, const uint32_t *ids,
                      uint32_t n)
 {
     char dir[BM_PATH_LEN];
-    bm_edits e;
+    bm_edits e = { 0 };
+    history_edit entry = { .take = number };
     bool changed = false;
-    bm_edits_init(&e);
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
+    take_learned_locked(a);
     int rc = BM_OK;
     if (number && tl_find(a, number) < 0) timeline_rebuild_locked(a);
     const int at = number ? tl_find(a, number) : -1;
@@ -3589,28 +3811,71 @@ static int take_edit(bm_app *a, uint32_t number, edit_what what, bm_span span, c
     else if (at < 0) rc = BM_ERR_NOT_FOUND;
     else if (a->tl[at].recording) rc = BM_ERR_STATE;
     else if (!take_dir_locked(a, number, dir, sizeof dir)) rc = BM_ERR_INVALID;
-    else rc = bm_edits_load(dir, &e);
+    else if ((rc = read_take_identity(dir, &entry.take_id)) == BM_OK) rc = bm_edits_load(dir, &e);
 
-    if (rc == BM_OK && what == EDIT_CUT) {
-        uint32_t tracks[BM_MAX_TRACKS];
-        if (span.to > a->tl[at].length) span.to = a->tl[at].length;
-        const int k = cut_tracks(dir, ids, n, tracks);
-        rc = k < 0 ? k : bm_edits_cut(&e, span, tracks, (uint32_t)k, &changed);
-    } else if (rc == BM_OK) {
-        changed = what == EDIT_UNDO ? bm_edits_undo(&e) : bm_edits_redo(&e);
-        if (!changed) rc = BM_ERR_NOT_FOUND;
+    if (rc == BM_OK) {
+        const bool append = what == EDIT_CUT;
+        const uint32_t tail = append ? e.n - e.applied : 0;
+        entry.cut = malloc(sizeof *entry.cut + tail * sizeof e.cut[0]);
+        if (!entry.cut) rc = BM_ERR_NOMEM;
+        else {
+            *entry.cut = (history_cut){ .before = e.applied, .before_n = e.n, .appended = append };
+            if (tail) memcpy(entry.cut->tail, &e.cut[e.applied], tail * sizeof e.cut[0]);
+            if (append) {
+                uint32_t tracks[BM_MAX_TRACKS];
+                if (span.to > a->tl[at].length) span.to = a->tl[at].length;
+                const int k = cut_tracks(dir, ids, n, tracks);
+                rc = k < 0 ? k : bm_edits_cut(&e, span, tracks, (uint32_t)k, &changed);
+                if (rc == BM_OK && changed) entry.cut->added = e.cut[e.applied - 1];
+            } else {
+                changed = what == EDIT_UNDO ? bm_edits_undo(&e) : bm_edits_redo(&e);
+                if (!changed) rc = BM_ERR_NOT_FOUND;
+            }
+            entry.cut->after = e.applied;
+        }
     }
     if (rc == BM_OK && changed) rc = bm_edits_save(dir, &e);
     if (rc == BM_OK && changed) {
-        if (a->open_take == number) {
-            bm_playback_set_edits(a->playback, &e);
-            /* Two seconds are read ahead as they were: read them again. */
-            if (bm_tp_shown(&a->tp) == BM_TRANSPORT_PLAYING && a->tp.take == number)
-                seek_locked(a, number, play_position_locked(a));
-        }
-        emit_type_locked(a, BM_APP_EVT_TAKES);
-    }
+        bm_mutex_lock(a->vlock);
+        history_append_v(a, entry);
+        bm_mutex_unlock(a->vlock);
+        cuts_changed_locked(a, number, &e);
+    } else free(entry.cut);
     bm_mutex_unlock(a->lock);
+    bm_edits_free(&e);
+    return rc;
+}
+
+/* Restore just the affected cut-log suffix (or cursor for a legacy take
+ * step). The prefix predates this command and is never copied into history. */
+static int restore_cuts_locked(bm_app *a, const history_edit *entry, const char *dir, bool redo)
+{
+    const history_cut *h = entry->cut;
+    bm_edits e = { 0 };
+    int rc = bm_edits_load(dir, &e);
+    if (rc != BM_OK) return rc;
+    const uint32_t expected_n = h->appended && !redo ? h->after : h->before_n;
+    if (e.n != expected_n || e.applied != (redo ? h->before : h->after)) rc = BM_ERR_STATE;
+    else if (!h->appended) e.applied = redo ? h->after : h->before;
+    else if (redo) {
+        bool changed = false;
+        rc = bm_edits_cut(&e, h->added.span, h->added.track, h->added.n_tracks, &changed);
+        if (rc == BM_OK && !changed) rc = BM_ERR_STATE;
+    } else {
+        if (h->before_n > e.n) {
+            bm_cut *cuts = realloc(e.cut, h->before_n * sizeof *cuts);
+            if (!cuts) rc = BM_ERR_NOMEM;
+            else e.cut = cuts;
+        }
+        if (rc == BM_OK) {
+            if (h->before_n > h->before)
+                memcpy(&e.cut[h->before], h->tail, (h->before_n - h->before) * sizeof e.cut[0]);
+            e.n = h->before_n;
+            e.applied = h->before;
+        }
+    }
+    if (rc == BM_OK) rc = bm_edits_save(dir, &e);
+    if (rc == BM_OK) cuts_changed_locked(a, entry->take, &e);
     bm_edits_free(&e);
     return rc;
 }
@@ -3823,10 +4088,11 @@ void bm_app_get_take_mix(bm_app *a, bm_take_values *out)
 
 /* Whether the take's mix can be edited, and which parameter is meant. */
 static int edit_target_locked(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
-                              uint32_t bus_id, uint16_t *slot, uint8_t *send)
+                              uint32_t bus_id, uint16_t *slot, uint8_t *send, uint32_t instance)
 {
     uint32_t index;
     drain_engine_events_locked(a);
+    if (instance && instance != take_instance_locked(a)) return BM_ERR_STALE_TARGET;
     if (clone_busy_locked(a, false)) return BM_ERR_BUSY;
     if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) return BM_ERR_STATE;
     mix_follow_locked(a);
@@ -3837,70 +4103,146 @@ static int edit_target_locked(bm_app *a, bm_strip_kind kind, uint32_t strip_id, 
     return locate_send(a, param, bus_id, send);
 }
 
-int bm_app_take_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
-                          uint32_t bus_id, float value, uint32_t client)
+/* Resolve the physical take behind the selected mix cache. */
+static int selected_mix_identity_locked(bm_app *a, take_identity *id)
+{
+    if (!a->mix_dir[0]) return BM_ERR_NOT_FOUND;
+    const int rc = read_take_identity(a->mix_dir, id);
+    if (rc != BM_OK) return rc;
+    return same_take_identity(id, &a->mix_identity) ? BM_OK : BM_ERR_NOT_FOUND;
+}
+
+static int take_param_edit(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                           uint32_t bus_id, float value, uint32_t client, const char *gesture,
+                           bool present, uint32_t instance)
 {
     bm_mutex_lock(a->lock);
+    take_learned_locked(a);
     uint16_t slot;
     uint8_t send;
-    int rc = edit_target_locked(a, kind, strip_id, param, bus_id, &slot, &send);
+    int rc = edit_target_locked(a, kind, strip_id, param, bus_id, &slot, &send, instance);
     if (kind == BM_STRIP_MASTER) strip_id = 0;
     if (param != BM_PARAM_SEND) bus_id = 0;
-    const float v = bm_param_clamp(param, value);
-    const bm_mix_edit *e = NULL;
-    if (rc == BM_OK) e = bm_take_mix_find(&a->mix, (uint8_t)kind, strip_id, (uint8_t)param, bus_id);
-    if (rc == BM_OK && !(e && e->value == v)) {
-        rc = bm_take_mix_set(&a->mix, (uint8_t)kind, strip_id, (uint8_t)param, bus_id, v);
-        if (rc == BM_OK) {
+    const float v = present ? bm_param_clamp(param, value) : 0.0f;
+    history_edit h = { .take = a->tp.take, .kind = kind, .strip = strip_id, .param = param,
+                       .bus = bus_id, .after = v, .after_present = present,
+                       .client = client, .origin = BM_ORIGIN_UI };
+    if (rc == BM_OK) rc = selected_mix_identity_locked(a, &h.take_id);
+    if (rc == BM_OK) {
+        const bm_mix_edit *e = bm_take_mix_find(&a->mix, (uint8_t)kind, strip_id, (uint8_t)param, bus_id);
+        h.before_present = e != NULL;
+        h.before = e ? e->value : 0.0f;
+        if (!present && !e) rc = BM_ERR_NOT_FOUND;
+        else if (present && !e && a->mix.n >= BM_TAKE_MIX_MAX) rc = BM_ERR_FULL;
+        else if (present != h.before_present || v != h.before) {
             const bm_mix_edit now = { (uint8_t)kind, (uint8_t)param, strip_id, bus_id, v };
-            edit_now_locked(a, &now, true);
-            mix_changed_locked(a);
-            emit_take_param_locked(a, (uint8_t)kind, slot, strip_id, (uint8_t)param, send, bus_id,
-                                   client);
+            bm_mutex_lock(a->vlock);
+            rc = push_take_edits_now_v(a, &now, 1, present);
+            if (rc == BM_OK) {
+                /* The target, clamped value and cache capacity were checked above. */
+                if (present) (void)bm_take_mix_set(&a->mix, now.strip_kind, strip_id, now.param, bus_id, v);
+                else (void)bm_take_mix_unset(&a->mix, now.strip_kind, strip_id, now.param, bus_id);
+                history_scalar_v(a, h, continuous_param(param) ? gesture : NULL, false);
+            }
+            bm_mutex_unlock(a->vlock);
+            if (rc == BM_OK) {
+                mix_changed_locked(a);
+                emit_take_param_locked(a, (uint8_t)kind, slot, strip_id, (uint8_t)param, send, bus_id,
+                                       client);
+            }
         }
     }
     bm_mutex_unlock(a->lock);
     return rc;
 }
 
+int bm_app_take_set_param_bound(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                                uint32_t bus_id, float value, uint32_t client, const char *gesture,
+                                uint32_t instance)
+{
+    if (gesture && strlen(gesture) > BM_APP_GESTURE_MAX) return BM_ERR_INVALID;
+    return take_param_edit(a, kind, strip_id, param, bus_id, value, client, gesture, true, instance);
+}
+
+int bm_app_take_set_param_edit(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                               uint32_t bus_id, float value, uint32_t client, const char *gesture)
+{
+    return bm_app_take_set_param_bound(a, kind, strip_id, param, bus_id, value, client, gesture, 0);
+}
+
+int bm_app_take_set_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                          uint32_t bus_id, float value, uint32_t client)
+{
+    return bm_app_take_set_param_edit(a, kind, strip_id, param, bus_id, value, client, NULL);
+}
+
 int bm_app_take_reset_param(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_param param,
                             uint32_t bus_id)
 {
-    bm_mutex_lock(a->lock);
-    uint16_t slot;
-    uint8_t send;
-    int rc = edit_target_locked(a, kind, strip_id, param, bus_id, &slot, &send);
-    if (kind == BM_STRIP_MASTER) strip_id = 0;
-    if (param != BM_PARAM_SEND) bus_id = 0;
-    if (rc == BM_OK &&
-        !bm_take_mix_unset(&a->mix, (uint8_t)kind, strip_id, (uint8_t)param, bus_id))
-        rc = BM_ERR_NOT_FOUND;
-    if (rc == BM_OK) {
-        const bm_mix_edit was = { (uint8_t)kind, (uint8_t)param, strip_id, bus_id, 0.0f };
-        edit_now_locked(a, &was, false);
-        mix_changed_locked(a);
-        emit_take_param_locked(a, (uint8_t)kind, slot, strip_id, (uint8_t)param, send, bus_id, 0);
-    }
-    bm_mutex_unlock(a->lock);
-    return rc;
+    return take_param_edit(a, kind, strip_id, param, bus_id, 0.0f, 0, NULL, false, 0);
 }
 
 int bm_app_take_reset(bm_app *a)
 {
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
+    take_learned_locked(a);
     mix_follow_locked(a);
+    history_edit h = { .take = a->tp.take };
     int rc = BM_OK;
     if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
     else if (bm_tp_shown(&a->tp) == BM_TRANSPORT_RECORDING) rc = BM_ERR_STATE;
-    else if (a->mix_dir[0] == '\0') rc = BM_ERR_NOT_FOUND;
-    else if (a->mix.n) {
-        for (uint32_t i = 0; i < a->mix.n; i++) edit_now_locked(a, &a->mix.edit[i], false);
-        a->mix.n = 0;
-        mix_changed_locked(a);
-        emit_type_locked(a, BM_APP_EVT_TAKE_MIX);
+    else if ((rc = selected_mix_identity_locked(a, &h.take_id)) == BM_OK && a->mix.n) {
+        h.reset = malloc(sizeof *h.reset);
+        if (!h.reset) rc = BM_ERR_NOMEM;
+        else {
+            *h.reset = a->mix;
+            bm_mutex_lock(a->vlock);
+            rc = push_take_edits_now_v(a, h.reset->edit, h.reset->n, false);
+            if (rc == BM_OK) {
+                a->mix.n = 0;
+                history_append_v(a, h);
+            }
+            bm_mutex_unlock(a->vlock);
+            if (rc == BM_OK) {
+                mix_changed_locked(a);
+                emit_type_locked(a, BM_APP_EVT_TAKE_MIX);
+            } else free(h.reset);
+        }
     }
     bm_mutex_unlock(a->lock);
+    return rc;
+}
+
+/* Read/write the original take even when the user selected a different one.
+ * For the selected take use its pending in-memory overrides, and publish only
+ * once the atomic save succeeds. Transport is idle during history replay. */
+static int restore_take_mix_locked(bm_app *a, const history_edit *h, const char *dir, bool redo)
+{
+    const bool selected = strcmp(dir, a->mix_dir) == 0;
+    if (selected && !same_take_identity(&a->mix_identity, &h->take_id)) return BM_ERR_STATE;
+    bm_take_mix *work = malloc(sizeof *work);
+    if (!work) return BM_ERR_NOMEM;
+    int rc = BM_OK;
+    if (selected) *work = a->mix;
+    else rc = bm_take_mix_load(dir, work);
+    if (rc == BM_OK && h->reset) {
+        if (redo) work->n = 0;
+        else *work = *h->reset;
+    } else if (rc == BM_OK) {
+        const bool present = redo ? h->after_present : h->before_present;
+        if (present)
+            rc = bm_take_mix_set(work, (uint8_t)h->kind, h->strip, (uint8_t)h->param,
+                                 h->bus, redo ? h->after : h->before);
+        else (void)bm_take_mix_unset(work, (uint8_t)h->kind, h->strip, (uint8_t)h->param, h->bus);
+    }
+    if (rc == BM_OK) rc = bm_take_mix_save(dir, work);
+    if (rc == BM_OK && selected) {
+        a->mix = *work;
+        a->mix_unsaved = false;
+        emit_type_locked(a, BM_APP_EVT_TAKE_MIX);
+    }
+    free(work);
     return rc;
 }
 
@@ -3982,6 +4324,29 @@ void bm_app_session_history(bm_app *a, bool *undo, bool *redo)
     *redo = (flags & 2u) != 0;
 }
 
+/* An occupant restored to a slot (including after a move, undo or reopen)
+ * starts a fresh lifetime. Keep tokens when a snapshot only restores values. */
+static void refresh_insert_instances(bm_app *a, const bm_model *previous)
+{
+    bm_model *m = &a->model;
+    for (bm_strip_kind k = BM_STRIP_TRACK; k <= BM_STRIP_MASTER; k++) {
+        const uint32_t n = k == BM_STRIP_TRACK ? m->n_tracks : k == BM_STRIP_BUS ? m->n_buses : 1;
+        for (uint32_t i = 0; i < n; i++) {
+            const int old = !previous ? -1 : k == BM_STRIP_TRACK ? bm_model_find_track(previous, m->tracks[i].id) :
+                            k == BM_STRIP_BUS ? bm_model_find_bus(previous, m->buses[i].id) : 0;
+            for (uint32_t slot = 0; slot < BM_MAX_INSERTS; slot++) {
+                const bm_fx_slot_model *s = bm_model_insert_at(m, k, i, slot);
+                if (!s) continue;
+                const bm_fx_slot_model *p = old < 0 ? NULL : bm_model_insert_at(previous, k, (uint32_t)old, slot);
+                if (p && p->instance == s->instance) continue;
+                bm_fx_slot_model next = *s;
+                next.instance = next_instance(&a->insert_instance);
+                (void)bm_model_insert_store(m, k, i, slot, &next);
+            }
+        }
+    }
+}
+
 /* Apply a mixer snapshot without touching the selected take or rewinding IDs.
  * Both locks are held, transport is idle. The audio queue must accept the
  * entire restore or the model and history remain where they were. */
@@ -4033,6 +4398,7 @@ static int restore_mixer_v(bm_app *a, bm_model *saved, bool undo)
         }
         fx_commit_locked(a, &a->model);
     }
+    refresh_insert_instances(a, current);
     *saved = *current;
     const uint32_t maps = current->n_mappings;
     free(current);
@@ -4074,7 +4440,7 @@ int bm_app_insert_move(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint32_
             }
             bm_model_insert_store(next, kind, index, to, bm_model_insert_at(&a->model, kind, index, from));
             rc = restore_mixer_v(a, next, false);  /* success: next now holds the old model */
-            if (rc == BM_OK && a->model.session_dir[0]) history_mixer_v(a, next);
+            if (rc == BM_OK) history_mixer_v(a, next);
             else free(next);
         }
     }
@@ -4101,8 +4467,28 @@ int bm_app_session_step(bm_app *a, bool redo)
     bm_mutex_lock(a->vlock);
     int rc = BM_ERR_STATE;
     if (bm_tp_idle(&a->tp) && (redo ? a->history_pos < a->history_len : a->history_pos > 0)) {
-        session_edit *e = &a->history[redo ? a->history_pos : a->history_pos - 1];
-        if (e->mixer) rc = restore_mixer_v(a, e->mixer, true);
+        history_edit *e = history_at_v(a, redo ? a->history_pos : a->history_pos - 1);
+        bool stale_take = false;
+        if (e->take) {
+            if (clone_busy_locked(a, false)) rc = BM_ERR_BUSY;
+            else {
+                /* Keep MIDI edits from changing the cursor mid-replay. Disk
+                 * I/O is never under vlock or on the audio thread. */
+                a->session_changing = true;
+                bm_mutex_unlock(a->vlock);
+                mix_follow_locked(a);
+                char dir[BM_PATH_LEN];
+                take_identity id;
+                rc = take_dir_locked(a, e->take, dir, sizeof dir) ? read_take_identity(dir, &id)
+                                                                 : BM_ERR_NOT_FOUND;
+                if (rc == BM_OK && !same_take_identity(&e->take_id, &id)) rc = BM_ERR_NOT_FOUND;
+                stale_take = rc == BM_ERR_NOT_FOUND;
+                if (rc == BM_OK) rc = e->cut ? restore_cuts_locked(a, e, dir, redo)
+                                             : restore_take_mix_locked(a, e, dir, redo);
+                bm_mutex_lock(a->vlock);
+                a->session_changing = false;
+            }
+        } else if (e->mixer) rc = restore_mixer_v(a, e->mixer, true);
         else if (e->settings) {
             const bm_settings old = a->model.settings;
             a->session_changing = true;
@@ -4112,16 +4498,22 @@ int bm_app_session_step(bm_app *a, bool redo)
             a->session_changing = false;
             if (rc == BM_OK) *e->settings = old;
         } else if (e->fx) {
-            rc = insert_param_v(a, e->kind, e->strip, e->fx - 1u, e->fx_param,
-                                redo ? e->after : e->before, false);
+            rc = e->gesture[0] ? restore_insert_gesture_v(a, e, redo)
+                               : insert_param_v(a, e->kind, e->strip, e->fx - 1u, e->fx_param,
+                                                redo ? e->after : e->before, false, 0, NULL, false);
+            if (rc == BM_OK) emit_type_locked(a, BM_APP_EVT_STATE);
         } else {
             rc = set_param_v(a, e->kind, e->strip, e->param, e->bus,
-                             redo ? e->after : e->before, BM_ORIGIN_INTERNAL, 0, 0);
+                             redo ? e->after : e->before, BM_ORIGIN_INTERNAL, 0, 0, NULL);
         }
         if (rc == BM_OK) {
             if (redo) a->history_pos++; else a->history_pos--;
             e->moved_ns = 0;
-            session_dirty_v(a);
+            if (a->history_pos) history_at_v(a, a->history_pos - 1)->moved_ns = 0;
+            if (!e->take) session_dirty_v(a);
+        } else if (stale_take) {
+            const take_identity stale = e->take_id;
+            history_forget_take_v(a, e->take, &stale);
         }
     }
     bm_mutex_unlock(a->vlock);
@@ -4235,6 +4627,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
             a->open_take = 0;
             bm_mutex_lock(a->vlock);
             a->model = *loaded;
+            refresh_insert_instances(a, NULL);
             history_reset_v(a);
             bm_mutex_unlock(a->vlock);
             tp_reset_locked(a);
@@ -4291,7 +4684,7 @@ int bm_app_session_clone(bm_app *a, const char *name, bool include_takes)
         else if (rc == BM_ERR_NOT_FOUND) rc = bm_fs_mkdir_p(a->sessions_root);
     }
     if (rc == BM_OK && include_takes && a->mix_unsaved) {
-        rc = bm_take_mix_save(a->mix_dir, &a->mix);
+        rc = write_cached_mix_locked(a);
         if (rc == BM_OK) a->mix_unsaved = false;
     }
     clone_job *j = rc == BM_OK ? malloc(sizeof *j) : NULL;
@@ -4452,7 +4845,7 @@ int bm_app_midi_unmap(bm_app *a, bm_strip_kind kind, uint32_t strip_id,
     if (rc == BM_OK) {
         bm_mutex_lock(a->vlock);
         bm_model *snapshot = history_copy_v(a);
-        if (a->model.session_dir[0] && !snapshot) {
+        if (!snapshot) {
             bm_mutex_unlock(a->vlock);
             bm_mutex_unlock(a->lock);
             return BM_ERR_NOMEM;

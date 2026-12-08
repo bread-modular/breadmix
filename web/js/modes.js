@@ -45,12 +45,13 @@ export class Modes {
   }
 
   // Whose values the controls show.
-  #values(mode) {
+  #values(mode, take) {
     const { store, client, controls, mixer, arrange } = this.app;
-    if (mode === store.mode) return;
+    if (mode === store.mode && take === this.mixTake) return;
     document.activeElement?.closest?.(".vbox")?.querySelector("input").blur();      // what is being typed belongs to the mix it was typed in
-    client.letGo();
+    if (mode !== store.mode) client.letGo();
     store.mode = mode;
+    this.mixTake = take;
     controls.refreshAll();
     mixer.solo();
     arrange.dirty = true;
@@ -61,7 +62,7 @@ export class Modes {
     const { store, views } = this.app, t = store.transport, live = this.current === "live", rec = t.state === "recording", n = store.edited.size;
     if (t.take) this.last = t.take;
     const on = !live && !rec;
-    this.#values(on ? "take" : "live");
+    this.#values(on ? "take" : "live", on ? t.take_instance ?? t.take : 0);
     if (store.state) views.mode(live, rec);          // not before the daemon has said what is selected
     document.body.classList.toggle("takemode", on);
     for (const [id, sel] of [["modeLive", live], ["modeTake", !live]]) { $(id).classList.toggle("sel", sel); $(id).setAttribute("aria-pressed", sel); }

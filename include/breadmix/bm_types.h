@@ -98,7 +98,8 @@ typedef enum bm_err {
     BM_ERR_STATE           = -14,  /* not allowed in the current state */
     BM_ERR_UNSUPPORTED     = -15,  /* not available on this OS / device */
     BM_ERR_NOT_IMPLEMENTED = -16,  /* stub: a later phase fills this in */
-    BM_ERR_FORMAT          = -17   /* malformed file or message */
+    BM_ERR_FORMAT          = -17,  /* malformed file or message */
+    BM_ERR_STALE_TARGET    = -18   /* the object addressed by an edit changed */
 } bm_err;
 
 /* A short constant English text for an error code ("ok" for BM_OK). */

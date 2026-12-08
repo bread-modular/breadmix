@@ -655,6 +655,8 @@ static int fs_stat(const char *path, bm_fs_info *out, bool follow)
         out->is_file = S_ISREG(st.st_mode);
         out->size = out->is_dir ? 0 : (uint64_t)st.st_size;
         out->mtime_ms = (int64_t)st.st_mtime * 1000;
+        out->device = (uint64_t)st.st_dev;
+        out->inode = (uint64_t)st.st_ino;
     }
     return BM_OK;
 }

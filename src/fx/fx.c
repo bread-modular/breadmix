@@ -1,60 +1,14 @@
 /*
- * fx.c - the registry of the built-in effects (bm_fx.h) and the half of a
- * device they all share: parameters, the control tick, the vtable.
+ * fx.c - the half of a device they all share: parameters, the control tick,
+ * the vtable. Kept separate from the built-in catalog for standalone DSP tests.
  */
 #include "fx_private.h"
 
 #include <stdlib.h>
 
-static const struct {
-    const bm_fx_desc *desc;
-    bm_processor *(*create)(void);
-    bool sidechain;                    /* its vtable has process_keyed */
-} fx_registry[] = {
-    { &bm_fx_filter_desc,     bm_fx_filter_create,     false },
-    { &bm_fx_limiter_desc,    bm_fx_limiter_create,    false },
-    { &bm_fx_multiband_desc,  bm_fx_multiband_create,  true },
-    { &bm_fx_compressor_desc, bm_fx_compressor_create, true },
-    { &bm_fx_glue_desc,       bm_fx_glue_create,       true },
-    { &bm_fx_delayverb_desc,  bm_fx_delayverb_create,  false },
-    { &bm_fx_resonator_desc,  bm_fx_resonator_create,  false },
-    { &bm_fx_contour_desc,    bm_fx_contour_create,    false },
-};
-#define FX_COUNT (sizeof fx_registry / sizeof fx_registry[0])
-
-unsigned bm_fx_count(void)
+bm_processor *bm_fx_instantiate(const bm_fx_module *module)
 {
-    return (unsigned)FX_COUNT;
-}
-
-const bm_fx_desc *bm_fx_at(unsigned i)
-{
-    return i < FX_COUNT ? fx_registry[i].desc : NULL;
-}
-
-const bm_fx_desc *bm_fx_find(const char *type)
-{
-    if (!type) return NULL;
-    for (unsigned i = 0; i < FX_COUNT; i++) {
-        if (strcmp(fx_registry[i].desc->type, type) == 0) return fx_registry[i].desc;
-    }
-    return NULL;
-}
-
-bool bm_fx_sidechain(const bm_fx_desc *desc)
-{
-    for (unsigned i = 0; desc && i < FX_COUNT; i++)
-        if (fx_registry[i].desc == desc) return fx_registry[i].sidechain;
-    return false;
-}
-
-bm_processor *bm_fx_create(const char *type)
-{
-    if (!type) return NULL;
-    for (unsigned i = 0; i < FX_COUNT; i++) {
-        if (strcmp(fx_registry[i].desc->type, type) == 0) return fx_registry[i].create();
-    }
-    return NULL;
+    return module && module->create ? module->create(module) : NULL;
 }
 
 /* ---- the shared half of a device ------------------------------------------ */

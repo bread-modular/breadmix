@@ -273,8 +273,10 @@ route_path() {
     tests/web/*.test.js)
         if [ -f "$p" ]; then echo "${p##*/}" >> "$W/node"; route "$p" "page unit test (node): ${p##*/}"
         else route "$p" "deleted page test: nothing to run"; fi ;;
+    tests/web/fx-demo-ui.js|tests/web/fx-fixture.html)
+        page "$p" fx-extension.mjs ;;
     tests/web/bidi.mjs)
-        ui_for "$p" $UI_ALL ;;
+        ui_for "$p" $UI_ALL fx-extension.mjs ;;
     tests/web/watch.mjs)
         route "$p" "used by make test-long only: smoke only" ;;
     tests/web/*.mjs)
@@ -291,6 +293,8 @@ route_path() {
         page "$p" browser.mjs arrange.mjs ;;
     web/js/strips.js|web/js/panel.js|web/js/folders.js)
         page "$p" browser.mjs acceptance.mjs ;;               # the mixer view, the side panel
+    web/js/effects/*|web/js/fx-ui*.js|web/js/fx.js|web/js/inserts.js|web/js/master-views.js)
+        page "$p" $UI_ALL fx-extension.mjs ;;
     web/js/controls.js|web/js/meters.js)
         page "$p" browser.mjs arrange.mjs acceptance.mjs ;;   # mixer and arrangement
     web/*)  # index.html, style.css, main.js, client.js, protocol.js, store.js,

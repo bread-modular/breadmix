@@ -5,6 +5,7 @@ import * as L from "../../web/js/levels.js";
 import * as P from "../../web/js/protocol.js";
 import { Store } from "../../web/js/store.js";
 import { Client } from "../../web/js/client.js";
+import { fxSpec } from "../../web/js/fx.js";
 import { MockServer } from "../../web/js/mock.js";
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
@@ -298,6 +299,106 @@ test("client: in the mode take the same control edits the take and leaves the li
   } finally { a.client.stop(); b.client.stop(); server.destroy(); }
 });
 
+test("client: an open take gesture cannot follow a second page from take 1 to 2 and back", async () => {
+  const server = new MockServer(), a = join(server), b = join(server);
+  try {
+    await until(() => a.client.link === "synced" && b.client.link === "synced");
+    await b.client.call("take.select", { take: 1 });
+    await until(() => a.store.transport.take === 1 && a.store.takeValues.size);
+    a.store.mode = b.store.mode = "take";
+    const key = "master:0:gain", old = a.store.transport.take_instance;
+    const g = a.client.hold(key);
+    a.client.set(key, -20, g);
+    await until(() => b.store.value(key) === -20);
+    await b.client.call("take.select", { take: 2 });
+    await until(() => a.store.transport.take === 2);
+    assert.equal(a.client.isHolding(key, g), false);
+    await assert.rejects(a.client.call("take.param", { t: "master", p: "gain", v: -40, take_instance: old }), { code: "stale_target" });
+    await b.client.call("take.select", { take: 1 });
+    await until(() => a.store.transport.take === 1);
+    a.client.set(key, -50, g);
+    a.client.release(key, g);
+    await assert.rejects(a.client.call("take.param", { t: "master", p: "gain", v: -40, take_instance: old }), { code: "stale_target" });
+    assert.equal(a.store.value(key), -20);
+    assert.equal(server.edits.get(1).get(key), -20);
+    assert.equal(server.edits.get(2)?.has(key) ?? false, false);
+  } finally { a.client.stop(); b.client.stop(); server.destroy(); }
+});
+
+for (const target of ["take", "slot"]) {
+  test(`controls: a wheel burst cannot follow a second page's ${target} change`, async () => {
+    class KnobNode extends EventTarget {
+      dataset = {};
+      classList = { toggle() {} };
+      setAttribute() {}
+      append() {}
+    }
+    globalThis.document = { addEventListener() {}, createElementNS: () => new KnobNode() };
+    const server = new MockServer(), a = join(server), b = join(server);
+    let controls, knob;
+    try {
+      const { Controls } = await import("../../web/js/controls.js");
+      controls = new Controls(a.client, a.store);
+      await until(() => a.client.link === "synced" && b.client.link === "synced");
+      const take = target === "take", slot = { strip: "track", id: server.state.tracks[0].id, slot: 0 };
+      const key = take ? "master:0:gain" : P.fxKey(slot.strip, slot.id, slot.slot, "glue", 0);
+      const instance = (store = a.store) => {
+        if (take) return store.transport.take_instance;
+        const effect = store.insert(slot.strip, slot.id, slot.slot);
+        return effect?.type === "glue" ? effect.instance : undefined;
+      };
+      const insert = (type) => b.client.call("insert_set", { ...slot, type });
+      if (take) {
+        await b.client.call("take.select", { take: 1 });
+        await until(() => [a, b].every(({ store }) => store.transport.take === 1 && store.takeValues.has(key)));
+        a.store.mode = b.store.mode = "take";
+      } else {
+        await insert("glue");
+        await until(() => instance() !== undefined && instance(b.store) === instance());
+      }
+      const old = instance(), op = take ? "take.param" : "insert_param";
+      const writes = () => server.received.filter((m) => m.op === op);
+      knob = controls.knob(key, key, take ? "gain" : fxSpec(a.store.fx.get("glue").params[0]));
+      const wheel = (timeStamp) => {
+        const event = Object.assign(new Event("wheel", { cancelable: true }), { deltaY: -100, deltaX: 0, deltaMode: 0 });
+        Object.defineProperty(event, "timeStamp", { value: timeStamp });
+        knob.node.dispatchEvent(event);
+        assert.ok(event.defaultPrevented);
+      };
+      const before = b.store.value(key);
+      wheel(100);
+      await until(() => b.store.value(key) !== before);
+      const [first] = writes();
+      const identityField = take ? "take_instance" : "instance";
+      assert.equal(first[identityField], old);
+
+      if (take) {
+        await b.client.call("take.select", { take: 2 });
+        await until(() => [a, b].every(({ store }) => store.transport.take === 2 && !store.isEdited(key)));
+      } else {
+        await insert("");
+        await insert("glue"); // same key and type, but a different effect instance
+        await until(() => instance() !== undefined && instance() !== old && instance(b.store) === instance());
+      }
+      const replacement = a.store.value(key);
+      for (const time of [300, 500, 849]) wheel(time);
+      assert.equal(a.store.value(key), replacement, "the tail of the burst must not edit the replacement");
+      assert.equal(a.client.gestureSeq.toString(36), first.gesture, "no token is minted within the burst");
+
+      wheel(1200); // 351 ms after the last ignored event
+      await until(() => b.store.value(key) !== replacement);
+      const sent = writes();
+      assert.equal(sent.length, 2);
+      assert.notEqual(sent[1].gesture, first.gesture);
+      assert.equal(sent[1][identityField], instance());
+    } finally {
+      if (knob) controls.unbind(knob.view);
+      a.client.stop(); b.client.stop(); server.destroy();
+      delete globalThis.document;
+    }
+  });
+}
+
 test("client: reconnects and resynchronises everything", async () => {
   const server = new MockServer({ tracks: 3 }), a = join(server);
   try {
@@ -344,5 +445,119 @@ test("client: another protocol number is refused", async () => {
     await sleep(50);
     assert.equal(a.store.state, null);
     await assert.rejects(a.client.call("transport.record"));
+  } finally { a.client.stop(); server.destroy(); }
+});
+
+test("store: history availability from snapshots, compact updates and reconnect", () => {
+  const store = new Store();
+  const state = { op: "state", rev: 1, tracks: [], buses: [], master: {}, session: { open: false, undo: true, redo: false } };
+  store.apply(state);
+  assert.deepEqual(store.history, { canUndo: true, canRedo: false });
+  store.apply({ op: "session_history", undo: false, redo: true });
+  assert.deepEqual(store.history, { canUndo: false, canRedo: true });
+  store.apply({ ...state, canUndo: false, canRedo: false });
+  assert.deepEqual(store.history, { canUndo: false, canRedo: false });
+  store.apply({ op: "history", canUndo: true, canRedo: true });
+  store.reset();
+  assert.deepEqual(store.history, { canUndo: false, canRedo: false });
+});
+
+test("global history: multi-field throttled edits flush before a group command and before undo", async () => {
+  const server = new MockServer({ session: false, tracks: 2 }), a = join(server), b = join(server);
+  try {
+    await until(() => a.client.link === "synced" && b.client.link === "synced");
+    const [t] = server.state.tracks, gain = `track:${t.id}:gain`, pan = `track:${t.id}:pan`;
+    const first = [t.gain, t.pan], gesture = a.client.hold(gain);
+    a.client.hold(pan, gesture);
+    a.client.set(gain, -10); a.client.set(pan, .1);
+    a.client.set(gain, -11); a.client.set(pan, .2);
+    const { id } = await a.client.call("group_create", { tracks: [t.id] });
+    await until(() => b.store.history.canUndo && b.store.track(t.id).group_id === id);
+    const changes = server.received.filter(m => m.op === "param" || m.op === "group_create");
+    assert.deepEqual(changes.map(m => m.op), ["param", "param", "param", "param", "group_create"]);
+    assert.ok(changes.slice(0, 4).every(m => typeof m.gesture === "string" && m.gesture === gesture.id));
+    await b.client.call("session.undo");
+    await until(() => b.store.track(t.id).group_id === 0);
+    assert.deepEqual([b.store.value(gain), b.store.value(pan)], [-11, .2]);
+    a.client.release(gain, gesture); a.client.release(pan, gesture);
+    await b.client.call("session.undo");
+    await until(() => !b.store.history.canUndo);
+    assert.deepEqual([b.store.value(gain), b.store.value(pan)], first);
+    await b.client.call("session.redo");
+    await until(() => a.store.value(gain) === -11);
+
+    const nudge = a.client.hold(gain);
+    a.client.set(gain, -20); a.client.set(gain, -21);
+    await a.client.call("session.undo");
+    await until(() => a.store.value(gain) === -11 && a.store.history.canRedo);
+    assert.ok(!a.client.isHolding(gain, nudge));
+    await a.client.call("session.redo");
+    await until(() => a.store.value(gain) === -21);
+    assert.equal(b.store.track(t.id).group_id, 0, "new edit forked away from the undone group creation");
+  } finally { a.client.stop(); b.client.stop(); server.destroy(); }
+});
+
+test("global history: equal gesture strings from different clients do not merge", async () => {
+  const server = new MockServer({ session: false }), a = join(server), b = join(server);
+  try {
+    await until(() => a.client.link === "synced" && b.client.link === "synced");
+    const target = { t: "master", p: "gain", gesture: "1" }, key = "master:0:gain";
+    await a.client.call("param", { ...target, v: -10 });
+    await b.client.call("param", { ...target, v: -15 });
+    await b.client.call("session.undo");
+    await until(() => b.store.value(key) === -10);
+    assert.equal(b.store.history.canUndo, true);
+    await a.client.call("session.undo");
+    await until(() => b.store.value(key) === 0 && !b.store.history.canUndo);
+    await a.client.call("param", { ...target, v: 0 });
+    await assert.rejects(a.client.call("param", { ...target, gesture: 1, v: -1 }), e => e.code === "bad_request");
+    assert.deepEqual(a.store.history, { canUndo: false, canRedo: true }, "no-op and failed edit kept redo");
+  } finally { a.client.stop(); b.client.stop(); server.destroy(); }
+});
+
+test("global history: take cuts and mixes share chronology without changing navigation or resurrecting takes", async () => {
+  const server = new MockServer({ tracks: 2 }), a = join(server);
+  try {
+    await until(() => a.client.link === "synced");
+    const id = server.state.tracks[0].id, gain = `track:${id}:gain`, target = { t: "track", id, p: "gain" };
+    await a.client.call("take.select", { take: 1 });
+    a.store.mode = "take";
+    const gesture = a.client.hold(gain);
+    a.client.set(gain, -15); a.client.set(gain, -18);
+    a.client.release(gain, gesture);
+    await a.client.call("take.cut", { take: 1, from: 100, to: 200, tracks: [id] });
+    await a.client.call("take.reset", target);
+    await a.client.call("take.select", { take: 2 });
+    await a.client.call("session.undo"); // reset, for take 1, not the selected take
+    assert.equal(a.store.transport.take, 2);
+    assert.equal(server.edits.get(1).get(gain), -18);
+    await a.client.call("session.undo"); // cut
+    const arrange = await (await server.fetch("/api/arrange")).json();
+    assert.deepEqual(arrange.takes[0].tracks[0].cuts, []);
+    await a.client.call("session.undo"); // mix gesture
+    assert.equal(server.edits.get(1).has(gain), false);
+    await a.client.call("session.redo");
+    await a.client.call("session.redo");
+    await a.client.call("session.redo");
+    assert.equal(server.edits.get(1).has(gain), false);
+    assert.deepEqual((await (await server.fetch("/api/arrange")).json()).takes[0].tracks[0].cuts, [[100, 200]]);
+    await a.client.call("take.delete", { take: 1 });
+    await until(() => !a.store.history.canUndo && !a.store.history.canRedo);
+    assert.equal(a.store.transport.take, 2);
+    assert.ok(!server.takes.some(t => t.take === 1));
+  } finally { a.client.stop(); server.destroy(); }
+});
+
+test("global history: the mock retains exactly 500 accepted edits", async () => {
+  const server = new MockServer({ tracks: 0, session: false }), a = join(server);
+  try {
+    await until(() => a.client.link === "synced");
+    const target = { t: "master", p: "gain" }, key = "master:0:gain";
+    await a.client.call("param", { ...target, v: -3 });
+    await Promise.all(Array.from({ length: 500 }, (_, i) => a.client.call("param", { ...target, v: i % 2 ? -5 : -4 })));
+    await Promise.all(Array.from({ length: 500 }, () => a.client.call("session.undo")));
+    await until(() => !a.store.history.canUndo && a.store.value(key) === -3);
+    await assert.rejects(a.client.call("session.undo"), e => e.code === "not_found");
+    assert.equal(a.store.history.canRedo, true);
   } finally { a.client.stop(); server.destroy(); }
 });

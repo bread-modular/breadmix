@@ -91,6 +91,8 @@ int bm_session_take_rename(const char *take_dir, const char *name);
 /* The ids of the tracks a take recorded, as its take.json has them.
  * Returns the number found (which may exceed max) or BM_ERR_FORMAT. */
 int bm_session_take_tracks(const char *take_dir, uint32_t *ids, int max);
+/* UUID from take.json; false (and empty output) for legacy/invalid metadata. */
+bool bm_session_take_uuid(const char *take_dir, char out[33]);
 
 /*
  * Deletes a take, in two steps.  _discard renames its directory to one that

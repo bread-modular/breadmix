@@ -59,14 +59,14 @@ static void write_model(bm_json_out *o, const bm_model *m)
 
     bm_json_key(o, "tracks");
     bm_json_begin_array(o);
-    for (uint32_t i = 0; i < m->n_tracks; i++) bm_json_put_track(o, m, &m->tracks[i]);
+    for (uint32_t i = 0; i < m->n_tracks; i++) bm_json_put_track(o, m, &m->tracks[i], false);
     bm_json_end_array(o);
     bm_json_key(o, "buses");
     bm_json_begin_array(o);
-    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, m, &m->buses[i]);
+    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, m, &m->buses[i], false);
     bm_json_end_array(o);
     bm_json_key(o, "master");
-    bm_json_put_master(o, m);
+    bm_json_put_master(o, m, false);
     bm_json_key(o, "midi");
     bm_json_begin_object(o);
     bm_json_key(o, "mappings");

@@ -30,8 +30,6 @@ static const bm_fx_param_desc compressor_params[P_COUNT] = {
     { "mix",       "Mix",       "%",  "lin", "", 0,    100,  100, 1 },
 };
 
-const bm_fx_desc bm_fx_compressor_desc = { "compressor", "Compressor", P_COUNT, compressor_params };
-
 #define RANGE_DB  60.0f
 
 typedef struct compressor {
@@ -137,9 +135,14 @@ static void compressor_clear(fx_base *b)
 static const fx_ops compressor_ops = { compressor_tick, compressor_run, compressor_clear, NULL, NULL };
 static const bm_processor_vtbl compressor_vt = FX_VTBL_KEYED_METERED("compressor");
 
-bm_processor *bm_fx_compressor_create(void)
+static bm_processor *compressor_create(const bm_fx_module *module)
 {
-    compressor *x = (compressor *)fx_new(sizeof(compressor), &bm_fx_compressor_desc, &compressor_ops,
-                                         &compressor_vt);
+    compressor *x = (compressor *)fx_new(sizeof(compressor), &module->desc, &compressor_ops, module->vt);
     return x ? &x->b.proc : NULL;
 }
+
+const bm_fx_module bm_fx_compressor_module = {
+    .desc = { "compressor", "Compressor", P_COUNT, compressor_params },
+    .vt = &compressor_vt,
+    .create = compressor_create,
+};

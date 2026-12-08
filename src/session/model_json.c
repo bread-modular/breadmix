@@ -115,9 +115,9 @@ void bm_json_put_device(bm_json_out *o, const bm_device_model *d)
     bm_json_end_object(o);
 }
 
-static void put_inserts(bm_json_out *o, const bm_model *m, bm_strip_kind kind, uint32_t index);
+static void put_inserts(bm_json_out *o, const bm_model *m, bm_strip_kind kind, uint32_t index, bool wire);
 
-void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *t)
+void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *t, bool wire)
 {
     bm_json_begin_object(o);
     put_key_uint(o, "id", t->id);
@@ -151,11 +151,11 @@ void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *
     }
     bm_json_end_array(o);
     bm_json_key(o, "inserts");
-    put_inserts(o, m, BM_STRIP_TRACK, (uint32_t)(t - m->tracks));
+    put_inserts(o, m, BM_STRIP_TRACK, (uint32_t)(t - m->tracks), wire);
     bm_json_end_object(o);
 }
 
-void bm_json_put_bus(bm_json_out *o, const bm_model *m, const bm_bus_model *b)
+void bm_json_put_bus(bm_json_out *o, const bm_model *m, const bm_bus_model *b, bool wire)
 {
     bm_json_begin_object(o);
     put_key_uint(o, "id", b->id);
@@ -166,18 +166,18 @@ void bm_json_put_bus(bm_json_out *o, const bm_model *m, const bm_bus_model *b)
     put_key_bool(o, "mute", b->mute);
     put_key_bool(o, "solo", b->solo);
     bm_json_key(o, "inserts");
-    put_inserts(o, m, BM_STRIP_BUS, (uint32_t)(b - m->buses));
+    put_inserts(o, m, BM_STRIP_BUS, (uint32_t)(b - m->buses), wire);
     bm_json_end_object(o);
 }
 
-void bm_json_put_master(bm_json_out *o, const bm_model *m)
+void bm_json_put_master(bm_json_out *o, const bm_model *m, bool wire)
 {
     const bm_master_model *master = &m->master;
     bm_json_begin_object(o);
     put_key_float(o, "gain", master->gain_db);
     put_key_bool(o, "mute", master->mute);
     bm_json_key(o, "inserts");
-    put_inserts(o, m, BM_STRIP_MASTER, 0);
+    put_inserts(o, m, BM_STRIP_MASTER, 0, wire);
     bm_json_end_object(o);
 }
 
@@ -187,7 +187,7 @@ static unsigned fx_params(const bm_fx_desc *d)
     return d->n_params < BM_FX_MAX_PARAMS ? d->n_params : BM_FX_MAX_PARAMS;
 }
 
-static void put_inserts(bm_json_out *o, const bm_model *m, bm_strip_kind kind, uint32_t index)
+static void put_inserts(bm_json_out *o, const bm_model *m, bm_strip_kind kind, uint32_t index, bool wire)
 {
     bm_json_begin_array(o);
     uint32_t len = BM_INLINE_INSERTS;
@@ -203,6 +203,10 @@ static void put_inserts(bm_json_out *o, const bm_model *m, bm_strip_kind kind, u
         }
         bm_json_begin_object(o);
         put_key_str(o, "type", d->type);
+        if (wire) {
+            bm_json_key(o, "instance");
+            bm_json_put_uint(o, s->instance);
+        }
         put_key_bool(o, "bypass", s->bypass);
         bm_json_key(o, "params");
         bm_json_begin_array(o);

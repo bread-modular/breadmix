@@ -185,6 +185,7 @@ typedef struct bm_fs_info {
     bool     is_file;    /* a regular file: not a pipe, a socket, a device */
     uint64_t size;       /* bytes; 0 for directories */
     int64_t  mtime_ms;   /* modification time, ms since 1970 UTC */
+    uint64_t device, inode; /* filesystem identity, not the path */
 } bm_fs_info;
 
 /* BM_ERR_NOT_FOUND when the path does not exist. */

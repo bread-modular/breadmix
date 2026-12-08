@@ -50,8 +50,6 @@ static const bm_fx_param_desc glue_params[P_COUNT] = {
     { "clip",      "Soft clip",                    "",   "bool", "",                     0,   1,   0,   1 },
 };
 
-const bm_fx_desc bm_fx_glue_desc = { "glue", "Glue compressor", P_COUNT, glue_params };
-
 static const float glue_ratio[] = { 2.0f, 4.0f, 10.0f };
 /* Width of the bend in the curve, in dB of input level: softest at 2:1. */
 static const float glue_knee_db[] = { 6.0f, 4.0f, 4.0f };
@@ -284,8 +282,14 @@ static void glue_clear(fx_base *b)
 static const fx_ops glue_ops = { glue_tick, glue_run, glue_clear, glue_alloc, NULL };
 static const bm_processor_vtbl glue_vt = FX_VTBL_KEYED_METERED("glue");
 
-bm_processor *bm_fx_glue_create(void)
+static bm_processor *glue_create(const bm_fx_module *module)
 {
-    glue *g = (glue *)fx_new(sizeof(glue), &bm_fx_glue_desc, &glue_ops, &glue_vt);
+    glue *g = (glue *)fx_new(sizeof(glue), &module->desc, &glue_ops, module->vt);
     return g ? &g->b.proc : NULL;
 }
+
+const bm_fx_module bm_fx_glue_module = {
+    .desc = { "glue", "Glue compressor", P_COUNT, glue_params },
+    .vt = &glue_vt,
+    .create = glue_create,
+};

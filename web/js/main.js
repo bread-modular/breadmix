@@ -27,6 +27,20 @@ const app = {
     finally { clearTimeout(slow); }
   },
 
+  canStepHistory(redo) {
+    const { history, transport } = app.store;
+    return !app.historyPending && (app.client?.link === "synced" || app.client?.link === "quiet")
+      && transport.state === "stopped" && (redo ? history.canRedo : history.canUndo);
+  },
+
+  async stepHistory(redo) {
+    if (!app.canStepHistory(redo)) return;
+    app.historyPending = true;
+    showHistory();
+    try { await app.run(redo ? "session.redo" : "session.undo", {}, redo ? "Redo" : "Undo"); }
+    finally { app.historyPending = false; showHistory(); }
+  },
+
   // Deletes a whole take, after a question: its files go from the disk.
   async deleteTake(n) {
     const k = app.store.takes.find((t) => t.take === n);
@@ -50,6 +64,13 @@ const app = {
     setTimeout(() => n.classList.remove("flash"), 1500);
   },
 };
+
+function showHistory() {
+  $("sUndo").disabled = !app.canStepHistory(false);
+  $("sRedo").disabled = !app.canStepHistory(true);
+}
+$("sUndo").onclick = () => app.stepHistory(false);
+$("sRedo").onclick = () => app.stepHistory(true);
 
 // ---- MIDI learn: a mode in which a click on a control arms it; also in the control's menu
 
@@ -152,17 +173,17 @@ document.addEventListener("keydown", (e) => {
     if (!e.repeat && !app.views.live) app.views.toggle();
     return;
   }
-  if (app.views.current === "arrange" && !e.target.isContentEditable && !e.target.closest?.("input, select, textarea, dialog, .popover") && !document.querySelector("dialog[open]") && !app.learn.mode && app.arrange.sel.key(e)) { e.preventDefault(); return; }
-  if (!e.defaultPrevented && !e.altKey && (e.ctrlKey || e.metaKey) && !app.learn.mode
-      && !e.target.isContentEditable && !e.target.closest?.("input, select, textarea, dialog, .popover")
-      && !document.querySelector("dialog[open]")) {
+  const nativeEditing = e.target.isContentEditable || e.target.closest?.("input, select, textarea, dialog, .popover");
+  const appKeys = !e.defaultPrevented && !e.isComposing && !nativeEditing && !document.querySelector("dialog[open]");
+  if (appKeys && !e.altKey && (e.ctrlKey || e.metaKey)) {
     const key = e.key.toLowerCase();
     if (key === "z" || key === "y") {
       e.preventDefault();
-      if (!e.repeat) app.panel.stepSession(key === "y" || e.shiftKey);
+      if (!e.repeat) app.stepHistory(key === "y" || e.shiftKey);
       return;
     }
   }
+  if (appKeys && app.views.current === "arrange" && !app.learn.mode && app.arrange.sel.key(e)) { e.preventDefault(); return; }
   const typing = e.target.closest?.("input, select, textarea, dialog, .popover, [role=slider]");
   if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")) {
     if ((e.key === "v" || e.key === "V") && !e.repeat) { e.preventDefault(); app.views.toggle(); return; }
@@ -204,6 +225,7 @@ function showLink(link) {
   app.fx?.linkChanged(link);
   if (link !== "synced") closePopover();
   if (app.transport && app.store.state) app.transport.update();
+  showHistory();
   app.panel?.log(text, usable ? "info" : "warning");
 }
 
@@ -211,6 +233,7 @@ let limitsSeen = "", shapeSeen = "", insertsSeen = "", diskWarned = false;
 function onMessage(r, m) {
   const { store, controls, mixer, transport, panel, learn, arrange, modes } = app;
   controls.changed(r.keys);
+  if (["state", "session_history", "history", "transport"].includes(m.op)) showHistory();
   switch (m.op) {
     case "hello": {
       const l = JSON.stringify(m.limits);
@@ -242,7 +265,6 @@ function onMessage(r, m) {
       transport.text = "";
       break;
     }
-    case "session_history": if (store.state) panel.session(); break;
     case "param":
       if (m.p === "mute" || m.p === "solo") { mixer.solo(); arrange.dirty = true; }
       break;
@@ -305,7 +327,7 @@ async function boot() {
   $("addGroup").onclick = () => app.groups.create();
   // mute and solo of this page change what is dimmed too
   const set = app.controls.set.bind(app.controls);
-  app.controls.set = (key, v, from) => { set(key, v, from); if (app.store.mode === "take") app.modes.update(); if (key.endsWith(":mute") || key.endsWith(":solo")) { app.mixer.solo(); app.arrange.dirty = true; } };
+  app.controls.set = (key, v, from, gesture) => { set(key, v, from, gesture); if (app.store.mode === "take") app.modes.update(); if (key.endsWith(":mute") || key.endsWith(":solo")) { app.mixer.solo(); app.arrange.dirty = true; } };
 
   let last = performance.now();
   const loop = (now) => {

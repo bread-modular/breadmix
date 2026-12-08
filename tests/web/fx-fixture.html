@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Insert FX fixture</title>
+<link rel="stylesheet" href="../../web/style.css">
+<div id="app">
+  <main id="main">
+    <div id="mixer">
+      <h1>Insert FX fixture</h1>
+      <button id="generic">Generic</button>
+      <button id="specialized">Specialized</button>
+      <output id="value"></output>
+    </div>
+    <section id="fxEditor" class="fxed" role="region" tabindex="-1" hidden></section>
+  </main>
+</div>
+<script type="module">
+import { Controls } from "../../web/js/controls.js";
+import { parseFx } from "../../web/js/fx.js";
+import { createFxUi } from "../../web/js/fx-ui.js";
+import { Inserts } from "../../web/js/inserts.js";
+import { fxKey } from "../../web/js/protocol.js";
+import { gainDemoDescriptor, gainDemoUi } from "./fx-demo-ui.js";
+
+const id = 0, slot = 0, t = "master", type = gainDemoDescriptor.type;
+const fx = parseFx([gainDemoDescriptor]);
+const gainKey = fxKey(t, id, slot, type, 0), onKey = fxKey(t, id, slot, type, "on");
+const output = document.getElementById("value");
+let insert = null, ed;
+const show = () => { output.textContent = insert ? JSON.stringify(insert.params) : "Empty"; };
+const store = {
+  fx, insert: () => insert, stripName: () => "Master", strip: () => ({}),
+  canSet: () => true, isEdited: () => false, wire: (key) => key,
+  value: (key) => !insert ? undefined : key === gainKey ? insert.params[0] : key === onKey ? Number(!insert.bypass) : undefined,
+};
+const client = {
+  gestures: new Map(), hold() {}, release() {},
+  set(key, value) {
+    if (key === gainKey) insert.params[0] = value;
+    if (key === onKey) insert.bypass = !value;
+    show();
+  },
+};
+const app = {
+  store, client, controls: new Controls(client, store), mixer: { layout() {} }, views: { current: "mixer" },
+  async run(op, args) {
+    if (op !== "insert_set") return false;
+    insert = args.type ? { type: args.type, bypass: false, params: fx.get(args.type).params.map((p) => p.def) } : null;
+    show();
+    return true;
+  },
+};
+ed = new Inserts(app, createFxUi());
+function open(entries) {
+  ed.close();
+  ed.ui = createFxUi(entries);
+  ed.open({ t, id, slot });
+}
+document.getElementById("generic").onclick = () => open([]);
+document.getElementById("specialized").onclick = () => open([gainDemoUi]);
+show();
+open([]);
+</script>
+</html>

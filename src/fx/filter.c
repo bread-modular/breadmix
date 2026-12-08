@@ -33,8 +33,6 @@ static const bm_fx_param_desc filter_params[P_COUNT] = {
     { "hc_slope", "High cut slope",      "",   "enum", SLOPES, 0,     2,       0,       1 },
 };
 
-const bm_fx_desc bm_fx_filter_desc = { "filter", "Filter", P_COUNT, filter_params };
-
 #define CUT_MAX 4
 
 typedef struct cut {
@@ -178,10 +176,16 @@ static void filter_clear(fx_base *b)
 static const fx_ops filter_ops = { filter_tick, filter_run, filter_clear, NULL, NULL };
 static const bm_processor_vtbl filter_vt = FX_VTBL_METERED("filter");
 
-bm_processor *bm_fx_filter_create(void)
+static bm_processor *filter_create(const bm_fx_module *module)
 {
-    filter *f = (filter *)fx_new(sizeof(filter), &bm_fx_filter_desc, &filter_ops, &filter_vt);
+    filter *f = (filter *)fx_new(sizeof(filter), &module->desc, &filter_ops, module->vt);
     if (!f) return NULL;
     f->cut[1].lp = true;
     return &f->b.proc;
 }
+
+const bm_fx_module bm_fx_filter_module = {
+    .desc = { "filter", "Filter", P_COUNT, filter_params },
+    .vt = &filter_vt,
+    .create = filter_create,
+};

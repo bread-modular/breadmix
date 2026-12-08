@@ -236,14 +236,14 @@ void bm_msg_state(bm_server *s)
 
     bm_json_key(o, "tracks");
     bm_json_begin_array(o);
-    for (uint32_t i = 0; i < m->n_tracks; i++) bm_json_put_track(o, m, &m->tracks[i]);
+    for (uint32_t i = 0; i < m->n_tracks; i++) bm_json_put_track(o, m, &m->tracks[i], true);
     bm_json_end_array(o);
     bm_json_key(o, "buses");
     bm_json_begin_array(o);
-    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, m, &m->buses[i]);
+    for (uint32_t i = 0; i < m->n_buses; i++) bm_json_put_bus(o, m, &m->buses[i], true);
     bm_json_end_array(o);
     bm_json_key(o, "master");
-    bm_json_put_master(o, m);
+    bm_json_put_master(o, m, true);
     bm_json_end_object(o);
 }
 
@@ -269,6 +269,7 @@ void bm_msg_transport(bm_server *s, const bm_transport_info *t)
                         : t->state == BM_TRANSPORT_PLAYING ? "playing" : "stopped");
     key_uint(o, "frame", t->frame);
     key_uint(o, "take", t->take);
+    key_uint(o, "take_instance", t->take_instance);
     key_uint(o, "length", t->take_length);
     key_uint(o, "recording_take", t->recording_take);
     key_uint(o, "sample_rate", t->sample_rate);

@@ -447,12 +447,21 @@ try {
       await f.eval("(breadmix.arrange.sel.clear(), 1)");
       await sleep(60);
       await shot("deleted");
+      // Use the mixer's normal client path and value: here the fader belongs
+      // to the selected take, not to the live mix.
+      const masterGain = 'breadmix.store.value("master:0:gain")';
+      const gain = await f.eval(masterGain), edited = gain === -7 ? -8 : -7;
+      await f.eval(`(breadmix.client.set("master:0:gain", ${edited}), breadmix.client.flushParams(), true)`);
+      await f.until(`${masterGain} === ${edited} && !document.getElementById('sUndo').disabled`);
       await mod([CTRL], "z");
-      await f.until("breadmix.arrange.take.undo === 0 && breadmix.arrange.take.redo === 1", "Ctrl + Z");
+      await f.until(`${masterGain} === ${gain} && !document.getElementById('sUndo').disabled`, "Arrange undid the newer mixer edit first");
+      is((await cuts(1)).length, 1, "the earlier cut is still applied");
+      await mod([CTRL], "z");
+      await f.until("breadmix.arrange.take.tracks.every(t => !t.cuts.length) && !document.getElementById('sRedo').disabled", "Ctrl + Z");
       is(await cuts(1), []);
       await mod([CTRL, SHIFT], "Z");
       await f.until("breadmix.arrange.take.undo === 1", "Ctrl + Shift + Z");
-      ok(await f.eval("document.getElementById('arrRedo').disabled && !document.getElementById('arrUndo').disabled"), "the buttons");
+      ok(await f.eval("!document.getElementById('sRedo').disabled && !document.getElementById('sUndo').disabled"), "the newer mixer edit is still available to redo");
     });
     await step("a click takes the clip, Shift extends, a header takes the track, Esc lets go", async () => {
       const len = await arr("a.length"), [[from, to]] = await cuts(1);
@@ -486,7 +495,11 @@ try {
       is((await sel()).rows, [3], "it selects what is under it");
       await f.eval("[...document.querySelectorAll('.popover .mitem')].find((b) => b.textContent === 'Delete').click()");
       await f.until("breadmix.arrange.take.undo === 3", "Delete in the menu");
-      for (let i = 2; i >= 0; i--) { await f.click("#arrUndo"); await f.until(`breadmix.arrange.take.undo === ${i}`, "UNDO"); }
+      for (let i = 2; i >= 0; i--) {
+        await f.until("!document.getElementById('sUndo').disabled", "global Undo ready");
+        await f.click("#sUndo");
+        await f.until(`breadmix.arrange.take.undo === ${i}`, "UNDO");
+      }
     });
     await step("the loop brace: drawn, switched, changed, Ctrl + L; a play goes round it", async () => {
       await f.eval("(breadmix.arrange.sel.clear(), breadmix.arrange.fit(), 1)");

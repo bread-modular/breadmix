@@ -16,6 +16,7 @@
 #include "breadmix/bm_app.h"
 #include "breadmix/bm_audio_dummy.h"
 #include "breadmix/bm_source_fade.h"
+#include "breadmix/bm_take_mix.h"
 
 #include <stdatomic.h>
 
@@ -1074,6 +1075,85 @@ BM_TEST(session_undo_restores_recorded_send_at_the_playhead)
     afix_close(&f);
 }
 
+BM_TEST(history_interleaves_mixer_cuts_and_take_overrides)
+{
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    BM_REQUIRE(make_take(&f, 1, 4000, RATE, 1000));
+    BM_REQUIRE(make_take(&f, 2, 4000, RATE, 2000));
+    const uint32_t id = f.id[0];
+    const bm_strip_kind track = BM_STRIP_TRACK;
+    char dir[BM_PATH_LEN];
+    take_dir(&f, 1, dir, sizeof dir);
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    BM_REQUIRE(bm_app_take_set_param_edit(f.app, track, id, BM_PARAM_GAIN, 0, -4, 1, "g") == BM_OK);
+    BM_REQUIRE(bm_app_take_set_param_edit(f.app, track, id, BM_PARAM_GAIN, 0, -8, 1, "g") == BM_OK);
+    BM_REQUIRE(bm_app_take_cut(f.app, 1, 100, 300, &id, 1) == BM_OK);
+    BM_REQUIRE(bm_app_set_param(f.app, track, id, BM_PARAM_GAIN, 0, -5, BM_ORIGIN_UI, 2) == BM_OK);
+    BM_REQUIRE(bm_app_take_reset_param(f.app, track, id, BM_PARAM_GAIN, 0) == BM_OK);
+    BM_REQUIRE(bm_app_take_select(f.app, 2) == BM_OK);
+    BM_REQUIRE(bm_app_seek(f.app, 75) == BM_OK);
+
+    static bm_take_mix mix;
+    bm_edits cuts = { 0 };
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK); /* per-param reset */
+    BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK && mix.n == 1);
+    BM_CHECK_NEAR(mix.edit[0].value, -8, 0);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK); /* live fader */
+    BM_CHECK_NEAR(model_param(&f, id, BM_PARAM_GAIN, 0), 0, 0);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK); /* cut */
+    BM_REQUIRE(bm_edits_load(dir, &cuts) == BM_OK);
+    BM_CHECK_EQ_U(cuts.n, 0);
+    bm_edits_free(&cuts);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK); /* both take fader moves */
+    BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK);
+    BM_CHECK_EQ_U(mix.n, 0);
+    bm_transport_info t;
+    bm_app_get_transport(f.app, &t);
+    BM_CHECK_EQ_U(t.take, 2);
+    BM_CHECK_EQ_U(t.frame, 75);
+
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_REQUIRE(bm_edits_load(dir, &cuts) == BM_OK && cuts.applied == 1);
+    BM_CHECK_EQ_U(cuts.cut[0].span.from, 100);
+    bm_edits_free(&cuts);
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_CHECK_NEAR(model_param(&f, id, BM_PARAM_GAIN, 0), -5, 0);
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK);
+    BM_CHECK_EQ_U(mix.n, 0);
+
+    /* A legacy take undo and a cut that displaces its redo suffix are both
+     * journalled. Reversing the branch restores the original suffix. */
+    BM_REQUIRE(bm_app_take_undo(f.app, 1) == BM_OK);
+    BM_REQUIRE(bm_app_take_cut(f.app, 1, 700, 900, &id, 1) == BM_OK);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    BM_REQUIRE(bm_edits_load(dir, &cuts) == BM_OK && cuts.applied == 1);
+    BM_CHECK_EQ_U(cuts.cut[0].span.from, 100);
+    bm_edits_free(&cuts);
+
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    BM_REQUIRE(bm_app_take_set_param(f.app, track, id, BM_PARAM_GAIN, 0, -3, 1) == BM_OK);
+    BM_REQUIRE(bm_app_take_set_param(f.app, track, id, BM_PARAM_MUTE, 0, 1, 1) == BM_OK);
+    BM_REQUIRE(bm_app_take_reset(f.app) == BM_OK);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    float gain;
+    BM_CHECK_EQ_I(take_value(&f, track, id, BM_PARAM_GAIN, &gain), BM_TAKE_EDITED);
+    BM_CHECK_NEAR(gain, -3, 0);
+    BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK);
+    BM_CHECK_EQ_U(mix.n, 2);
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_REQUIRE(bm_app_take_delete(f.app, 1) == BM_OK);
+    BM_REQUIRE(make_take(&f, 1, 4000, RATE, 3000));
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK); /* skips deleted take: undo live fader */
+    BM_CHECK_NEAR(model_param(&f, id, BM_PARAM_GAIN, 0), 0, 0);
+    BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK);
+    BM_CHECK_EQ_U(mix.n, 0);
+    afix_close(&f);
+}
+
 BM_TEST(the_mix_of_the_take_is_edited)
 {
     const bm_strip_kind TRK = BM_STRIP_TRACK;
@@ -1234,6 +1314,125 @@ BM_TEST(the_mix_of_the_take_is_edited)
     advance(&f, 2);
     BM_CHECK_EQ_I(f.n_error, 0);
     afix_close(&f);
+}
+
+/* Manual audio does not consume RT controls until stepped. Rec-arm changes
+ * fill that queue without touching the take, playback audio or history. */
+static uint32_t queue_rec_arm_changes(afix *f, uint32_t limit)
+{
+    float arm = model_param(f, f->id[0], BM_PARAM_REC_ARM, 0);
+    for (uint32_t n = 0; n < limit; n++) {
+        arm = 1.0f - arm;
+        const int rc = bm_app_set_param(f->app, BM_STRIP_TRACK, f->id[0], BM_PARAM_REC_ARM, 0,
+                                        arm, BM_ORIGIN_INTERNAL, 0);
+        if (rc == BM_ERR_FULL) return n;
+        if (rc != BM_OK) {
+            BM_CHECK_EQ_I(rc, BM_OK);
+            return n;
+        }
+    }
+    return limit;
+}
+
+static void take_edit_under_queue_pressure(bool bulk)
+{
+    const bm_strip_kind trk = BM_STRIP_TRACK;
+    afix f;
+    BM_REQUIRE(afix_open(&f, BM_DUMMY_PACE_MANUAL));
+    BM_REQUIRE(make_take(&f, 1, 100000, RATE, 1000));
+    BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+    for (int i = 0; i < 3; i++)
+        BM_REQUIRE(bm_app_take_set_param(f.app, trk, f.id[i], BM_PARAM_MUTE, 0, 1.0f, 1) == BM_OK);
+    /* Undo the third mute, leaving a redo entry and saving the first two. */
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
+    int64_t off;
+    BM_REQUIRE(until_playing_from(&f, 0, &off));
+    advance(&f, 8);
+    const uint32_t cap = queue_rec_arm_changes(&f, 65536);
+    BM_REQUIRE(cap > 2 && cap < 65536);
+    if (bulk) {
+        advance(&f, 1);
+        /* Only one slot is free, but both overrides have to be reset. */
+        BM_REQUIRE(queue_rec_arm_changes(&f, cap - 1) == cap - 1);
+    }
+    float v;
+    BM_CHECK_EQ_I(take_value(&f, trk, f.id[0], BM_PARAM_MUTE, &v), BM_TAKE_EDITED);
+    poll(&f);
+    const int params = f.n_take_param, mixes = f.n_take_mix;
+    if (bulk) {
+        BM_CHECK_EQ_I(bm_app_take_reset(f.app), BM_ERR_FULL);
+    } else {
+        BM_CHECK_EQ_I(bm_app_take_set_param(f.app, trk, f.id[0], BM_PARAM_MUTE, 0, 0.0f, 1), BM_ERR_FULL);
+        BM_CHECK_EQ_I(bm_app_take_set_param(f.app, trk, f.id[2], BM_PARAM_MUTE, 0, 1.0f, 1), BM_ERR_FULL);
+        BM_CHECK_EQ_I(bm_app_take_reset_param(f.app, trk, f.id[1], BM_PARAM_MUTE, 0), BM_ERR_FULL);
+    }
+    poll(&f);
+    BM_CHECK_EQ_I(f.n_take_param, params);
+    BM_CHECK_EQ_I(f.n_take_mix, mixes);
+    for (int i = 0; i < 2; i++) {
+        BM_CHECK_EQ_I(take_value(&f, trk, f.id[i], BM_PARAM_MUTE, &v), BM_TAKE_EDITED);
+        BM_CHECK_NEAR(v, 1, 0);
+    }
+    BM_CHECK_EQ_I(take_value(&f, trk, f.id[2], BM_PARAM_MUTE, &v), BM_TAKE_NONE);
+
+    /* Draining must not apply even the first reset of a rejected batch. */
+    bm_frames_t at = engine_stats(&f).transport_frame;
+    advance(&f, 8);
+    BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + FADE, at + 8 * BLOCK, 12), 0);
+    BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
+    BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+    BM_REQUIRE(bm_app_take_select(f.app, 0) == BM_OK);
+    advance(&f, 2);
+    bm_app_get_take_mix(f.app, &mix_now);  /* follow selection and flush pending mix saves */
+    BM_CHECK_EQ_U(mix_now.take, 0);
+    char dir[BM_PATH_LEN];
+    take_dir(&f, 1, dir, sizeof dir);
+    bm_take_mix mix;
+    BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK);
+    BM_CHECK_EQ_U(mix.n, 2);
+    for (int i = 0; i < 2; i++) {
+        const bm_mix_edit *e = bm_take_mix_find(&mix, trk, f.id[i], BM_PARAM_MUTE, 0);
+        BM_CHECK(e && e->value == 1.0f);
+    }
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);    /* the original redo survived */
+    BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK);
+    BM_CHECK(bm_take_mix_find(&mix, trk, f.id[2], BM_PARAM_MUTE, 0) != NULL);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+
+    if (bulk) {
+        BM_REQUIRE(bm_app_take_select(f.app, 1) == BM_OK);
+        BM_REQUIRE(bm_app_play(f.app, 0) == BM_OK);
+        BM_REQUIRE(until_playing_from(&f, 0, &off));
+        advance(&f, 8);
+        BM_REQUIRE(queue_rec_arm_changes(&f, cap - 2) == cap - 2);
+        BM_REQUIRE(bm_app_take_reset(f.app) == BM_OK);  /* exactly enough room */
+        at = engine_stats(&f).transport_frame;
+        advance(&f, 8);
+        BM_CHECK_EQ_U(audio_mismatches(&f, 1, off, at + FADE, at + 8 * BLOCK, 15), 0);
+        BM_REQUIRE(bm_app_stop(f.app) == BM_OK);
+        BM_REQUIRE(until_engine(&f, BM_TRANSPORT_STOPPED));
+        BM_REQUIRE(bm_app_take_select(f.app, 0) == BM_OK);
+        advance(&f, 2);
+        bm_app_get_take_mix(f.app, &mix_now);
+        BM_CHECK_EQ_U(mix_now.take, 0);
+        BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK);
+        BM_CHECK_EQ_U(mix.n, 0);
+        BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);  /* one undo restores both */
+        BM_REQUIRE(bm_take_mix_load(dir, &mix) == BM_OK);
+        BM_CHECK_EQ_U(mix.n, 2);
+    }
+    afix_close(&f);
+}
+
+BM_TEST(single_take_edits_on_a_full_queue)
+{
+    take_edit_under_queue_pressure(false);
+}
+
+BM_TEST(bulk_take_reset_on_a_partly_full_queue)
+{
+    take_edit_under_queue_pressure(true);
 }
 
 /* Record through the controller, when the automation module can (it is a
@@ -1699,7 +1898,9 @@ BM_TEST(a_muted_lane_stays_muted_round_the_loop)
 BM_TEST_MAIN("pb-app", BM_CASE(play_stop_seek), BM_CASE(a_loop_plays_until_it_is_stopped),
              BM_CASE(several_takes_on_the_timeline),
              BM_CASE(edges_and_errors), BM_CASE(the_take_is_heard_and_the_mixer_stays),
-             BM_CASE(session_undo_restores_recorded_send_at_the_playhead), BM_CASE(the_mix_of_the_take_is_edited), BM_CASE(muted_lanes_follow_the_controls),
+             BM_CASE(session_undo_restores_recorded_send_at_the_playhead),
+             BM_CASE(history_interleaves_mixer_cuts_and_take_overrides), BM_CASE(the_mix_of_the_take_is_edited), BM_CASE(muted_lanes_follow_the_controls),
+             BM_CASE(single_take_edits_on_a_full_queue), BM_CASE(bulk_take_reset_on_a_partly_full_queue),
              BM_CASE(a_muted_lane_stays_muted_round_the_loop),
              BM_CASE(record_then_play),
              BM_CASE(deleted_parts_are_silent), BM_CASE(deleting_takes),
