@@ -69,7 +69,7 @@ export function contourView(ed, desc) {
     knobs.append(ed.knob(b.freq,"Frequency"),gain,ed.knob(b.q,"Q"));
     const actions = el("div","eq-actions"), enabled = btn("tg","Enabled",() => toggleBand(i),"Bypass this band without losing its settings");
     const solo = btn("tg","Solo",() => audition(i,false),"Hear this filter alone on the full input");
-    const focus = btn("tg","Focus",() => audition(i,true),"Hear a narrow band around this frequency");
+    const focus = btn("tg","Focus",() => audition(i,true),"Hear this filter on a narrow range around its frequency");
     actions.append(enabled,solo,focus); section.append(header,selects,knobs,actions); inspectors.append(section);
     return {tab,section,title,type,curve,curveBox,gain,enabled,solo,focus};
   });

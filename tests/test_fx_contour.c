@@ -1,16 +1,21 @@
 #include "bm_test.h"
 #include "test_fx_util.h"
 
-static double gain_at(bm_processor *p, double hz)
+static double settled_gain_at(bm_processor *p, double hz)
 {
     enum { N = 12000 };
     float *x = fxt_alloc(N);
     fxt_sine(x,N,48000,hz,0.125);
     double ref = fxt_rms(x,N/2,N);
-    p->vt->reset(p);
     fxt_run_mono(p,x,N,123);
     double db = fxt_db(fxt_rms(x,N/2,N)/ref);
     free(x); return db;
+}
+
+static double gain_at(bm_processor *p, double hz)
+{
+    p->vt->reset(p);
+    return settled_gain_at(p, hz);
 }
 
 BM_TEST(response_and_audition)
@@ -28,7 +33,7 @@ BM_TEST(response_and_audition)
     fxt_set(p,"b2_type",1); fxt_set(p,"b2_gain",-4);
     BM_CHECK_NEAR(gain_at(p,1000),5,0.01);
     fxt_set(p,"listen",1); BM_CHECK_NEAR(gain_at(p,1000),9,0.01);
-    fxt_set(p,"listen",6); BM_CHECK_NEAR(gain_at(p,1000),0,0.01);
+    fxt_set(p,"listen",6); BM_CHECK_NEAR(gain_at(p,1000),9,0.01);
     BM_CHECK(gain_at(p,200) < -20);
     fxt_set(p,"b1_on",0); BM_CHECK_NEAR(gain_at(p,1000),-4,0.01);
     fxt_set(p,"listen",0); fxt_set(p,"b2_type",0); fxt_set(p,"b1_on",1);
@@ -38,6 +43,29 @@ BM_TEST(response_and_audition)
     fxt_set(p,"b1_type",5); BM_CHECK(gain_at(p,10000) < -38);
     fxt_set(p,"b1_type",6); BM_CHECK_NEAR(gain_at(p,1000),0,0.01);
     fxt_set(p,"b1_type",7); BM_CHECK(gain_at(p,1000) < -70);
+    fxt_free(p);
+}
+
+BM_TEST(focus_keeps_live_band_edits)
+{
+    bm_processor *p = fxt_make("contour",48000,1);
+    BM_REQUIRE(p);
+    fxt_set(p,"b1_type",1); fxt_set(p,"b1_gain",-12);
+    fxt_set(p,"b2_type",1); fxt_set(p,"b2_q",2);
+    fxt_set(p,"listen",7); /* only band 2, with the narrow audition window */
+    BM_CHECK_NEAR(settled_gain_at(p,1000),0,0.01);
+    BM_CHECK(settled_gain_at(p,200) < -20);
+    BM_CHECK(settled_gain_at(p,5000) < -20);
+    fxt_set(p,"b2_gain",9); BM_CHECK_NEAR(settled_gain_at(p,1000),9,0.01);
+    fxt_set(p,"b2_gain",-12); BM_CHECK_NEAR(settled_gain_at(p,1000),-12,0.01);
+    fxt_set(p,"b2_gain",9);
+    fxt_set(p,"b2_curve",1); double broad = settled_gain_at(p,1200);
+    fxt_set(p,"b2_curve",2); double tight = settled_gain_at(p,1200);
+    BM_CHECK(tight < broad-2);
+    fxt_set(p,"b2_q",6); BM_CHECK(settled_gain_at(p,1200) < tight-3);
+    fxt_set(p,"b2_freq",2000); BM_CHECK_NEAR(settled_gain_at(p,2000),9,0.01);
+    BM_CHECK(settled_gain_at(p,1000) < -17);
+    fxt_set(p,"b2_type",7); BM_CHECK(settled_gain_at(p,2000) < -70);
     fxt_free(p);
 }
 
@@ -87,4 +115,5 @@ BM_TEST(resolves_nearby_bass_tones)
     BM_CHECK(m.spectrum.level[0][bins[2]] > m.spectrum.level[0][bins[1]] + 12);
     free(x); free(y); fxt_free(p);
 }
-BM_TEST_MAIN("Contour EQ",BM_CASE(response_and_audition),BM_CASE(measured_stereo_spectra),BM_CASE(resolves_nearby_bass_tones))
+BM_TEST_MAIN("Contour EQ",BM_CASE(response_and_audition),BM_CASE(focus_keeps_live_band_edits),
+             BM_CASE(measured_stereo_spectra),BM_CASE(resolves_nearby_bass_tones))
