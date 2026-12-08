@@ -3,7 +3,7 @@
 // and the client's insert_set / insert_bypass / insert_param against the mock daemon.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { axes, dragGain, responseModel, smoothSpectrum } from "../../web/js/contour-plot.js";
+import { axes, dragGain, responseModel, smoothSpectrum, animateGainAxis } from "../../web/js/contour-plot.js";
 import * as FX from "../../web/js/fx.js";
 import * as Master from "../../web/js/effects/master-model.js";
 import * as P from "../../web/js/protocol.js";
@@ -378,6 +378,23 @@ test("Contour Auto fits the model in both drag directions without feeding back i
     near(dragGain(base,start,-sign*.1),sign*8.8);
     near(dragGain(base,start,sign/6),sign*30);
   }
+});
+
+test("Contour gain axis eases discrete spans, retargets without a jump, and respects reduced motion", () => {
+  const start = animateGainAxis(null,12,0);
+  const wide = animateGainAxis(start,36,10);
+  assert.equal(wide.span,12);
+  const middle = animateGainAxis(wide,36,120);
+  assert.equal(middle.span,24);
+  assert.deepEqual([...middle.ticks],[[12,.5],[36,.5]]);
+  const retarget = animateGainAxis(middle,18,120);
+  assert.equal(retarget.span,middle.span);
+  assert.deepEqual([...retarget.ticks].filter(([,alpha]) => alpha),[...middle.ticks]);
+  const end = animateGainAxis(retarget,18,340);
+  assert.equal(end.span,18);
+  assert.deepEqual([...end.ticks],[[18,1]]);
+  assert.equal(end.from,null);
+  assert.deepEqual(animateGainAxis(middle,18,121,true),end);
 });
 
 test("Contour fixed spans use linear gain drag and preserve the spectrum scale", () => {

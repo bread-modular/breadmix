@@ -126,13 +126,29 @@ export function dragGain(base, start, delta, auto = true) {
   return limitGain(db);
 }
 
-export function drawPlot(canvas, bands, selected, fs, meter, display, palette, model, span) {
+const AXIS_MS = 220;
+
+// Retarget from the last drawn span and tick mix so rapid edits never snap back.
+export function animateGainAxis(last, target, now, reducedMotion = false) {
+  const settled = () => ({target, span:target, ticks:new Map([[target,1]]), from:null});
+  if (!last || reducedMotion) return settled();
+  const from = last.target !== target ? {span:last.span, ticks:last.ticks, at:now} : last.from;
+  if (!from) return last;
+  const t = (now-from.at)/AXIS_MS;
+  if (t >= 1) return settled();
+  const p = t*t*(3-2*t);
+  const ticks = new Map([...from.ticks].map(([db,alpha]) => [db,alpha*(1-p)]));
+  ticks.set(target,(ticks.get(target) ?? 0)+p);
+  return {target, span:from.span+(target-from.span)*p, ticks, from};
+}
+
+export function drawPlot(canvas, bands, selected, fs, meter, display, palette, model, axis) {
   const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
   if (!w || !h) return;
   if (canvas.width !== Math.round(w*ratio) || canvas.height !== Math.round(h*ratio)) {
     canvas.width = Math.round(w*ratio); canvas.height = Math.round(h*ratio);
   }
-  const ctx = canvas.getContext("2d"), a = axes(w,h,fs,span);
+  const ctx = canvas.getContext("2d"), a = axes(w,h,fs,axis.span);
   ctx.setTransform(ratio,0,0,ratio,0,0); ctx.clearRect(0,0,w,h);
   ctx.font = "10px system-ui";
   function line(x,y,x1,y1,color) {
@@ -140,12 +156,23 @@ export function drawPlot(canvas, bands, selected, fs, meter, display, palette, m
   }
   ctx.textAlign = "right";
   const maxTicks = h > 155 ? 3 : 2;
-  const tick = [3,6,12,18,24,36,48,72,96,120].find(v => v >= span/maxTicks && span%v === 0) ?? span;
-  const ticks = Math.floor(span/tick);
-  for (let i=-ticks;i<=ticks;i++) {
-    const db = i*tick, y = a.y(db); line(a.left,y,a.right,y,db ? "#292925" : "#575449");
-    ctx.fillStyle = "#aaa99c"; ctx.fillText(db > 0 ? `+${db}` : db, a.left-5,y+3);
+  const ticks = new Map([[0,1]]); // Shared ticks (especially 0 dB) don't flicker.
+  for (const [span,alpha] of axis.ticks) {
+    const step = [3,6,12,18,24,36,48,72,96,120].find(v => v >= span/maxTicks && span%v === 0) ?? span;
+    for (let db=step;db<=span;db+=step) ticks.set(db,(ticks.get(db) ?? 0)+alpha);
   }
+  for (const [db,weight] of ticks) {
+    const y = a.y(db), outside = Math.max(a.top-y,y-a.bottom,0);
+    ctx.globalAlpha = Math.min(1,weight)*Math.max(0,1-outside/7);
+    if (!ctx.globalAlpha) continue;
+    const row = Math.max(a.top,Math.min(a.bottom,y));
+    for (const mark of db ? [db,-db] : [0]) {
+      const py = mark < 0 ? a.top+a.bottom-row : row;
+      line(a.left,py,a.right,py,mark ? "#292925" : "#575449");
+      ctx.fillStyle = "#aaa99c"; ctx.fillText(mark > 0 ? `+${mark}` : mark, a.left-5,py+3);
+    }
+  }
+  ctx.globalAlpha = 1;
   ctx.textAlign = "left"; ctx.fillStyle = "#97998f";
   for (const db of [0,-48,-96]) ctx.fillText(db,a.right+4,a.level(db)+3);
   ctx.textAlign = "center";

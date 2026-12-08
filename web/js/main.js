@@ -158,10 +158,11 @@ function controlMenu(key, at) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
+  if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !e.target.isContentEditable &&
+      !e.target.closest?.("input, select, textarea, dialog, .popover") && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
     else if (document.body.classList.contains("drawer") && app.panel.isOpen) app.panel.open(false);
-    else if (app.fx.isOpen && (app.views.current === "mixer" || app.arrange.sel.empty)) app.fx.close();   // in the arrangement after its selection
+    else if (app.fx.isOpen && (app.views.current === "mixer" || app.arrange.sel.empty)) app.fx.escape(e);   // in the arrangement after its selection
   }
   // T: LIVE / TAKE.  Tab (or V) switches between the mixer and the arrangement in a take and while recording;
   // in LIVE, which is the mixer only, Tab does nothing.  In a field, a dialog or a menu Tab stays the way from
