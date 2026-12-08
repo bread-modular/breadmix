@@ -731,8 +731,58 @@ BM_TEST(folders_and_the_sessions_root)
     teardown(&f);
 }
 
+BM_TEST(history_is_shared_without_a_session)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f, 0, 0, 0));
+    tc_ws *a = tc_client(f.port), *b = tc_client(f.port);
+    BM_REQUIRE(a && b);
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"state.get\""), "ack");
+    bm_json *m = tc_wait(a, "state", 2000);
+    BM_REQUIRE(m);
+    BM_CHECK(!bm_json_bool(tc_path(m, "session.open"), true));
+    BM_CHECK(bm_json_bool(tc_path(m, "session.undo"), false));
+    bm_json_free(m);
+
+    /* Same token + target across a different connection is a separate step. */
+    char msg[190];
+    for (int i = 1; i <= 4; i++) {
+        snprintf(msg, sizeof msg, "{\"op\":\"param\",\"t\":\"track\",\"id\":%u,"
+                 "\"p\":\"gain\",\"v\":%d,\"gesture\":\"fader-1\"", (unsigned)f.track[0], -i);
+        BM_CHECK_STR(tc_result(i == 3 ? b : a, msg), "ack");
+    }
+    view discard = { 0 };
+    BM_REQUIRE(view_sync(&f, a, &discard) && view_sync(&f, b, &discard));
+    for (int i = 0; i < 3; i++) {
+        BM_CHECK_STR(tc_result(i == 1 ? a : b, "{\"op\":\"session.undo\""), "ack");
+        view va = { 0 }, vb = { 0 };
+        BM_REQUIRE(view_sync(&f, a, &va) && view_sync(&f, b, &vb));
+        const float want[] = { -3.0f, -2.0f, 0.0f };
+        BM_CHECK_EQ_I(va.params, 1);
+        BM_CHECK_EQ_I(vb.params, 1);
+        BM_CHECK_NEAR(va.gain[0], want[i], 0);
+        BM_CHECK_NEAR(vb.gain[0], want[i], 0);
+    }
+    BM_CHECK_STR(tc_result(a, "{\"op\":\"session.redo\""), "ack");
+    snprintf(msg, sizeof msg, "{\"op\":\"param\",\"t\":\"track\",\"id\":%u,"
+             "\"p\":\"gain\",\"v\":-9,\"gesture\":true", (unsigned)f.track[0]);
+    BM_CHECK_STR(tc_result(a, msg), "bad_request");
+    /* A rejected edit and a no-op leave the redo branch intact. */
+    snprintf(msg, sizeof msg, "{\"op\":\"param\",\"t\":\"track\",\"id\":%u,"
+             "\"p\":\"gain\",\"v\":-2", (unsigned)f.track[0]);
+    BM_CHECK_STR(tc_result(a, msg), "ack");
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"session.redo\""), "ack");
+    snprintf(msg, sizeof msg, "{\"op\":\"param\",\"t\":\"track\",\"id\":%u,"
+             "\"p\":\"gain\",\"v\":-9", (unsigned)f.track[0]);
+    BM_CHECK_STR(tc_result(a, msg), "ack");
+    BM_CHECK_STR(tc_result(b, "{\"op\":\"session.redo\""), "state");
+    tc_ws_free(a);
+    tc_ws_free(b);
+    teardown(&f);
+}
+
 BM_TEST_MAIN("server", BM_CASE(create_start_stop), BM_CASE(who_may_connect), BM_CASE(open_to_the_network),
-             BM_CASE(changes_reach_the_others), BM_CASE(folders_and_the_sessions_root), BM_CASE(pages_converge_under_load),
+             BM_CASE(changes_reach_the_others), BM_CASE(history_is_shared_without_a_session), BM_CASE(folders_and_the_sessions_root), BM_CASE(pages_converge_under_load),
              BM_CASE(lost_events_are_made_good), BM_CASE(silent_clients_are_dropped),
              BM_CASE(a_stuck_client_holds_up_nobody),
              BM_CASE(protocol_violations_close_the_connection), BM_CASE(half_open_connections),

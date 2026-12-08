@@ -55,7 +55,12 @@ expect src/render/render.c        "module render" "ALL TESTS"
 # (bm_model.h includes bm_fx.h, so the fx module also reaches every program
 # that includes the model: the effects' own programs must be among them)
 expect src/fx/limiter.c           "module fx: " "ALL TESTS"
-expect src/fx/limiter.c           " test_fx test_fx_dynamics test_fx_filter test_fx_limiter "
+expect src/fx/limiter.c           " test_fx "
+expect src/fx/limiter.c           " test_fx_dynamics "
+expect src/fx/limiter.c           " test_fx_filter "
+expect src/fx/limiter.c           " test_fx_limiter "
+expect src/fx/registry.def        " test_fx_extension "
+expect web/js/effects/filter.js   " fx-extension.mjs"
 expect include/breadmix/bm_fx.h   "module fx: " "ALL TESTS"
 expect include/breadmix/bm_fx.h   " test_fx "
 expect tests/test_fx_util.h       "test_fx_dynamics"

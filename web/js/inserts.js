@@ -8,9 +8,8 @@
 // every 30 ms, and two pages stay in step. Static curves show settings; only the selected
 // insert telemetry can drive the live histories, working point and gain-reduction readout.
 
-import { fmtValue, fxSpec, ratioText, shortLabel, snap, summary } from "./fx.js";
-import { contourView } from "./contour.js";
-import { masterView } from "./master-views.js";
+import { fmtValue, ratioText, shortLabel, snap } from "./fx.js";
+import { builtInFxUi } from "./fx-ui-registry.js";
 import { clamp } from "./levels.js";
 import { fxKey } from "./protocol.js";
 import { $, btn, confirmBox, el, setText, setTitle } from "./ui.js";
@@ -18,7 +17,6 @@ import { $, btn, confirmBox, el, setText, setTitle } from "./ui.js";
 const HISTORY_MS = 10000;
 const NO_FRAMES_MS = 250;
 const MIN_EDITOR_PX = 235;
-const METERED = new Set(["limiter", "compressor", "glue", "multiband", "filter", "contour"]);
 
 const SVG = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs, parent) {
@@ -27,29 +25,6 @@ function svgEl(tag, attrs, parent) {
   parent?.append(n);
   return n;
 }
-// What each effect is for, under its name in the list to choose from.
-const ABOUT = {
-  contour: "Five-band graphic EQ with a live spectrum and frequency audition",
-  filter: "Low cut and high cut, 12 to 48 dB/oct",
-  glue: "Bus compressor that holds a mix together",
-  limiter: "Look-ahead peak limiter: nothing passes the ceiling",
-  compressor: "Standard compressor; less mix blends the dry signal back in",
-  multiband: "Three bands, each with its own dynamics",
-  delayverb: "FX Rack: blend a comb delay with a hall",
-  resonator: "FX Rack: short wet-only feedback comb",
-};
-const GLYPH = {
-  contour: "M2 15C9 15 10 4 16 4S24 21 30 21S36 11 46 11",
-  filter: "M2 20C8 20 9 6 15 6H33C39 6 40 20 46 20",
-  glue: "M2 21L22 9C28 6 36 5 46 4",
-  limiter: "M2 21L26 5H46",
-  compressor: "M2 21L18 11Q21 9 26 8L46 5",
-  multiband: "M2 18C6 6 12 6 16 18M16 18C20 4 28 4 32 18M32 18C36 9 42 9 46 18",
-  delayverb: "M4 21V3M14 21V8M24 21V12M30 16Q38 15 45 20",
-  resonator: "M3 19L8 5L13 19L18 8L23 19L28 11L33 19L38 14L43 19",
-};
-const DEFAULT_GLYPH = "M4 13H44M12 7V19M24 7V19M36 7V19";
-
 const stripKey = (t, id) => `${t}:${t === "master" ? 0 : id}`;
 // The side-chain of a slot in `state`: { on, track } (missing: off, none).
 const sideChainOf = (x) => ({ on: x?.sidechain?.on === true, track: Number.isInteger(x?.sidechain?.track) ? x.sidechain.track : 0 });
@@ -101,9 +76,12 @@ class StripSlots {
   // still edits, and the power button never starts a move.
   bindOrder(s, from) {
     const siblings = () => [...this.used.children];
-    const moveTo = (node) => {
+    const at = (slot) => this.fx.app.store.slotInstance(this.strip.kind, this.strip.id, slot);
+    const moveTo = (node, instances) => {
       if (node && node !== s.root) this.fx.app.run("insert_move", {
         strip: this.strip.kind, id: this.strip.id, slot: from, to: Number(node.dataset.slot),
+        instance: instances ? instances.get(from) : at(from),
+        to_instance: instances ? instances.get(Number(node.dataset.slot)) : at(Number(node.dataset.slot)),
       }, "Move insert");
     };
     s.open.addEventListener("keydown", (e) => {
@@ -117,6 +95,7 @@ class StripSlots {
       if (e.pointerType === "touch" && this.used.scrollHeight > this.used.clientHeight) return;
       const rows = siblings();
       if (rows.length < 2) return;
+      const instances = new Map(rows.map((n) => [Number(n.dataset.slot), at(Number(n.dataset.slot))]));
       const centres = rows.map((n) => { const r = n.getBoundingClientRect(); return r.y + r.height / 2; });
       const i = rows.indexOf(s.root);
       let dest = i, dragging = false;
@@ -145,7 +124,7 @@ class StripSlots {
         const swallow = (click) => click.stopImmediatePropagation();
         s.open.addEventListener("click", swallow, true);
         setTimeout(() => s.open.removeEventListener("click", swallow, true), 0);
-        moveTo(rows[dest]);
+        moveTo(rows[dest], instances);
       };
       s.open.addEventListener("pointermove", move);
       for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) s.open.addEventListener(t, end);
@@ -199,7 +178,7 @@ class StripSlots {
       s.root.classList.toggle("unknown", !!type && !desc);
       const key = desc?.sidechain ? sideChainOf(x) : null;
       s.root.classList.toggle("keyed", !!key?.on);
-      const sum = desc ? summary(desc, x.params) : "";
+      const sum = desc ? this.fx.ui.summary(desc, x.params) : "";
       const keyed = key?.on ? `, keyed by ${keyName(store, key.track)}` : "";
       const help = `${who}, insert ${i + 1}: ${label}${x.bypass ? " (bypassed)" : ""}${keyed}${sum ? `: ${sum}` : ""}. Click to edit; drag or Alt+↑/↓ to reorder`;
       setTitle(s.open, help);
@@ -229,7 +208,8 @@ class StripSlots {
 // ---- the editor
 
 export class Inserts {
-  constructor(app) {
+  constructor(app, ui = builtInFxUi) {
+    this.ui = ui;
     this.app = app;
     this.root = $("fxEditor");
     this.strips = new Set();
@@ -238,6 +218,7 @@ export class Inserts {
     this.choosing = false;                        // the list of effects in place of a full slot's controls
     this.built = "";
     this.parts = [];                              // views bound to the store, unbound when the body is built again
+    this.gestures = new Set();                     // active custom editor gestures
     this.charts = [];
     this.dims = [];                               // [node, () => off]: controls that do nothing just now
     this.updaters = [];                           // parts that follow every `state` (the side-chain)
@@ -251,9 +232,9 @@ export class Inserts {
     this.watchSeq = 0;
 
     this.head = el("div", "dhead fxhead");
-    this.back = btn("bbtn ico dback", "", () => this.close(), "Back to the mixer (Esc)");
+    this.back = btn("bbtn ico dback", "", () => this.close(), "Close the insert editor (Esc)");
     this.back.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M8 1L3 6l5 5"/></svg>';
-    this.back.setAttribute("aria-label", "Back to the mixer");
+    this.back.setAttribute("aria-label", "Close the insert editor");
     this.power = el("div", "fxpower");
     this.title = el("h4", "fxtitle");
     this.title.id = "fxName";
@@ -262,20 +243,30 @@ export class Inserts {
     this.closer = btn("mini ico fxclose", "", () => this.close(), "Close the insert editor (Esc)");
     this.closer.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>';
     this.closer.setAttribute("aria-label", "Close the insert editor");
-    this.head.append(this.power, this.title, this.acts, this.closer, this.back);
+    this.expand = btn("mini ico fxexpand", "", () => {
+      this.#setExpanded(!this.expanded);
+      this.expand.focus({ preventScroll: true });
+    });
+    this.expand.setAttribute("aria-controls", this.root.id);
+    this.expand.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path/></svg>';
+    this.head.append(this.power, this.title, this.acts, this.expand, this.closer, this.back);
     this.body = el("div", "dbody");
     this.grip = el("div", "fxgrip");
     this.root.append(this.grip, this.head, this.body);
     this.#grip();
+    this.#layoutEvents();
 
-    // Esc closes it; Tab and Shift + Tab go round its controls (elsewhere in the mixer Tab switches the view)
+    // Esc restores the expanded editor before closing it. Keep the compact editor's Tab navigation.
     this.root.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || document.querySelector("dialog[open]") || e.target.closest(".popover")) return;
       if (e.key === "Escape" && !e.target.closest("input, select")) {
         e.preventDefault();
         e.stopPropagation();
-        this.close();
-      } else if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (this.root.dataset.layout === "expanded") {
+          this.#setExpanded(false);
+          this.expand.focus({ preventScroll: true });
+        } else this.close();
+      } else if (e.key === "Tab" && this.root.dataset.layout === "compact" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const all = [...this.root.querySelectorAll("button, input, select, [tabindex]")].filter((n) => n.tabIndex >= 0 && !n.disabled && n.getClientRects().length && !n.closest("[hidden], [inert]"));
         if (!all.length) return;
         const i = all.indexOf(document.activeElement), next = all[i < 0 ? 0 : (i + (e.shiftKey ? -1 : 1) + all.length) % all.length];
@@ -286,12 +277,60 @@ export class Inserts {
     });
   }
 
+  // Keep shell geometry independent of the effect currently mounted in the body.
+  #layoutEvents() {
+    this.narrow = matchMedia("(max-width: 760px), (max-height: 560px)");
+    this.#setExpanded(false);
+    this.narrow.addEventListener("change", () => this.#setExpanded(this.expanded));
+
+    // Changing views should reveal that view, without closing or rebuilding the selected FX.
+    const mixer = $("mixer");
+    let wasHidden = mixer.hidden;
+    new MutationObserver(() => {
+      if (wasHidden === mixer.hidden) return;
+      wasHidden = mixer.hidden;
+      if (this.expanded) this.#setExpanded(false);
+    }).observe(mixer, { attributes: true, attributeFilter: ["hidden"] });
+
+    // The overlay is non-modal. Let native Tab reach transport, settings and the drawer
+    // instead of letting the app's document shortcut treat it as a view switch.
+    $("app").addEventListener("keydown", (e) => {
+      if (e.key === "Tab" && this.isOpen && this.root.dataset.layout !== "compact") e.stopPropagation();
+    });
+
+    let narrowBody;
+    new ResizeObserver(() => {
+      if (!this.isOpen) return;
+      const next = this.root.clientWidth < 800;
+      if (next !== narrowBody) { narrowBody = next; this.refresh(); }
+    }).observe(this.root);
+  }
+
+  #setExpanded(on) {
+    const active = document.activeElement, overlay = this.narrow.matches;
+    this.expanded = on;
+    this.root.dataset.layout = overlay ? "overlay" : on ? "expanded" : "compact";
+    this.grip.hidden = overlay || on;
+    this.expand.hidden = this.closer.hidden = overlay;
+    this.back.hidden = !overlay;
+    const label = on ? "Restore insert editor" : "Expand insert editor";
+    this.expand.setAttribute("aria-expanded", String(on));
+    this.expand.setAttribute("aria-label", label);
+    this.expand.title = on ? `${label} (Esc)` : label;
+    this.expand.firstElementChild.firstElementChild.setAttribute("d", on
+      ? "M1 4h3V1M8 1v3h3M11 8H8v3M4 11V8H1"
+      : "M1 4V1h3M8 1h3v3M11 8v3H8M4 11H1V8");
+    if ([this.grip, this.expand, this.closer, this.back].some((n) => n === active && n.hidden)) {
+      (overlay ? this.back : this.expand).focus({ preventScroll: true });
+    }
+  }
+
   // The editor's upper edge sets its height (kept in this browser); a double-click, the default.
   #grip() {
     const g = this.grip, root = document.documentElement, KEY = "bm-fx-h";
     const put = (px) => {
       if (px === null) { root.style.removeProperty("--fx-h"); localStorage.removeItem(KEY); return; }
-      const max = Math.max(MIN_EDITOR_PX, this.root.parentElement.clientHeight - 160);
+      const max = Math.max(MIN_EDITOR_PX, $("main").clientHeight - 160);
       px = Math.round(clamp(px, MIN_EDITOR_PX, max));
       root.style.setProperty("--fx-h", `${px}px`);
       localStorage.setItem(KEY, String(px));
@@ -342,9 +381,13 @@ export class Inserts {
     this.refresh();
     for (const s of this.strips) s.mark();
     if (!was) this.app.mixer.layout();
-    // the strip stays in sight above the editor
-    requestAnimationFrame(() => this.#slotNode()?.scrollIntoView({ block: "nearest", inline: "nearest" }));
-    if (focus) this.#focusInside();
+    // Only the visible mixer can reveal its strip; never scroll a covered view.
+    const target = this.sel;
+    requestAnimationFrame(() => {
+      if (this.isOpen && this.sel === target && this.root.dataset.layout === "compact" && !$("mixer").hidden)
+        this.#slotNode()?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    if (focus || this.root.dataset.layout === "overlay") this.#focusInside();
   }
 
   close() {
@@ -354,14 +397,18 @@ export class Inserts {
     this.choosing = false;
     this.#watch();
     this.root.hidden = true;
+    this.#setExpanded(false);
     document.body.classList.remove("fxed-open");
     this.#clear();
     this.built = "";
     for (const s of this.strips) s.mark();
     this.app.mixer.layout();
     if (inside) {
-      if (this.app.views.current === "arrange") this.app.arrange.focusFx(this.sel.t, this.sel.id);
-      else slot?.querySelector(".fxopen")?.focus({ preventScroll: true });
+      const arrange = this.app.views.current === "arrange";
+      if (arrange && this.app.store.strip(this.sel.t, this.sel.id)) this.app.arrange.focusFx(this.sel.t, this.sel.id);
+      else if (!arrange) slot?.querySelector(".fxopen")?.focus({ preventScroll: true });
+      if (document.activeElement === document.body || this.root.contains(document.activeElement))
+        $(arrange ? "viewArrange" : "viewMixer").focus({ preventScroll: true });
     }
   }
 
@@ -372,7 +419,12 @@ export class Inserts {
   }
 
   #focusInside() {
-    requestAnimationFrame(() => (this.body.querySelector(".fxpick:not(:disabled), .eq-add:not(:disabled), .master-view [role=slider], .fxpage:not([hidden]) [role=slider], .fxpage:not([hidden]) button:not(:disabled)") || this.closer).focus({ preventScroll: true }));
+    const from = document.activeElement, target = this.sel;
+    requestAnimationFrame(() => {
+      if (!this.isOpen || this.sel !== target || (document.activeElement !== from && document.activeElement !== document.body)) return;
+      const first = this.body.querySelector(".fxpick:not(:disabled), .eq-add:not(:disabled), .master-view [role=slider], .fxpage:not([hidden]) [role=slider], .fxpage:not([hidden]) button:not(:disabled)");
+      (first || (this.closer.hidden ? this.back : this.closer)).focus({ preventScroll: true });
+    });
   }
 
   // A new `hello`: the effects may be others.
@@ -389,7 +441,7 @@ export class Inserts {
     const { client, store } = this.app;
     if (!client || !["synced", "quiet"].includes(client.link) || store.hello?.insert_meter !== 1) return;
     const { t, id, slot } = this.sel ?? {}, x = this.sel && store.insert(t, id, slot), session = store.state?.session;
-    const watch = this.isOpen && !this.choosing && METERED.has(x?.type) && !x.bypass && store.value(fxKey(t, id, slot, x.type, "on"));
+    const watch = this.isOpen && !this.choosing && this.ui.telemetry(x?.type) && !x.bypass && store.value(fxKey(t, id, slot, x.type, "on"));
     const key = watch ? JSON.stringify([t, id, slot, x.type, session?.open, session?.dir]) : "";
     if (key === this.watchKey) return;
     this.watchKey = key;
@@ -404,21 +456,15 @@ export class Inserts {
     if (m.active === false) { this.resetHistory(); return; }
     if (m.active !== true || m.type !== x.type || !Number.isSafeInteger(m.frame) || m.frame < 0 ||
         !Number.isInteger(m.rate) || m.rate <= 0 || !Number.isSafeInteger(m.stream) ||
-        ![m.input_db, m.output_db].every(Number.isFinite) ||
-        (m.type !== "filter" && m.type !== "contour" && (![m.detector_db, m.gr_db].every(Number.isFinite) || m.gr_db < 0)) ||
-        (m.type === "multiband" && ![m.gr_lo,m.gr_mid,m.gr_hi].every(v => Number.isFinite(v) && v >= 0))) return;
+        ![m.input_db, m.output_db].every(Number.isFinite)) return;
+    const telemetry = this.ui.telemetry(x.type), data = telemetry?.decode(m);
+    if (!data) return;
     const last = this.lastFrame, at = performance.now();
     if (last?.stream === m.stream && last.rate === m.rate && m.frame <= last.frame) return;
     if (last && (at - last.at > NO_FRAMES_MS || last.stream !== m.stream || last.rate !== m.rate)) this.resetHistory();
-    if (m.type === "contour") {
-      const valid = a => Array.isArray(a) && (a.length === 80 || a.length === 384) && a.every(Number.isFinite);
-      this.lastFrame = { at, frame: m.frame, rate: m.rate, stream: m.stream,
-        pre: valid(m.pre_db) ? m.pre_db : null, post: valid(m.post_db) && m.post_db.length === m.pre_db?.length ? m.post_db : null };
-      this.liveDirty = true;
-      return;
-    }
-    this.recordFrame({ at, frame: m.frame, rate: m.rate, stream: m.stream, ms: 1000 * m.frame / m.rate,
-      input: m.input_db, output: m.output_db, detector: m.detector_db, gr: m.gr_db, gr_lo: m.gr_lo, gr_mid: m.gr_mid, gr_hi: m.gr_hi });
+    const sample = { ...data, at, frame: m.frame, rate: m.rate, stream: m.stream };
+    if (telemetry.history) this.recordFrame({ ...sample, ms: 1000 * m.frame / m.rate });
+    else { this.lastFrame = sample; this.liveDirty = true; }
   }
 
   // A new `state` (the strips have updated their slots themselves): the editor.
@@ -433,7 +479,7 @@ export class Inserts {
     if (!this.isOpen) return;
     const { store } = this.app, { t, id, slot } = this.sel, x = store.insert(t, id, slot), type = x?.type ?? "";
     if (!type) this.choosing = false;
-    const sig = `${t}:${id}:${slot}:${type}:${this.choosing}:${this.gen}:${this.root.clientWidth < 800}`;
+    const sig = `${t}:${id}:${slot}:${type}:${x?.instance}:${this.choosing}:${this.gen}:${this.root.clientWidth < 800}`;
     if (sig !== this.built) { this.built = sig; this.#build(x); }
     this.root.classList.toggle("byp", !!x && this.bypassed());
     this.#watch();
@@ -443,6 +489,7 @@ export class Inserts {
   // ---- the body
 
   #clear() {
+    for (const end of this.gestures) end();
     for (const v of this.parts) this.app.controls.unbind(v);
     for (const o of this.observers) o.disconnect();
     this.parts = [];
@@ -479,13 +526,11 @@ export class Inserts {
           this.choosing ? "Keep this effect" : "Put another effect in this slot: this one's settings are lost"),
         btn("mini danger", "Remove", () => this.#remove(), "Take the effect out of this slot"));
     }
-    const master = !!desc && !this.choosing && MASTER.has(x.type);
-    this.body.classList.toggle("master-view", master);
+    this.body.classList.remove("master-view");
     this.body.dataset.type = this.type;
     if (!x || this.choosing) this.#chooser(x);
     else if (!desc) this.body.append(el("div", "pempty", `This breadmixd does not describe the effect "${x.type}" any more. Replace or remove it.`));
-    else if (master) masterView(this, desc, viewGeneric);
-    else (VIEWS[x.type] ?? viewGeneric)(this, desc);
+    else this.ui.mount(this, desc);
     const name = desc?.label ?? x?.type;
     setText(this.title, name ?? "");
     this.title.hidden = !name;
@@ -512,10 +557,11 @@ export class Inserts {
     picks.setAttribute("role", "group");
     picks.setAttribute("aria-label", x ? "Replace with" : "Effects");
     for (const d of list) {
-      const b = btn("fxpick", "", () => { if (!picks.classList.contains("busy")) this.#choose(d.type, picks); }, `${d.label}: ${ABOUT[d.type] ?? `${d.params.length} settings`}`);
+      const { about, glyph } = this.ui.info(d);
+      const b = btn("fxpick", "", () => { if (!picks.classList.contains("busy")) this.#choose(d.type, picks, x ? x.instance : 0); }, `${d.label}: ${about}`);
       const g = svgEl("svg", { viewBox: "0 0 48 24", width: 48, height: 24, "aria-hidden": "true", class: "fxglyph" });
-      svgEl("path", { d: GLYPH[d.type] ?? DEFAULT_GLYPH }, g);
-      b.append(g, el("b", "", d.label), el("span", "", ABOUT[d.type] ?? `${d.params.length} settings`));
+      svgEl("path", { d: glyph }, g);
+      b.append(g, el("b", "", d.label), el("span", "", about));
       b.dataset.type = d.type;
       if (x?.type === d.type) { b.disabled = true; b.classList.add("cur"); b.title = `${d.label} is in this slot now`; }
       picks.append(b);
@@ -531,12 +577,12 @@ export class Inserts {
     this.body.append(box);
   }
 
-  async #choose(type, picks) {
+  async #choose(type, picks, instance) {
     const { t, id, slot } = this.sel;
     // busy, not disabled: the key focus stays where it is
     picks.classList.add("busy");
     picks.setAttribute("aria-busy", "true");
-    const ok = await this.app.run("insert_set", { strip: t, id, slot, type }, "Insert");
+    const ok = await this.app.run("insert_set", { strip: t, id, slot, type, instance }, "Insert");
     if (!picks.isConnected) return;
     picks.classList.remove("busy");
     picks.removeAttribute("aria-busy");
@@ -550,7 +596,7 @@ export class Inserts {
     if (!x) return;
     const label = this.app.store.fx.get(x.type)?.label ?? x.type;
     if (!(await confirmBox(`Remove ${label}?`, `${this.app.store.stripName({ t, id })}, insert ${slot + 1}: the effect and its settings go.`, "Remove"))) return;
-    if (await this.app.run("insert_set", { strip: t, id, slot, type: "" }, "Remove effect")) this.#focusInside();
+    if (await this.app.run("insert_set", { strip: t, id, slot, type: "", instance: x.instance }, "Remove effect")) this.#focusInside();
   }
 
   // ---- the parts of a view
@@ -559,12 +605,38 @@ export class Inserts {
   value(p) { const v = p && this.app.store.value(this.key(p)); return v === undefined ? p?.def : v; }
   on(p) { return !p || this.value(p) >= 0.5; }
   bypassed() { return !this.app.store.value(this.keys?.[0]); }
-  set(p, v) { this.app.controls.set(this.key(p), snap(p, v), null); }
+  set(p, v, gesture) { this.app.controls.set(this.key(p), snap(p, v), null, gesture); }
+  // Capture the slot and its occupant at pointerdown, before the first move.
+  // A rebuild ends the holds; a same-type replacement also invalidates them.
+  beginGesture(...params) {
+    const { client, controls, store } = this.app;
+    const { t, id, slot } = this.sel;
+    const original = store.insert(t, id, slot);
+    const keys = new Map(params.map(p => [p.index, this.key(p)]));
+    const token = client.newGesture();
+    for (const key of keys.values()) client.hold(key, token);
+    const end = () => {
+      if (!this.gestures.delete(end)) return;
+      for (const key of keys.values()) client.release(key, token);
+      controls.changed(keys.values());
+    };
+    this.gestures.add(end);
+    return {
+      set: (p, v) => {
+        const key = keys.get(p.index);
+        const current = store.insert(t, id, slot);
+        if (key && original && current?.type === original.type && current.instance === original.instance &&
+            client.isHolding(key, token)) controls.set(key, snap(p, v), null, token);
+      },
+      end,
+    };
+  }
+
   #label(p) { return `${this.app.store.stripName(this.sel)} ${this.desc.label} ${p.label}`; }
 
   // A panel knob: name (click = its default), arc, value (click to type one).
   knob(p, label = shortLabel(p.label), format) {
-    const { controls } = this.app, key = this.key(p), s = fxSpec(p, this.type), k = controls.knob(key, this.#label(p), s);
+    const { controls } = this.app, key = this.key(p), s = this.ui.control(p, this.type), k = controls.knob(key, this.#label(p), s);
     const box = el("div", "kn"), name = btn("klabel", label, () => this.set(p, p.def), `${p.label}: click for ${s.word}`), value = btn("kvalue", "");
     this.parts.push(k.view);
     value.title = "Click to type a value";
@@ -574,8 +646,7 @@ export class Inserts {
     value.addEventListener("click", () => {
       const input = el("input", "kinput");
       const v = this.value(p);
-      input.value = this.type === "delayverb" || this.type === "resonator" ? String(+Number(v).toPrecision(7)) :
-        p.kind === "log" ? String(+Number(v).toPrecision(4)) : fmtValue(p, v).replace(/\s*[^\d.:−-]*$/, "");
+      input.value = s.input(v);
       input.setAttribute("aria-label", p.label);
       input.autocomplete = "off";
       input.spellcheck = false;
@@ -714,6 +785,7 @@ export class Inserts {
   // One external key per slot. Picking a source engages it; Off keeps the source.
   sideChain() {
     const { app, sel: { t, id, slot } } = this;
+    const instance = app.store.slotInstance(t, id, slot);
     const cur = () => sideChainOf(app.store.insert(t, id, slot));
     const sw = btn("tg sc", "Off", () => send(!cur().on, cur().track));
     const pick = el("select", "scsrc"), face = el("label", "vsel key-face"), name = el("span");
@@ -747,7 +819,7 @@ export class Inserts {
     const send = async (on, track) => {
       if (busy) return;
       busy = true; show();
-      try { await app.run("insert_sidechain", { strip: t, id, slot, on, track }, "Sidechain"); }
+      try { await app.run("insert_sidechain", { strip: t, id, slot, on, track, instance }, "Sidechain"); }
       finally { busy = false; show(); }
     };
     pick.onchange = () => { const track = Number(pick.value); send(!!track, track); };
@@ -832,15 +904,3 @@ function card(title, ...children) {
   return c;
 }
 const knobs = (...nodes) => { const k = el("div", "knobs"); k.append(...nodes.filter(Boolean)); return k; };
-function viewGeneric(ed, desc) {
-  ed.mount([], desc.params.length ? ed.controlPages("Settings", desc.params) : [["Settings", el("div", "pempty", `${desc.label} has no settings.`)]]);
-}
-
-function viewRack(ed, desc) {
-  const row = knobs(...desc.params.map((p) => ed.ctl(p)));
-  row.classList.add("rackknobs");
-  ed.mount([], [["Settings", card(desc.label, row)]]);
-}
-
-const VIEWS = { contour: contourView, delayverb: viewRack, resonator: viewRack };
-const MASTER = new Set(["filter", "limiter", "compressor", "glue", "multiband"]);

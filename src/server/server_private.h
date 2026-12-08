@@ -37,10 +37,6 @@
 #define BM_LINGER_MS        1000u          /* for a peer to take the last words */
 #define BM_FILE_CHUNK       (64u * 1024u)
 
-/* In the `client` number of bm_app_set_param: the value was clamped, so the
- * sender is to hear of it like everyone else. */
-#define BM_CLIENT_CLAMPED   0x80000000u
-
 /* ---- output queue -------------------------------------------------------- */
 
 /* What a waiting message is about.  A newer message with the same topic

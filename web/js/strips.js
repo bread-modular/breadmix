@@ -125,7 +125,8 @@ export class Mixer {
   }
 
   clearSolo() {
-    for (const s of [...this.order.tracks, ...this.order.buses, ...this.order.groups]) if (this.app.store.value(s.key("solo"))) this.app.controls.set(s.key("solo"), 0, null);
+    const gesture = this.app.client.newGesture();
+    for (const s of [...this.order.tracks, ...this.order.buses, ...this.order.groups]) if (this.app.store.value(s.key("solo"))) this.app.controls.set(s.key("solo"), 0, null, gesture);
     this.solo();
   }
 

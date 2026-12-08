@@ -135,7 +135,8 @@ void bm_server_broadcast(bm_server *s, bm_topic topic, const bm_conn *except)
 
 static bool same_transport(const bm_transport_info *a, const bm_transport_info *b)
 {
-    return a->state == b->state && a->take == b->take && a->take_length == b->take_length &&
+    return a->state == b->state && a->take == b->take && a->take_instance == b->take_instance &&
+           a->take_length == b->take_length &&
            a->recording_take == b->recording_take && a->sample_rate == b->sample_rate &&
            a->automation_replay == b->automation_replay && a->lanes_muted == b->lanes_muted &&
            a->lanes_rev == b->lanes_rev && a->take_start == b->take_start &&
@@ -202,8 +203,8 @@ void bm_server_broadcast_state(bm_server *s)
  * unless its value was clamped. */
 static bm_conn *sender_of(bm_server *s, const bm_app_event *ev)
 {
-    const uint32_t sender = ev->client & ~BM_CLIENT_CLAMPED;
-    if (ev->client & BM_CLIENT_CLAMPED) s->clamp_seen = true;
+    const uint32_t sender = ev->client & ~BM_APP_CLIENT_CLAMPED;
+    if (ev->client & BM_APP_CLIENT_CLAMPED) s->clamp_seen = true;
     else if (sender)
         for (uint32_t i = 0; i < s->n_conns; i++)
             if (s->conns[i]->id == sender) return s->conns[i];

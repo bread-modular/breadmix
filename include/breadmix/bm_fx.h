@@ -106,10 +106,23 @@ typedef struct bm_fx_desc {
     const bm_fx_param_desc *params;
 } bm_fx_desc;
 
+/* One statically linked FX module, owned by its implementation. The factory
+ * borrows the immutable module (which must outlive its processors) and returns
+ * an unprepared instance using vt. The host derives capabilities from vt. */
+typedef struct bm_fx_module bm_fx_module;
+struct bm_fx_module {
+    bm_fx_desc desc;
+    const bm_processor_vtbl *vt;
+    bm_processor *(*create)(const bm_fx_module *module);
+};
+
+/* Control. Like bm_fx_create, but also works with an unregistered module. */
+bm_processor *bm_fx_instantiate(const bm_fx_module *module);
+
 /* Number of built-in devices. */
 unsigned bm_fx_count(void);
 
-/* Device i (0 .. bm_fx_count() - 1) in the order above; NULL past the end. */
+/* Device i (0 .. bm_fx_count() - 1) in chooser order; NULL past the end. */
 const bm_fx_desc *bm_fx_at(unsigned i);
 
 /* The device of this type name; NULL for an unknown name or NULL. */

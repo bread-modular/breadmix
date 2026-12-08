@@ -25,7 +25,7 @@ export function mockLayout(mock) {
     const group = buses.find(isGroup);                // a group's fader rode too: its own lane, not its tracks'
     if (group) lanes.push({ t: "bus", id: group.id, p: "gain", n: 600 });
     lanes.push({ t: "master", p: "gain", n: 900 });
-    takes.push({ take: t.take, pos, length: t.length, sample_rate: t.sample_rate, start_ms: t.start_ms, recording: live, live, recovered: t.recovered, auto: "ready", undo: t.edits?.applied ?? 0, redo: (t.edits?.cuts.length ?? 0) - (t.edits?.applied ?? 0), tracks: tracks(t.length).map((x) => ({ ...x, cuts: cuts(t, x.id), ...(live && { peaks: "building" }) })), lanes });
+    takes.push({ take: t.take, pos, length: t.length, sample_rate: t.sample_rate, start_ms: t.start_ms, recording: live, live, recovered: t.recovered, auto: "ready", undo: t.edits?.applied ?? 0, redo: mock.cutRedoCount(t.take), tracks: tracks(t.length).map((x) => ({ ...x, cuts: cuts(t, x.id), ...(live && { peaks: "building" }) })), lanes });
     pos += Math.round((t.length * rate) / t.sample_rate);
   };
   for (const t of mock.takes) add(t, false);

@@ -58,7 +58,7 @@ export function paramKey(m) {
 
 // ---- insert slots: "track:3:fx:0:glue:2" is parameter 2 of the glue in slot 0 (slots and
 // parameters count from 0), "track:3:fx:0:glue:on" whether it works (1) or is bypassed (0).
-// The type is part of the key: a value never goes to an effect that replaced the one it was for.
+// The type is part of the UI key; the wire also carries the exact occupant instance.
 
 export const fxKey = (t, id, slot, type, param) => `${t === "master" ? "master:0" : `${t}:${id}`}:fx:${slot}:${type}:${param}`;
 const FX_KEY = /^(track|bus|master):(\d+):fx:(\d+):([^:]+):(on|\d+)$/;
@@ -71,10 +71,11 @@ export function fxTarget(key) {
 }
 
 // The command that sets a key of an insert slot: [op, members].
-export function fxCommand(key, v) {
+export function fxCommand(key, v, instance) {
   const x = fxTarget(key);
   if (!x) return null;
   const at = { strip: x.strip, id: x.id, slot: x.slot };
+  if (instance !== undefined) at.instance = instance;
   return x.param === "on" ? ["insert_bypass", { ...at, bypass: !v }] : ["insert_param", { ...at, param: x.param, value: Number(v) }];
 }
 

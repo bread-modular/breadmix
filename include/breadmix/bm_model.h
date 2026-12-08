@@ -63,6 +63,7 @@ typedef struct bm_fx_slot_model {
     bool     sidechain;
     uint32_t key_track;
     float params[BM_FX_MAX_PARAMS];
+    uint32_t instance;           /* app-local slot occupancy; not persisted */
 } bm_fx_slot_model;
 
 typedef struct bm_send_model {

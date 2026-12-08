@@ -222,7 +222,7 @@ try {
     await f.eval("breadmix.mock.received.length = 0");
     await f.click(`#fxEditor .fxpick[data-type="compressor"]`);
     await f.until(`breadmix.mock.state.tracks[0].inserts[1]?.type === "compressor"`, "the daemon has it");
-    is(await sent("insert_set"), [{ strip: "track", id: kick, slot: 1, type: "compressor" }], "insert_set");
+    is(await sent("insert_set"), [{ strip: "track", id: kick, slot: 1, type: "compressor", instance: 0 }], "insert_set");
     await f.until(`document.querySelector("${kickSlot(2)} .fxname").textContent === "Compressor" && document.querySelectorAll("#fxEditor .kn").length === 7 && document.querySelectorAll("#fxEditor .chart").length === 3`, "the compressor's view");
     await f.until(`document.querySelectorAll("#fxEditor .chart path.cv").length >= 2 && document.querySelector("${kickSlot(2)} .pwr").classList.contains("on")`, "curves drawn, the slot on");
     is(await f.eval(`(() => {
@@ -264,7 +264,7 @@ try {
     await f.click(`${kickSlot(2)} .pwr`);
     await f.until(`breadmix.mock.state.tracks[0].inserts[1].bypass === true`, "bypassed");
     await shows(`[document.querySelector("#fxEditor .fxpow").textContent, document.querySelector("${kickSlot(2)}").classList.contains("byp"), document.getElementById("fxEditor").classList.contains("byp")]`, ["Bypass", true, true], "shown as bypassed");
-    is(await sent("insert_bypass"), [{ strip: "track", id: kick, slot: 1, bypass: true }], "insert_bypass");
+    is(await sent("insert_bypass"), [{ strip: "track", id: kick, slot: 1, instance: await daemon("tracks[0].inserts[1].instance"), bypass: true }], "insert_bypass");
     await f.shot(join(shots, "insert-bypassed.png"));
     await f.click("#fxEditor .fxpow");
     await f.until(`breadmix.mock.state.tracks[0].inserts[1].bypass === false && document.querySelector("${kickSlot(2)} .pwr").classList.contains("on")`, "on again");
@@ -322,8 +322,8 @@ try {
     await f.until(`document.querySelector("#fxEditor .fxtitle").textContent === "Glue compressor"`, "the master's glue");
     await f.click('#fxEditor [data-param="ratio"] button:nth-child(2)');
     await f.until("breadmix.mock.state.master.inserts[0].params[1] === 1", "ratio 4:1");
-    is(await sent("insert_set").then((l) => l.at(-1)), { strip: "bus", id: await daemon("buses[0].id"), slot: 0, type: "multiband" }, "the bus by its id");
-    is(await sent("insert_param").then((l) => l.at(-1)), { strip: "master", id: 0, slot: 0, param: 1, value: 1 }, "the master is id 0");
+    is(await sent("insert_set").then((l) => l.at(-1)), { strip: "bus", id: await daemon("buses[0].id"), slot: 0, type: "multiband", instance: 0 }, "the empty bus slot by its id");
+    is(await sent("insert_param").then((l) => l.at(-1)), { strip: "master", id: 0, slot: 0, instance: await daemon("master.inserts[0].instance"), param: 1, value: 1 }, "the master is id 0");
     await f.shot(join(shots, "insert-glue.png"));
   });
   await step("inserts: a compressor on master, bus or ungrouped track: switch, source and removed track", async () => {
@@ -335,7 +335,7 @@ try {
     await f.eval("breadmix.mock.received.length = 0");
     await f.eval(`(() => { const s = document.querySelector("#fxEditor .scsrc"); s.value = "${room}"; s.dispatchEvent(new Event("change")); })()`);
     await f.until(`${scOf}?.on === true && ${scOf}.track === ${room}`, "keyed by Room");
-    is(await sent("insert_sidechain"), [{ strip: "master", id: 0, slot: 0, on: true, track: room }], "insert_sidechain");
+    is(await sent("insert_sidechain"), [{ strip: "master", id: 0, slot: 0, on: true, track: room, instance: await daemon("master.inserts[0].instance") }], "insert_sidechain");
     await shows(`[...${scView}, document.querySelector("${slot("#master", 1)}").classList.contains("keyed")]`, ["On", "true", String(room), true], "shown, the slot marked");
     await f.shot(join(shots, "insert-sidechain.png"));
     await f.click("#fxEditor .tg.sc");
@@ -366,7 +366,7 @@ try {
     await f.eval("breadmix.mock.received.length = 0");
     await f.eval(`(() => { const s = document.querySelector("#fxEditor .scsrc"); s.value = "${kick}"; s.dispatchEvent(new Event("change")); })()`);
     await f.until(`${trackSc}?.on === true && ${trackSc}.track === ${kick} && document.querySelector("#fxEditor .tg.sc").textContent === "On"`);
-    is(await sent("insert_sidechain"), [{ strip: "track", id: track, slot: 3, on: true, track: kick }], "ungrouped Compressor source");
+    is(await sent("insert_sidechain"), [{ strip: "track", id: track, slot: 3, on: true, track: kick, instance: await daemon("tracks[2].inserts[3].instance") }], "ungrouped Compressor source");
     await f.click("#fxEditor .tg.sc");
     await f.until(`${trackSc}?.on === false && ${trackSc}.track === ${kick}`);
   });
@@ -803,12 +803,13 @@ try {
     const g = await group(), kick = await f.eval(`breadmix.mock.state.tracks.find((t) => t.name === "Kick").id`);
     const gslot = (i) => slot("#tracks .strip.group", i), scOf = `breadmix.mock.state.buses.find((b) => b.id === ${g}).inserts[0]`;
     await f.eval(`breadmix.mock.ops.insert_set({ strip: "bus", id: ${g}, slot: 0, type: "compressor" })`);
+    await f.until(`document.querySelector(${JSON.stringify(`${gslot(1)} .fxname`)})?.textContent === 'Compressor'`, "the occupied group slot to render");
     await f.click(`${gslot(1)} .fxopen`);
-    await f.until(`breadmix.fx.sel.t === "bus" && breadmix.fx.sel.slot === 0 && !!document.querySelector("#fxEditor .sccard")`, "the group's compressor has a side-chain");
+    await f.until(`breadmix.fx.sel?.t === "bus" && breadmix.fx.sel.id === ${g} && breadmix.fx.sel.slot === 0 && !!document.querySelector("#fxEditor .sccard")`, "the group's compressor has a side-chain");
     await f.eval("breadmix.mock.received.length = 0");
     await f.eval(`(() => { const s = document.querySelector("#fxEditor .scsrc"); s.value = "${kick}"; s.dispatchEvent(new Event("change")); })()`);
     await f.until(`${scOf}.sidechain?.on === true && ${scOf}.sidechain.track === ${kick}`, "keyed by the kick");
-    is(await sent("insert_sidechain"), [{ strip: "bus", id: g, slot: 0, on: true, track: kick }], "the group by its id, the kick by its id");
+    is(await sent("insert_sidechain"), [{ strip: "bus", id: g, slot: 0, on: true, track: kick, instance: await f.eval(`${scOf}.instance`) }], "the group by its id, the kick by its id");
     await shows(`[document.querySelector("#fxEditor .tg.sc").textContent, document.querySelector("#fxEditor .key-face span").textContent, document.querySelector("${gslot(1)}").classList.contains("keyed")]`,
       ["On", "Kick", true], "shown, the group's slot marked");
     is(await inGroup(g), ["Kick", "Snare top", "Snare btm"], "the kick stays where it is heard: in the group");
@@ -1101,10 +1102,112 @@ try {
     await f.drag("#fxEditor .fxgrip", 0, 30, { steps: 8 });
     await sleep(150);
     const ed2 = await rect("#fxEditor");
-    ok(Math.abs(ed2.height - (ed.height - 30)) <= 2 && await f.eval(fad) > f0 + 20, `dragged: ${ed.height} -> ${ed2.height}`);
+    ok(Math.abs(ed2.height - (ed.height - 30)) <= 2 && (await rect("#mixer")).bottom > ed.top + 20, `dragged: ${ed.height} -> ${ed2.height}`);
     await f.click("#fxEditor .fxgrip", { count: 2 });
     await sleep(150);
     is((await rect("#fxEditor")).height, ed.height, "double-click: the default height");
+  });
+  const fxExpand = "#fxEditor .fxexpand";
+  const fxLayout = `document.getElementById("fxEditor").dataset.layout`;
+  const active = (selector) => `document.activeElement.matches(${JSON.stringify(selector)})`;
+  await step("insert editor expand and restore: workspace only, keyboard, focus and compact scroll", async () => {
+    await load("tracks=16", 1366, 700);
+    if (!(await f.eval(`document.body.classList.contains("side-open")`))) await f.click("#menu");
+    const statusTab = '.tab[data-tab="status"]';
+    await f.click(statusTab);
+    const launch = `${kickSlot(1)} .fxopen`;
+    // A zero-detail activation exercises the keyboard/assistive launch path.
+    await f.eval(`(document.querySelector("${launch}").focus(), document.activeElement.click())`);
+    await f.until(`document.querySelector('#fxEditor .fxtitle')?.textContent === 'Filter' && document.activeElement.closest('#fxEditor')`, "keyboard launch");
+    await f.eval(`document.querySelector('#fxEditor .fxgrip').focus()`);
+    await f.key("ArrowUp");
+    const compact = await rect("#fxEditor"), mixer = await rect("#mixer");
+    const side = await rect("#side"), bar = await rect("#bar"), seek = await rect("#seek");
+    const pref = await f.eval(`localStorage.getItem('bm-fx-h')`);
+    const scroll = `[document.getElementById('mixer').scrollLeft, document.getElementById('mixer').scrollTop]`;
+    await f.eval(`document.getElementById('mixer').scrollTo(110, 45)`);
+    const position = await f.eval(scroll);
+    ok(position[0] > 0, "the mixer really scrolled");
+    await f.eval(`document.querySelector('${fxExpand}').focus()`);
+    is(await f.eval(`document.activeElement.getAttribute('aria-label')`), "Expand insert editor", "expansion button name");
+    await f.eval(`document.activeElement.click()`);
+    const wide = await rect("#fxEditor");
+    is([wide.top, wide.bottom, wide.left, wide.right], [mixer.top, compact.bottom, compact.left, compact.right], "fills the mixer workspace inside its usual gutter");
+    is(await rect("#side"), side, "settings geometry");
+    is(await rect("#bar"), bar, "transport geometry");
+    is(await rect("#seek"), seek, "seek geometry");
+    is(await f.eval(`[document.activeElement.getAttribute('aria-label'), document.activeElement.getAttribute('aria-expanded'), document.activeElement.getAttribute('aria-controls'), document.querySelector('#fxEditor .fxgrip').hidden]`), ["Restore insert editor", "true", "fxEditor", true], "restore control and focus");
+    await f.eval(`document.querySelector("${launch}").focus()`);
+    ok(await f.eval(active(fxExpand)), "covered strip cannot receive focus");
+    await f.click(statusTab);
+    is(await f.eval(`document.querySelector('.tab[aria-selected=true]').dataset.tab`), "status", "settings still reachable");
+    await f.key("\uE004");
+    ok(await f.eval(`document.activeElement.closest('#side') && !document.getElementById('mixer').hidden`), "Tab navigates settings without switching views");
+    await f.click(fxExpand);
+    is(await rect("#fxEditor"), compact, "button restores the exact compact geometry");
+    ok(await f.eval(active(fxExpand)), "focus stays on the toggle");
+    is(await f.eval(scroll), position, "mixer scroll survived expansion");
+    is(await f.eval(`localStorage.getItem('bm-fx-h')`), pref, "layout toggle did not change saved height");
+    await f.click(fxExpand);
+    await f.until(`${fxLayout} === 'expanded'`, "expanded again");
+    await f.key("Escape");
+    is(await f.eval(fxLayout), "compact", "Escape first restores");
+    await f.key("Escape");
+    ok(await f.eval(`document.getElementById('fxEditor').hidden && ${active(launch)}`), "second Escape closes and returns focus to the launcher");
+    await f.eval(`localStorage.removeItem('bm-fx-h')`);
+  });
+  await step("expanded insert editor: effect and strip removal, responsive resize and drawer", async () => {
+    await load("tracks=8", 1366, 768);
+    await f.click(`${kickSlot(1)} .fxopen`);
+    const compact = await rect("#fxEditor"), kick = await id(0);
+    await f.click(fxExpand);
+    await f.viewport(740, 640);
+    await f.until(`${fxLayout} === 'overlay' && ${active('#fxEditor .dback')}`, "phone overlay keeps editor focus");
+    is((await rect("#fxEditor")).top, (await rect("#seek")).bottom, "seek remains visible on a phone");
+    await f.click("#menu", { type: "touch" });
+    await f.until(`document.getElementById('side').getBoundingClientRect().right === innerWidth`, "drawer above the editor");
+    await f.click('.tab[data-tab="midi"]', { type: "touch" });
+    await f.click("#scrim", { type: "touch" });
+    ok(await f.eval(`!document.body.classList.contains('side-open') && !document.getElementById('fxEditor').hidden`), "drawer closes without closing FX");
+    await f.viewport(1366, 768);
+    await f.until(`${fxLayout} === 'expanded'`, "desktop expansion resumes on resize");
+    is(await f.eval(`document.querySelector('.tab[aria-selected=true]').dataset.tab`), "midi", "drawer tab stays selected");
+    await f.click(fxExpand);
+    is(await rect("#fxEditor"), compact, "original compact size after the resize round trip");
+    await f.click(`#master .fxslot[data-slot="1"] .fxopen`);
+    await f.until(`breadmix.fx.sel.t === 'master' && breadmix.fx.sel.slot === 1`, "another slot in the same shell");
+    is(await f.eval(fxLayout), "compact", "switching slots after restore stays compact");
+    await f.click(`${kickSlot(1)} .fxopen`);
+    await f.click(fxExpand);
+    await f.eval(`breadmix.mock.ops.insert_set({ strip: 'track', id: ${kick}, slot: 0, type: '' })`);
+    await f.until(`${fxLayout} === 'expanded' && document.querySelectorAll('#fxEditor .fxpick').length === 8`, "removing the effect leaves its expanded chooser");
+    await f.eval(`breadmix.mock.ops['track.remove']({ id: ${kick} })`);
+    await f.until(`document.getElementById('fxEditor').hidden && ${fxLayout} === 'compact' && ${active('#viewMixer')}`, "removing the selected strip closes FX and returns focus to the view switch");
+    is(await f.eval(`getComputedStyle(document.getElementById('mixer')).visibility`), "visible", "mixer uncovered after removal");
+  });
+  await step("Arrange FX launch: expand in place, restore on view switch, return to its FX button", async () => {
+    await load("tracks=3", 1600, 900);
+    await f.click("#modeTake");
+    await f.until(`!document.getElementById('viewArrange').disabled`, "a take for Arrange");
+    await f.click("#viewArrange");
+    const launch = ".ahead.master .fxb";
+    await f.until(`document.querySelector('${launch}')`, "master header FX button");
+    await f.eval(`(document.querySelector('${launch}').focus(), document.activeElement.click())`);
+    await f.until(`breadmix.fx.sel?.t === 'master' && document.activeElement.closest('#fxEditor')`, "launch from Arrange");
+    const compact = await rect("#fxEditor"), arrange = await rect("#arrange");
+    ok(arrange.bottom <= compact.top, "compact editor sits below Arrange");
+    await f.click(fxExpand);
+    is((await rect("#fxEditor")).top, arrange.top, "expanded editor takes only the Arrange workspace");
+    ok(await f.eval(`document.getElementById('mixer').hidden && getComputedStyle(document.getElementById('arrange')).visibility === 'hidden'`), "no switch to Mixer on expand");
+    await f.click("#viewMixer");
+    await f.until(`${fxLayout} === 'compact' && !document.getElementById('mixer').hidden`, "changing views reveals Mixer");
+    is(await f.eval(`breadmix.fx.sel`), {t: "master", id: 0, slot: 0}, "same selection after the view switch");
+    await f.click("#viewArrange");
+    await f.click(fxExpand);
+    await f.key("Escape");
+    await f.key("Escape");
+    ok(await f.eval(`document.getElementById('fxEditor').hidden && ${active(launch)}`), "focus restored to Arrange FX button");
+    await f.click("#viewMixer");
   });
   await step("inserts on a phone: expanded rows, touch knobs, back to the mixer to add", async () => {
     await load("tracks=8", 360, 640);
@@ -1112,8 +1215,8 @@ try {
     await f.click(`${kickSlot(1)} .fxopen`, { type: "touch" });
     await f.until(`!document.getElementById("fxEditor").hidden && !!document.querySelector('${knob("lc_q")}')`, "the filter");
     await sleep(200);
-    const ed = await rect("#fxEditor"), bar = await rect("#bar");
-    ok(Math.abs(ed.top - bar.bottom) <= 1 && ed.bottom === 640 && ed.left === 0 && ed.right === 360, `over the mixer: ${JSON.stringify(ed)}`);
+    const ed = await rect("#fxEditor"), seek = await rect("#seek");
+    ok(Math.abs(ed.top - seek.bottom) <= 1 && ed.bottom === 640 && ed.left === 0 && ed.right === 360, `over the mixer: ${JSON.stringify(ed)}`);
     ok(await f.eval(`document.querySelector("#fxEditor .dback").offsetWidth > 0 && document.querySelector("#fxEditor .fxclose").offsetWidth === 0 && !!document.querySelector("#fxEditor .master-view")`), "a way back, the narrow layout");
     is(await f.eval("document.documentElement.scrollWidth"), 360, "page width");
     await f.shot(join(shots, "insert-phone.png"));
@@ -1166,7 +1269,7 @@ try {
       await f.click(last, { type: "touch" });
       await f.until(`breadmix.fx.type === "resonator" && document.querySelector("#fxEditor .fxhead > .fxpower + .fxtitle")?.textContent === "Resonator"`);
       await f.click("#fxEditor .dback", { type: "touch" });
-      await f.eval(`document.querySelector("${first}").focus(); document.activeElement.click();`);
+      await f.eval(`(document.querySelector("${first}").focus(), document.activeElement.click())`);
       await f.until(`breadmix.fx.type === "filter" && document.getElementById("fxEditor").contains(document.activeElement)`);
       await f.click("#fxEditor .dback", { type: "touch" });
       is(await f.eval(chain), before, "switching preserved the entire chain");
@@ -1183,13 +1286,39 @@ try {
     await f.click(`${slot("#master", 2)} .fxopen`);
     await f.until(`document.querySelector("#fxEditor .fxtitle")?.textContent === "Limiter"`, "the master's limiter");
     await sleep(200);
-    const ed = await rect("#fxEditor"), bar = await rect("#bar");
-    ok(Math.abs(ed.top - bar.bottom) <= 1 && ed.bottom === 520, `over the mixer: ${JSON.stringify(ed)}`);
+    const ed = await rect("#fxEditor"), seek = await rect("#seek");
+    ok(Math.abs(ed.top - seek.bottom) <= 1 && ed.bottom === 520, `over the mixer: ${JSON.stringify(ed)}`);
     const k = await rect(`${knob("ceil")} svg.knob`);
     ok(k.top >= ed.top && k.bottom <= 520, `the ceiling knob in sight: ${JSON.stringify(k)}`);
     await f.shot(join(shots, "insert-short.png"));
     await f.key("Escape");
     await f.until(`document.getElementById("fxEditor").hidden`);
+  });
+  await step("global history outside a session, with native text shortcuts left alone", async () => {
+    await load("session=0&tracks=3", 360, 640);
+    const [bar, history] = await Promise.all([rect("#bar"), rect("#historyBox")]);
+    ok(history.right <= bar.right && history.bottom <= bar.bottom, "both controls are in reach on a phone");
+    const gain = "breadmix.store.value('master:0:gain')";
+    await f.eval(`breadmix.client.set('master:0:gain', -12)`);
+    await f.until(`!document.querySelector('#bar #sUndo').disabled`);
+    const untouched = await f.eval(`(() => {
+      const input = document.createElement('input'), text = document.createElement('div');
+      text.contentEditable = 'true'; document.body.append(input, text);
+      const unaffected = [input, text].every(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'z', metaKey: true, bubbles: true, cancelable: true
+      })));
+      input.remove(); text.remove(); return unaffected;
+    })()`);
+    ok(untouched, "text controls keep browser undo");
+    is(await f.eval(gain), -12);
+    await f.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'z', metaKey: true, bubbles: true, cancelable: true
+    }))`);
+    await f.until(`${gain} === 0 && !document.querySelector('#bar #sRedo').disabled`);
+    await f.eval(`document.body.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'y', ctrlKey: true, bubbles: true, cancelable: true
+    }))`);
+    await f.until(`${gain} === -12`);
   });
   await step("Contour EQ: graph drag, band bypass and independent audition modes", async () => {
     await load("tracks=3", 1366,768);
@@ -1201,8 +1330,9 @@ try {
     await f.until(`${values}[0] === 1 && ${values}[2] > 650 && ${values}[3] > 0`, "graph sets frequency and gain");
     const band = await f.eval(`${values}.slice(0,6)`);
     const center = await f.point('.eq-well canvas'), node = [center[0]+50,center[1]-24];
-    await f.click('.eq-undo'); await f.until(`${values}[0] === 0`, "creating and dragging was one gesture");
-    await f.click('.eq-redo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}'`);
+    ok(await f.eval(`!document.querySelector('.eq-undo, .eq-redo')`), "no EQ-only history controls");
+    await f.click('#sUndo'); await f.until(`${values}[0] === 0`, "creating and dragging was one gesture");
+    await f.click('#sRedo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}'`);
     await f.click(node,{count:2}); await f.until(`${values}[1] === 0`, "double-click bypasses rather than deleting");
     await f.click(node,{type:"touch"}); await f.until(`${values}[1] === 1`, "touch toggles back");
     await f.key("Delete"); await f.until(`${values}[0] === 0`, "Delete removes the focused point");
@@ -1211,7 +1341,7 @@ try {
     await shortcut(true); await f.until(`${values}[0] === 0`, "Ctrl-Shift-Z redoes deletion");
     await shortcut(false); await f.until(`${values}[0] === 1`);
     await f.drag(node,-30,14); await f.until(`${values}[2] < ${band[2]} && ${values}[3] < ${band[3]}`);
-    await f.click('.eq-undo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}'`,"undo both axes at once");
+    await f.click('#sUndo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}'`,"undo both axes at once");
     await f.click('.eq-add'); await f.until(`${values}[6] === 1`);
     await f.click('.eq-tab');
     const buttons = '.eq-band:not([hidden]) .eq-actions button';

@@ -23,6 +23,7 @@ export class Store {
     this.hello = null;
     this.fx = new Map();               // type -> the effect's descriptor (fx.js), from hello.fx
     this.state = null;
+    this.history = { canUndo: false, canRedo: false };
     this.values = new Map();
     this.mode = "live";                // or "take", whose values the controls show: set by modes.js
     this.takeValues = new Map();       // key -> number, of the selected take
@@ -67,7 +68,19 @@ export class Store {
   }
 
   // A new connection: nothing from the old one is in flight any more.
-  reset() { this.conflicts.clear(); }
+  reset() {
+    this.conflicts.clear();
+    this.history = { canUndo: false, canRedo: false };
+  }
+
+  #history(m) {
+    const canUndo = m.canUndo ?? m.history?.canUndo ?? m.session?.canUndo ?? m.session?.undo ?? m.undo;
+    const canRedo = m.canRedo ?? m.history?.canRedo ?? m.session?.canRedo ?? m.session?.redo ?? m.redo;
+    this.history = {
+      canUndo: canUndo === undefined ? this.history.canUndo : canUndo === true,
+      canRedo: canRedo === undefined ? this.history.canRedo : canRedo === true,
+    };
+  }
 
   // Applies one message of the daemon.  Returns what changed:
   //   { kind: op, keys: [...] changed parameters, lost: true if a message seems to be missing }
@@ -93,10 +106,11 @@ export class Store {
         for (const key of this.conflicts) if (key[0] !== "@" && !next.has(key)) this.conflicts.delete(key);
         this.values = next;
         this.state = m;
+        this.#history(m);
         break;
       }
-      case "session_history":
-        if (this.state) Object.assign(this.state.session, { undo: m.undo, redo: m.redo });
+      case "session_history": case "history":
+        this.#history(m);
         break;
       case "param": {
         const key = paramKey(m), old = this.values.get(key), v = Number(m.v);
@@ -154,9 +168,12 @@ export class Store {
 
   track(id) { return this.state?.tracks.find((t) => t.id === id); }
   bus(id) { return this.state?.buses.find((b) => b.id === id); }
-  strip(t, id) { return t === "master" ? this.state?.master : t === "track" ? this.track(id) : this.bus(id); }
+  strip(t, id, state = this.state) {
+    return t === "master" ? state?.master : (t === "track" ? state?.tracks : state?.buses)?.find((s) => s.id === id);
+  }
   // An insert slot: { type, bypass, params } or null for an empty one (or no such strip).
-  insert(t, id, slot) { const x = slotsOf(this.strip(t, id))[slot]; return slotType(x) ? x : null; }
+  insert(t, id, slot, state) { const x = slotsOf(this.strip(t, id, state))[slot]; return slotType(x) ? x : null; }
+  slotInstance(t, id, slot) { const x = this.insert(t, id, slot); return x ? x.instance : 0; }
 
   stripName(m) {
     if (m.t === "master") return "Master";

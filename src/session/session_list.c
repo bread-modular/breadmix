@@ -230,6 +230,17 @@ int bm_session_list_takes(const char *session_dir, bm_take_entry *out, int max)
     return list_finish(&l, rc, out, max);
 }
 
+bool bm_session_take_uuid(const char *take_dir, char out[33])
+{
+    bm_json *v = read_json(take_dir, "take.json");
+    const char *id = bm_json_str(bm_json_get(v, "uuid"), "");
+    const bool ok = strlen(id) == 32 && strspn(id, "0123456789abcdefABCDEF") == 32;
+    if (ok) memcpy(out, id, 33);
+    else out[0] = '\0';
+    bm_json_free(v);
+    return ok;
+}
+
 int bm_session_take_tracks(const char *take_dir, uint32_t *ids, int max)
 {
     bm_json *v = read_json(take_dir, "take.json");

@@ -1,6 +1,8 @@
 // The exact settled response of src/fx/contour.c. In normalized analog
 // coordinates, LP = 1/D, BP = jw/D and D = 1-w²+jkw (bilinear warp).
 export const COLORS = ["#ba816d", "#699eae", "#9e88b7", "#859f78", "#b57e97"];
+export const GAIN_SPANS = [12,18,24,36,48,72,96,144,192,240];
+const limitGain = db => Math.min(30,Math.max(-30,db));
 export const hasGain = type => type >= 1 && type <= 3;
 export const defaultType = (hz, db) => hz < 80 ? (db < -8 ? 4 : 2) : hz > 6000 ? (db < -8 ? 5 : 3) : 1;
 export function response(b, fs) {
@@ -21,12 +23,14 @@ export function response(b, fs) {
   };
 }
 
-export function axes(w, h, fs, span = 12) {
+export function axes(w, h, fs, span = GAIN_SPANS[0]) {
   const left = 29, right = w-29, top = 14, bottom = h-21, maxHz = Math.min(20000, fs*0.45);
   const width = Math.max(1,right-left), height = Math.max(1,bottom-top), log = Math.log(maxHz/20);
-  return { left, right, top, bottom, maxHz, span, x: f => left+width*Math.log(f/20)/log,
+  const y = d => top + (1-d/span)*height/2;
+  return { left, right, top, bottom, height, maxHz, span, x: f => left+width*Math.log(f/20)/log,
     hz: x => 20*Math.exp(Math.min(1,Math.max(0,(x-left)/width))*log),
-    y: d => top + (1-d/span)*height/2, gain: y => Math.min(30,Math.max(-30,span*(1-2*(y-top)/height))),
+    y, gain: py => limitGain(span*(1-2*(py-top)/height)),
+    handleY: d => y(Math.min(span,Math.max(-span,d))),
     level: d => bottom-height*Math.min(1, Math.max(0,(d+96)/96)) };
 }
 
@@ -105,18 +109,21 @@ export function responseModel(bands, selected, listen, fs, bypass, steps) {
   }
   // Don't zoom out to fit the infinite attenuation of a notch or a pass filter.
   for (let k=0;k<sum.length;k++) extent = Math.max(extent,sum[k],Math.min(-sum[k],-gainSum[k]));
-  const span = [12,18,24,36,48,72,96,144,192].find(v => v >= extent*1.06) ?? 240;
+  const span = GAIN_SPANS.find(v => v >= extent*1.06) ?? GAIN_SPANS.at(-1);
   return {fraction,sum,highlight,highlightActive,accent,focus,span};
 }
 
-// Near a plot edge, open the range progressively. Base the entire gesture on
-// its starting scale, not yesterday's pointermove (which would feed back).
-export function dragGain(base, fraction, startFraction = 0) {
-  const u = Math.min(1,Math.abs(fraction));
-  const knee = Math.min(1,Math.max(.76,Math.abs(startFraction)));
-  const extra = knee < 1 ? Math.max(0,(u-knee)/(1-knee))*Math.max(0,30-base) : 0;
-  const span = base + (u ? extra/u : 0);
-  return {span, db: Math.sign(fraction)*Math.min(30,u*span)};
+// Anchor the gain and pixels-to-dB mapping at pointerdown. Redrawing at a
+// different span must not change the gain for the same pointer coordinates.
+// In Auto, the outer part of the starting plot lets narrow views reach ±30 dB.
+export function dragGain(base, start, delta, auto = true) {
+  let db = start + delta*base;
+  if (auto && base < 30) {
+    const sign = Math.sign(db), edge = Math.min(1,Math.abs(db)/base);
+    const knee = Math.max(.76,sign*start/base);
+    if (edge > knee) db += sign*(30-base)*(edge-knee)/(1-knee);
+  }
+  return limitGain(db);
 }
 
 export function drawPlot(canvas, bands, selected, fs, meter, display, palette, model, span) {
@@ -133,7 +140,7 @@ export function drawPlot(canvas, bands, selected, fs, meter, display, palette, m
   }
   ctx.textAlign = "right";
   const maxTicks = h > 155 ? 3 : 2;
-  const tick = [3,6,12,18,24,36,48,72,96,120].find(v => v >= span/maxTicks);
+  const tick = [3,6,12,18,24,36,48,72,96,120].find(v => v >= span/maxTicks && span%v === 0) ?? span;
   const ticks = Math.floor(span/tick);
   for (let i=-ticks;i<=ticks;i++) {
     const db = i*tick, y = a.y(db); line(a.left,y,a.right,y,db ? "#292925" : "#575449");
@@ -193,7 +200,7 @@ export function drawPlot(canvas, bands, selected, fs, meter, display, palette, m
   bands.forEach((b,i) => {
     if (!b.type) return;
     const color = focus && i !== focus.target ? muted : COLORS[i];
-    const x = a.x(Math.min(b.freq,a.maxHz)), y = a.y(hasGain(b.type) ? b.gain : 0);
+    const x = a.x(Math.min(b.freq,a.maxHz)), y = a.handleY(hasGain(b.type) ? b.gain : 0);
     ctx.beginPath(); ctx.arc(x,y,9,0,2*Math.PI); ctx.fillStyle = b.on ? color : "#353531"; ctx.fill();
     ctx.strokeStyle = b.on ? "#201f22" : color; ctx.lineWidth = 1.7; ctx.stroke();
     if (i === selected || i === focus?.target) { ctx.beginPath(); ctx.arc(x,y,11.5,0,2*Math.PI); ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke(); }

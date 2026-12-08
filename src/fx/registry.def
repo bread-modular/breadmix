@@ -1,0 +1,9 @@
+/* Built-in insert modules, in existing chooser order. Append new types. */
+FX_MODULE(filter)
+FX_MODULE(limiter)
+FX_MODULE(multiband)
+FX_MODULE(compressor)
+FX_MODULE(glue)
+FX_MODULE(delayverb)
+FX_MODULE(resonator)
+FX_MODULE(contour)

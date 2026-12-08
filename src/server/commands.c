@@ -243,25 +243,45 @@ static int get_target_value(cmd *k, float *value)
     return BM_OK;
 }
 
+/* Gestures are opaque, exact string tokens for one connection's drag. */
+static int get_gesture(cmd *k, const char **out)
+{
+    const bm_json *v = bm_json_get(k->msg, "gesture");
+    *out = NULL;
+    if (!v) return BM_OK;
+    const char *text = bm_json_str(v, NULL);
+    if (!text || !*text || strlen(text) > BM_APP_GESTURE_MAX)
+        return explain(k, CMD_BAD_REQUEST, "\"gesture\" must be a nonempty string of at most %u bytes",
+                       BM_APP_GESTURE_MAX);
+    *out = text;
+    return BM_OK;
+}
+
 static int cmd_param(cmd *k)
 {
     float value;
     int rc = get_target_value(k, &value);
     if (rc != BM_OK) return rc;
-    int64_t gesture = 0;
-    if (bm_json_get(k->msg, "gesture")) {
-        rc = get_int(k, k->msg, "gesture", 1, UINT32_MAX, &gesture);
+    const uint32_t client = k->c->id | (k->clamped ? BM_APP_CLIENT_CLAMPED : 0);
+    if (bm_json_typeof(bm_json_get(k->msg, "gesture")) == BM_JSON_NUMBER) {
+        int64_t old_gesture;
+        rc = get_int(k, k->msg, "gesture", 1, UINT32_MAX, &old_gesture);
         if (rc != BM_OK) return rc;
+        rc = bm_app_set_param_gesture(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
+                                      BM_ORIGIN_UI, client, (uint32_t)old_gesture);
+    } else {
+        const char *gesture;
+        rc = get_gesture(k, &gesture);
+        if (rc != BM_OK) return rc;
+        rc = bm_app_set_param_edit(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
+                                   BM_ORIGIN_UI, client, gesture);
     }
-    rc = bm_app_set_param_gesture(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
-                                 BM_ORIGIN_UI, k->c->id | (k->clamped ? BM_CLIENT_CLAMPED : 0),
-                                 (uint32_t)gesture);
     return explain_target(k, rc);
 }
 
 /*
  * After a clamped value: the sender hears the real one.  Normally the event
- * does that (it carries BM_CLIENT_CLAMPED).  If the parameter already had
+ * does that (it carries BM_APP_CLIENT_CLAMPED).  If the parameter already had
  * the clamped value there was no change and no event; then tell it here.
  */
 static void after_clamped_param(cmd *k)
@@ -681,8 +701,19 @@ static int cmd_take_param(cmd *k)
     float value;
     int rc = get_target_value(k, &value);
     if (rc != BM_OK) return rc;
-    rc = bm_app_take_set_param(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
-                               k->c->id | (k->clamped ? BM_CLIENT_CLAMPED : 0));
+    const char *gesture;
+    rc = get_gesture(k, &gesture);
+    if (rc != BM_OK) return rc;
+    uint32_t instance = 0;
+    if (bm_json_get(k->msg, "take_instance")) {
+        int64_t n;
+        rc = get_int(k, k->msg, "take_instance", 1, UINT32_MAX, &n);
+        if (rc != BM_OK) return rc;
+        instance = (uint32_t)n;
+    }
+    rc = bm_app_take_set_param_bound(k->s->app, k->kind, k->strip_id, k->param, k->bus_id, value,
+                                     k->c->id | (k->clamped ? BM_APP_CLIENT_CLAMPED : 0), gesture, instance);
+    if (rc == BM_ERR_STALE_TARGET) return explain(k, rc, "the selected take changed");
     k->take_value = bm_param_clamp(k->param, value);
     k->take = true;
     return explain_take_edit(k, rc);
@@ -1098,6 +1129,24 @@ static int get_insert_slot(cmd *k, uint32_t *slot)
     return rc;
 }
 
+/* Only serialized server commands change slot occupancy. Check before the
+ * command writes, never against the replacement's type or a client's rev. */
+static int check_insert_instance(cmd *k, uint32_t slot, const char *member)
+{
+    if (!bm_json_get(k->msg, member)) return BM_OK;
+    int64_t expected;
+    const int rc = get_int(k, k->msg, member, 0, UINT32_MAX, &expected);
+    if (rc != BM_OK) return rc;
+    bm_app_get_model(k->s->app, k->s->model);
+    const bm_model *m = k->s->model;
+    const int i = k->kind == BM_STRIP_TRACK ? bm_model_find_track(m, k->strip_id) :
+                  k->kind == BM_STRIP_BUS ? bm_model_find_bus(m, k->strip_id) : 0;
+    const bm_fx_slot_model *in = i < 0 ? NULL : bm_model_insert_at(m, k->kind, (uint32_t)i, slot);
+    if (i < 0 || expected != (in ? in->instance : 0))
+        return explain(k, BM_ERR_STALE_TARGET, "the insert slot changed");
+    return BM_OK;
+}
+
 /* "track 3", "bus 1", "the master". */
 static const char *strip_words(const cmd *k, char *buf, size_t len)
 {
@@ -1168,6 +1217,8 @@ static int cmd_insert_set(cmd *k)
     int rc = get_insert_slot(k, &slot);
     if (rc == BM_OK) rc = get_str(k, k->msg, "type", &type);
     if (rc != BM_OK) return rc;
+    rc = check_insert_instance(k, slot, "instance");
+    if (rc != BM_OK) return rc;
     if (*type && (strlen(type) >= BM_ID_LEN || !bm_fx_find(type)))
         return explain(k, BM_ERR_INVALID, "there is no effect \"%.40s\"", type);
     rc = explain_insert(k, bm_app_insert_set(k->s->app, k->kind, k->strip_id, slot, type), slot,
@@ -1193,6 +1244,10 @@ static int cmd_insert_move(cmd *k)
     int rc = get_insert_slot(k, &slot);
     if (rc == BM_OK) rc = get_int(k, k->msg, "to", 0, BM_MAX_INSERTS - 1, &to);
     if (rc != BM_OK) return rc;
+    rc = check_insert_instance(k, slot, "instance");
+    if (rc != BM_OK) return rc;
+    rc = check_insert_instance(k, (uint32_t)to, "to_instance");
+    if (rc != BM_OK) return rc;
     rc = bm_app_insert_move(k->s->app, k->kind, k->strip_id, slot, (uint32_t)to);
     if (rc == BM_ERR_STATE) return explain(k, rc, "stop transport before moving inserts");
     if (rc == BM_OK) k->then = THEN_STATE_ALL;
@@ -1203,6 +1258,8 @@ static int cmd_insert_bypass(cmd *k)
 {
     uint32_t slot;
     int rc = get_insert_slot(k, &slot);
+    if (rc != BM_OK) return rc;
+    rc = check_insert_instance(k, slot, "instance");
     if (rc != BM_OK) return rc;
     const bm_json *v = bm_json_get(k->msg, "bypass");
     if (bm_json_typeof(v) != BM_JSON_BOOL)
@@ -1222,14 +1279,20 @@ static int cmd_insert_param(cmd *k)
     if (rc == BM_OK) rc = get_int(k, k->msg, "param", 0, UINT32_MAX, &param);
     if (rc == BM_ERR_INVALID) rc = explain(k, rc, "\"param\" is the number of a parameter, from 0");
     if (rc != BM_OK) return rc;
+    rc = check_insert_instance(k, slot, "instance");
+    if (rc != BM_OK) return rc;
     const bm_json *v = bm_json_get(k->msg, "value");
     if (bm_json_typeof(v) != BM_JSON_NUMBER)
         return explain(k, CMD_BAD_REQUEST, v ? "\"value\" must be a number" : "\"value\" is missing");
     /* Into what a float can hold; bm_app limits it to the parameter's range. */
     const double want = bm_json_num(v, 0.0);
     const float value = (float)(want < -1e30 ? -1e30 : want > 1e30 ? 1e30 : want);
-    rc = explain_insert(k, bm_app_insert_param(k->s->app, k->kind, k->strip_id, slot,
-                                               (uint32_t)param, value), slot, param);
+    const char *gesture;
+    rc = get_gesture(k, &gesture);
+    if (rc != BM_OK) return rc;
+    rc = explain_insert(k, bm_app_insert_param_edit(k->s->app, k->kind, k->strip_id, slot,
+                                                    (uint32_t)param, value, k->c->id, gesture),
+                        slot, param);
     if (rc == BM_OK) k->then = THEN_STATE_ALL;
     return rc;
 }
@@ -1240,6 +1303,8 @@ static int cmd_insert_sidechain(cmd *k)
 {
     uint32_t slot;
     int rc = get_insert_slot(k, &slot);
+    if (rc != BM_OK) return rc;
+    rc = check_insert_instance(k, slot, "instance");
     if (rc != BM_OK) return rc;
     const bm_json *v = bm_json_get(k->msg, "on");
     if (bm_json_typeof(v) != BM_JSON_BOOL)

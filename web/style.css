@@ -28,6 +28,7 @@ button:disabled, select:disabled, input:disabled { opacity: 0.4; cursor: default
 #app { height: 100vh; height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); }
 body.side-open:not(.drawer) #app { grid-template-columns: minmax(0, 1fr) var(--side-w); }
 #main { min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+#work { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; position: relative; isolation: isolate; }
 
 /* ---- shared pieces */
 .btn { background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; height: 30px; padding: 0 10px; cursor: pointer; white-space: nowrap; text-align: center; }
@@ -85,6 +86,21 @@ body.side-open:not(.drawer) #app { grid-template-columns: minmax(0, 1fr) var(--s
 
 #recTag { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: #fff; background: var(--critical); border-radius: 3px; padding: 3px 7px; white-space: nowrap; flex: 0 0 auto; }
 @keyframes pulse { 50% { opacity: 0.35; } }
+/* Keep both history buttons and transport in reach on a phone. The compact FX
+   editor uses the same --bar-h so it starts below both rows. */
+@media (max-width: 560px) {
+  #main { --bar-h: 72px; }
+  #bar { display: grid; grid-template-columns: auto auto 1fr auto; grid-template-rows: 1fr 1fr; gap: 0 4px; }
+  #controlsBox { grid-area: 1 / 1 / 2 / -1; padding-right: 46px; gap: 4px; }
+  #time, #timeInput { width: 78px; }
+  #menu { grid-area: 1 / 4; justify-self: end; }
+  #modeSeg { grid-area: 2 / 1; }
+  #viewSeg { grid-area: 2 / 2; }
+  #historyBox { grid-area: 2 / 4; }
+  #bar > .bsp { display: none; }
+}
+@media (max-width: 560px) and (pointer: coarse) { #main { --bar-h: 90px; } }
+
 body.recording #bar { background: color-mix(in srgb, var(--critical) 30%, var(--surface-1)); border-bottom-color: var(--critical); }
 body.recording #main::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--critical); pointer-events: none; z-index: 9; }
 body.recording #take, body.recording #auto, body.recording #toStart { display: none; }
@@ -364,12 +380,17 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 /* ---- the insert editor (inserts.js): under the mixer, as the 32bit Master's effect panel */
 :root { --fx-h: clamp(240px, 38vh, 400px); --fx-px: max(235px, min(var(--fx-h), calc(100dvh - 300px))); }
 #fxEditor { position: relative; flex: 0 0 var(--fx-px); height: var(--fx-px); min-height: 0; margin: 0 12px 10px; background: var(--surface-1); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; overflow: hidden; }
+/* Keep the covered view laid out at its compact size so its scroll position survives. */
+#work:has(#fxEditor[data-layout="expanded"]:not([hidden]))::after { content: ""; flex: 0 0 calc(var(--fx-px) + 10px); }
+#work:has(#fxEditor:not([hidden], [data-layout="compact"])) :is(#mixer, #arrange) { visibility: hidden; }
+#fxEditor:is([data-layout="expanded"], [data-layout="overlay"]) { position: absolute; inset: 0; height: auto; }
+#fxEditor[data-layout="overlay"] { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
 #fxEditor:focus { box-shadow: none; }
 #fxEditor[inert] { opacity: 0.5; }
 .fxgrip { position: absolute; left: 0; right: 0; top: 0; height: 6px; cursor: ns-resize; touch-action: none; z-index: 2; }
 .fxgrip:hover, .fxgrip:focus-visible { box-shadow: inset 0 2px 0 var(--accent-dim); }
 .fxhead { display: flex; align-items: center; gap: 6px 12px; padding: 5px 8px 5px 12px; min-height: 38px; border-bottom: 1px solid var(--line); flex: 0 0 auto; min-width: 0; }
-.dback { display: none; }
+.dback { width: 34px; padding: 0; }
 .fxtitle { min-width: 0; margin: 0; color: var(--text-primary); font-size: 14px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
 .fxacts { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .fxpower { flex: 0 0 auto; }
@@ -380,7 +401,7 @@ body.recording #arrLine::before { border-top-color: var(--critical); }
 .fxslot.keyed::after { content: "SC"; position: absolute; right: 4px; top: 50%; transform: translateY(-50%); font-size: 8px; font-weight: 700; letter-spacing: 0.04em; color: var(--accent); pointer-events: none; }
 .mini.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .mini.danger:hover:enabled { background: var(--critical); border-color: var(--critical); color: #fff; }
-.fxclose { width: 24px; padding: 0; flex: 0 0 auto; }
+.fxclose, .fxexpand { width: 24px; padding: 0; flex: 0 0 auto; }
 /* Only the active settings page takes space. Wide panels pin the plots alongside it. */
 .fxed .dbody { flex: 1 1 0; min-height: 0; min-width: 0; display: flex; padding: 8px 10px; }
 .fxstage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 32%); gap: 8px; flex: 1; min-width: 0; min-height: 0; }
@@ -481,9 +502,9 @@ svg text { font-family: inherit; }
 .fxpick.cur:disabled { opacity: 0.6; }
 .fxpicks.busy { opacity: 0.6; cursor: progress; }
 /* the learn bar and the toasts sit above the editor */
-body.fxed-open #learnBar { bottom: calc(var(--fx-px) + 28px); }
-body.fxed-open #toasts { bottom: calc(var(--fx-px) + 24px); }
-body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) + 76px); }
+body.fxed-open:has(#fxEditor[data-layout="compact"]) #learnBar { bottom: calc(var(--fx-px) + 28px); }
+body.fxed-open:has(#fxEditor[data-layout="compact"]) #toasts { bottom: calc(var(--fx-px) + 24px); }
+body.fxed-open:has(#fxEditor[data-layout="compact"]):has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) + 76px); }
 /* Keep the editor actions comfortably tappable on phones. */
 @media (max-width: 760px), (max-height: 560px) {
   .fxhead { gap: 4px 7px; padding: 5px 8px; }
@@ -534,7 +555,9 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
 .eq-legend .eq-sum::before { background:var(--eq-sum); }
 .eq-legend .eq-post::before { background:var(--level); }
 .eq-footer { display:flex; flex-wrap:wrap; align-items:center; gap:3px 9px; padding:3px 7px; border-top:1px solid var(--grid); }
-.eq-footer .eq-display { width:auto; height:23px; font-size:11px; }
+.eq-footer .vsel { width:auto; height:23px; font-size:11px; }
+.eq-range { display:flex; align-items:center; gap:5px; color:var(--text-secondary); font-size:10px; }
+.eq-range select:focus-visible { outline:1px solid var(--accent); outline-offset:1px; }
 .eq-inspector { border-top:3px solid var(--band,var(--line)); }
 .eq-tabs .eq-tab { border-top:3px solid var(--band); }
 .eq-tabs .eq-tab.on { border-top-color:color-mix(in srgb,var(--band) 85%,white); }
@@ -731,15 +754,6 @@ dialog::backdrop { background: #0009; }
 @media (max-width: 860px) { #toStart { display: none; } #recTag { font-size: 0; padding: 0; } #take { flex-basis: 96px; width: 96px; } }
 @media (max-width: 560px) { #takeBarHint { visibility: hidden; } #take, #mockTag { display: none; } }
 @media (max-height: 640px) { .strip { min-height: 300px; } #mixer { overflow-y: auto; } }
-/* a phone, a short window: the insert editor covers the mixer under the bar, with a way back */
-@media (max-width: 760px), (max-height: 560px) {
-  #fxEditor { position: absolute; left: 0; right: 0; top: var(--bar-h); bottom: 0; height: auto; margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; z-index: 11; }
-  .dback { display: inline-flex; width: 34px; padding: 0; }
-  .fxclose, .fxgrip { display: none; }
-  body.fxed-open #learnBar { bottom: 18px; }
-  body.fxed-open #toasts, body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: 14px; }
-}
-
 /* ---- fingers */
 @media (pointer: coarse) {
   :root { --bar-h: 46px; }

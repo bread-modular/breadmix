@@ -288,7 +288,7 @@ every meter frame.
 
 ```json
 {"op":"transport","state":"playing","frame":480000,
- "take":4,"length":13824000,"recording_take":0,
+ "take":4,"take_instance":7,"length":13824000,"recording_take":0,
  "sample_rate":48000,"automation":true,
  "muted_lanes":[{"t":"track","id":3,"p":"gain"}],
  "take_start":41472000,"timeline_end":55296000,
@@ -302,6 +302,9 @@ every meter frame.
   playing: where this play started (the running position is
   `transport_frame` of the meter frames, section 6).
 - `take`: the selected take's number, `0` = none (LIVE); `length` its frames.
+- `take_instance`: the selected mix lifetime (nonzero uint32; `0` in Live or
+  while recording). Leaving and returning to the same take gives a new
+  instance. Seeking within it does not. This is not persisted.
 - `recording_take`: the number of the take being recorded, else `0`.
 - `automation`: whether a take is heard with its automation (4.3). Off, it
   also keeps MIDI controllers from moving the mixer in LIVE (4.3).
@@ -625,7 +628,7 @@ settings fails, the old settings are restored and the engine runs on.
 | `lane.mute` | `t`, `id`, `p`, `bus`? (as `param`; `p` one of `gain`, `pan`, `mute`, `solo`, `send`), `v` (boolean, or 0 / 1) | `bm_app_lane_mute` | `transport` |
 | `lanes.unmute` | — | `bm_app_lanes_unmute` | `transport` |
 | `take.select` | `take` | `bm_app_take_select` | `transport`, `take_mix` |
-| `take.param` | `t`, `id`, `p`, `bus`?, `v` (as `param`) | `bm_app_take_set_param` | `take_param` (to the others) |
+| `take.param` | `t`, `id`, `p`, `bus`?, `v` (as `param`), `take_instance`? | `bm_app_take_set_param` | `take_param` (to the others) |
 | `take.reset` | `t`, `id`, `p`, `bus`? of one edit; nothing = all of them | `bm_app_take_reset_param`, `bm_app_take_reset` | `take_param` / `take_mix` |
 | `takes.get` | — | `bm_session_list_takes` | `takes` (to the asking client) |
 | `take.export_midi` | `take` | `bm_app_take_export_mid` | — |
@@ -646,6 +649,10 @@ members, or one that is not a boolean).
 `take.param` edits the mix of the selected take (4.11), at any time but
 while recording (`state`). It never touches the live mixer, and no MIDI
 controller edits a take. A playing take is heard with the change at once.
+Clients should copy the transport's nonzero `take_instance` at the start of an
+edit and send it with every move, including the final one. If it no longer
+matches, the daemon returns `stale_target` without applying the edit. Omitting
+it retains the legacy behavior of writing to whichever take is selected.
 `invalid` for a parameter the log does not hold. `take.reset` takes an edit
 back; the take is then as recorded there (`not_found`: it was not edited).
 The edits are in the take's directory (SESSION_FORMAT 7.1), written
@@ -799,14 +806,34 @@ at take start/stop, on close or switch, and on shutdown. Opening the current
 path again flushes pending changes before reloading, so reopening does not
 revert edits. Close and open return an error if the pending session save fails.
 
-Session undo/redo is shared across clients, only while the transport is idle.
-History holds the last 128 mixer, structure, mapping and audio settings edits
-for the active session, is not stored on disk, and does not affect take files.
-New edits after an undo discard the redo branch. `state.session` includes
-`undo` and `redo` booleans; the daemon also broadcasts
-`{"op":"session_history","undo":true,"redo":false}` as they change.
-Consecutive continuous `param` moves can share a nonzero `gesture` integer
-(1–4294967295) scoped to the sending client and target, so one drag is one edit.
+`session.undo` and `session.redo` step one daemon-wide, chronological journal
+shared by all clients, including when no session is open. The transport must
+be idle to step. The journal keeps up to 500 accepted edits: live mixer,
+strips/routing/groups, inserts/sidechains, MIDI mappings, audio settings,
+and take overrides, resets and cuts. Undo/redo can update a take other than
+the selected one without selecting it. `take.undo` and `take.redo` still step
+the named take's cut list for older clients; those actions are themselves
+edits in the global journal. Use the global commands for chronological undo.
+
+The journal is in memory and resets when the mixer is replaced by a session
+open/new/close. It does not track recording, transport, take selection,
+renames, deletion or exporting; it never copies audio. Deleting a take
+removes entries for that take, without affecting unrelated history. A new
+changed edit after undo discards the redo branch; no-ops and rejected commands
+do not discard it. `state.session` includes `undo` and `redo` booleans even
+when `open` is false. The daemon also broadcasts
+`{"op":"session_history","undo":true,"redo":false}` as availability changes.
+
+`param`, `take.param` and `insert_param` accept an optional `gesture` string
+(1–128 UTF-8 bytes). With `param` and `take.param`, consecutive changes to the
+same continuous parameter with the same token on the same connection form
+one edit; discrete changes form separate steps. With `insert_param`, the
+same token and connection group consecutive changes to the same insert slot,
+including changes to different parameters and to bool/enum parameters.
+This lets a Contour EQ placement or drag undo and redo all its fields at
+once. For all three commands, a different changed edit breaks the group,
+even if a previous token is reused. For compatibility, `param` also accepts
+its original nonzero integer token (1–4294967295).
 
 `session.clone` requires an open session and stopped transport. It writes a
 snapshot of the current mixer and settings (including pending autosave changes)
@@ -835,6 +862,17 @@ measuring round-trip time; the WebSocket's own ping keeps the connection
 alive.
 
 ### 5.9 Inserts
+
+Occupied slots in `state` include `instance`, a nonzero uint32 identifying the
+current occupancy at that address. Parameter, bypass and sidechain changes keep
+it; replacing, moving away and back, undoing a replacement or reopening a
+session gives a fresh instance. It is not written to the session file.
+
+All insert writes may specify `instance` (`0` means an empty slot); `insert_move`
+may also specify `to_instance` for its destination. A mismatch returns
+`stale_target` and does not mutate the rack. Send the instance observed when the
+edit began, not the one present when a pending value is sent. Omitting a guard
+preserves legacy writes addressed only by slot.
 
 #### Live dynamics meters
 

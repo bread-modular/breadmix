@@ -32,53 +32,57 @@
     <div class="seg" id="modeSeg" role="group" aria-label="Mode"><button id="modeLive" title="The mixer with the live inputs (T)">LIVE</button><button id="modeTake">TAKE</button></div>
     <div class="seg" id="viewSeg" role="group" aria-label="View"><button id="viewMixer" title="Mixer view (Tab)">MIXER</button><button id="viewArrange" title="Arrangement view: one take on a timeline (Tab)">ARRANGE</button></div>
     <span class="bsp"></span>
+    <div class="bgroup" id="historyBox" role="group" aria-label="Edit history">
+      <button class="bbtn ico" id="sUndo" aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z" title="Undo edit (Ctrl or Cmd + Z)" disabled><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3 2 7l4 4M2 7h8a3 3 0 0 1 0 6H8"/></svg></button>
+      <button class="bbtn ico" id="sRedo" aria-label="Redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y Meta+Y" title="Redo edit (Ctrl or Cmd + Shift + Z)" disabled><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3 4 4-4 4m4-4H6a3 3 0 0 0 0 6h2"/></svg></button>
+    </div>
     <span id="mockTag" hidden title="Test aid: no daemon, no audio. Everything on this page is invented.">MOCK</span>
     <button class="bbtn ico" id="menu" aria-label="Side panel" aria-controls="side" title="Session, audio, MIDI, status (click again to close)"><svg width="14" height="12" viewBox="0 0 14 12"><path d="M1 1h12M1 6h12M1 11h12"/></svg></button>
   </header>
   <div id="seek" class="off" role="slider" tabindex="0" aria-label="Position in the take"><div id="seekFill"></div><span id="seekTip" hidden></span></div>
   <div id="banner" role="alert" hidden></div>
   <div id="takeBar" hidden><b id="takeBarText"></b><span id="takeBarHint"></span><button class="mini" id="takeReset" title="Forget every change made to this take's mix: it sounds as it was recorded">BACK TO RECORDED</button></div>
-  <main id="mixer" inert>
-    <div id="tracks">
-      <div class="empty" id="empty" hidden>No tracks yet.<br>Add one, choose its input, arm it.</div>
-      <div id="trackAdders">
-        <button class="adder" id="addTrack" title="Add a track">+<span>Track</span></button>
-        <button class="adder" id="addGroup" title="Group tracks: they play through one strip with a bus's fader, mute, solo and inserts instead of going to the master">+<span>Group</span></button>
+  <div id="work">
+    <main id="mixer" inert>
+      <div id="tracks">
+        <div class="empty" id="empty" hidden>No tracks yet.<br>Add one, choose its input, arm it.</div>
+        <div id="trackAdders">
+          <button class="adder" id="addTrack" title="Add a track">+<span>Track</span></button>
+          <button class="adder" id="addGroup" title="Group tracks: they play through one strip with a bus's fader, mute, solo and inserts instead of going to the master">+<span>Group</span></button>
+        </div>
       </div>
-    </div>
-    <div id="buses"><button class="adder" id="addBus" title="Add a bus: every track gets a send to it">+<span>Bus</span></button></div>
-    <div id="master"></div>
-  </main>
-  <section id="arrange" aria-label="Arrangement" hidden>
-    <div id="arrTools">
-      <select class="vsel" id="take" aria-label="Take" title="The take that is shown and played"></select>
-      <button class="mini" id="arrExport" type="button" aria-haspopup="dialog" disabled>Export Audio&hellip;</button>
-      <button class="mini" id="takeDel" title="Delete this take from the disk">DELETE TAKE&hellip;</button>
-      <span class="arrsep"></span>
-      <button class="mini" id="arrDel" disabled title="Delete what is selected (Delete).  Click a clip or a track's header, or drag over the lanes">DELETE</button>
-      <button class="mini" id="arrUndo" disabled title="Undo the last deletion in this take (Ctrl + Z)">UNDO</button>
-      <button class="mini" id="arrRedo" disabled title="Redo (Ctrl + Shift + Z)">REDO</button>
-      <span class="arrsep"></span>
-      <button class="mini" id="arrFit" title="The whole take in sight (0)">FIT</button>
-      <button class="mini" id="arrOut" aria-label="Zoom out" title="Zoom out (&minus;; Ctrl + wheel)">&minus;</button>
-      <button class="mini" id="arrIn" aria-label="Zoom in" title="Zoom in (+; Ctrl + wheel)">+</button>
-      <span class="arrsep"></span>
-      <button class="mini tog" id="arrFollow" title="Turn the page with the playhead (F)">FOLLOW</button>
-      <button class="mini tog" id="arrLoop" title="Loop: play the brace at the top of the ruler over and over (L).  Drag there to draw it, drag it to move it, its ends to change it; Ctrl + L loops the selection">LOOP</button>
-      <button class="mini tog" id="arrAuto" title="Show or hide every strip's automation lanes (A)">AUTO LANES</button>
-      <span class="arrsep"></span>
-      <span class="arrcap">LANES</span>
-      <button class="mini" id="arrLess" aria-label="Lower lanes" title="Lower lanes (Alt + wheel)">&minus;</button>
-      <button class="mini" id="arrMore" aria-label="Higher lanes" title="Higher lanes (Alt + wheel)">+</button>
-      <span class="bsp"></span>
-      <span id="arrSpan"></span>
-    </div>
-    <div id="arrTop"><div id="arrCorner"></div><div id="arrRulerBox"><canvas id="arrRuler" tabindex="-1" aria-label="Time ruler"></canvas></div></div>
-    <div id="arrScroll"><div id="arrHeads"></div><div id="arrSide"><div id="arrView"><canvas id="arrCanvas"></canvas><div id="arrSel"></div><div id="arrNone" hidden></div><div id="arrMark" hidden></div><div id="arrLine" hidden></div></div></div></div>
-    <div id="arrFoot"><div id="arrFootPad"></div><div id="arrOver" title="The whole take: drag to scroll"><div id="arrOverWin"></div></div></div>
-  </section>
-  <!-- after both views: under the mixer, or under the arrangement (a header's FX) -->
-  <section id="fxEditor" class="fxed" role="region" tabindex="-1" hidden></section>
+      <div id="buses"><button class="adder" id="addBus" title="Add a bus: every track gets a send to it">+<span>Bus</span></button></div>
+      <div id="master"></div>
+    </main>
+    <section id="arrange" aria-label="Arrangement" hidden>
+      <div id="arrTools">
+        <select class="vsel" id="take" aria-label="Take" title="The take that is shown and played"></select>
+        <button class="mini" id="arrExport" type="button" aria-haspopup="dialog" disabled>Export Audio&hellip;</button>
+        <button class="mini" id="takeDel" title="Delete this take from the disk">DELETE TAKE&hellip;</button>
+        <span class="arrsep"></span>
+        <button class="mini" id="arrDel" disabled title="Delete what is selected (Delete).  Click a clip or a track's header, or drag over the lanes">DELETE</button>
+        <span class="arrsep"></span>
+        <button class="mini" id="arrFit" title="The whole take in sight (0)">FIT</button>
+        <button class="mini" id="arrOut" aria-label="Zoom out" title="Zoom out (&minus;; Ctrl + wheel)">&minus;</button>
+        <button class="mini" id="arrIn" aria-label="Zoom in" title="Zoom in (+; Ctrl + wheel)">+</button>
+        <span class="arrsep"></span>
+        <button class="mini tog" id="arrFollow" title="Turn the page with the playhead (F)">FOLLOW</button>
+        <button class="mini tog" id="arrLoop" title="Loop: play the brace at the top of the ruler over and over (L).  Drag there to draw it, drag it to move it, its ends to change it; Ctrl + L loops the selection">LOOP</button>
+        <button class="mini tog" id="arrAuto" title="Show or hide every strip's automation lanes (A)">AUTO LANES</button>
+        <span class="arrsep"></span>
+        <span class="arrcap">LANES</span>
+        <button class="mini" id="arrLess" aria-label="Lower lanes" title="Lower lanes (Alt + wheel)">&minus;</button>
+        <button class="mini" id="arrMore" aria-label="Higher lanes" title="Higher lanes (Alt + wheel)">+</button>
+        <span class="bsp"></span>
+        <span id="arrSpan"></span>
+      </div>
+      <div id="arrTop"><div id="arrCorner"></div><div id="arrRulerBox"><canvas id="arrRuler" tabindex="-1" aria-label="Time ruler"></canvas></div></div>
+      <div id="arrScroll"><div id="arrHeads"></div><div id="arrSide"><div id="arrView"><canvas id="arrCanvas"></canvas><div id="arrSel"></div><div id="arrNone" hidden></div><div id="arrMark" hidden></div><div id="arrLine" hidden></div></div></div></div>
+      <div id="arrFoot"><div id="arrFootPad"></div><div id="arrOver" title="The whole take: drag to scroll"><div id="arrOverWin"></div></div></div>
+    </section>
+    <!-- Shared by the mixer and Arrange; expansion is confined to this workspace. -->
+    <section id="fxEditor" class="fxed" role="region" tabindex="-1" hidden></section>
+  </div>
   <div id="learnBar" hidden><span class="dot"></span><span id="learnBarText"></span><button class="mini" id="learnBarClear" hidden></button><button class="mini" id="learnBarCancel" hidden>Cancel</button><button class="mini" id="learnBarDone">Done</button></div>
 </div>
 <div id="scrim"></div>
@@ -96,8 +100,6 @@
         <div class="sessacts">
           <button class="btn ico" id="sNew" aria-label="New session" title="New session&hellip;"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V6zM9 2v4h4M8 8v4M6 10h4"/></svg></button>
           <button class="btn ico" id="sOpen" aria-label="Open session" title="Open a session&hellip;"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3L8 4.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12z"/></svg></button>
-          <button class="btn ico" id="sUndo" aria-label="Undo session change" title="Undo session change (Ctrl or Cmd + Z in the mixer)" disabled><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3 2 7l4 4M2 7h8a4 4 0 0 1 0 8H8"/></svg></button>
-          <button class="btn ico" id="sRedo" aria-label="Redo session change" title="Redo session change (Ctrl or Cmd + Shift + Z in the mixer)" disabled><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3 4 4-4 4m4-4H6a4 4 0 0 0 0 8h2"/></svg></button>
           <button class="btn ico" id="sClone" aria-label="Clone session" title="Clone session&hellip;" disabled><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-1A1.5 1.5 0 0 0 9 3H4.5A1.5 1.5 0 0 0 3 4.5V9a1.5 1.5 0 0 0 1.5 1.5h1"/></svg></button>
           <button class="btn ico" id="sClose" aria-label="Close session" title="Close the session"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>
         </div>

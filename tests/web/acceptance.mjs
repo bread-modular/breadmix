@@ -172,6 +172,205 @@ try {
   w = new Watcher();
   await w.open();
 
+  await step("global toolbar and history broadcasts work without a session", async () => {
+    const key = "master:0:gain", original = await value(key);
+    const gain = original === -12 ? -6 : -12;
+    const undo = "document.querySelector('#bar #sUndo').disabled";
+    const redo = "document.querySelector('#bar #sRedo').disabled";
+    const liveGain = `breadmix.store.values.get(${JSON.stringify(key)})`;
+    const broadcast = (from, canUndo, canRedo) => w.until(() => w.msgs.slice(from).some(m =>
+      m.op === "session_history" && m.undo === canUndo && m.redo === canRedo), "native history availability broadcast");
+    ok(w.state.session.open === false && await S(`${undo} && ${redo}`), "fresh daemon has no open session or available history");
+    let from = w.msgs.length;
+    const reply = await w.call("param", { t: "master", p: "gain", v: gain });
+    ok(reply.op === "ack", JSON.stringify(reply));
+    await broadcast(from, true, false);
+    await f.until(`!${undo} && ${redo} && ${liveGain} === ${gain}`, "toolbar Undo enabled by a native edit");
+    from = w.msgs.length;
+    await f.click("#bar #sUndo");
+    await broadcast(from, false, true);
+    await f.until(`${undo} && !${redo} && ${liveGain} === ${original}`, "toolbar Undo restores the master gain");
+    from = w.msgs.length;
+    await f.click("#bar #sRedo");
+    await broadcast(from, true, false);
+    await f.until(`!${undo} && ${redo} && ${liveGain} === ${gain}`, "toolbar Redo reapplies the master gain");
+    await f.click("#bar #sUndo");
+    await f.until(`${liveGain} === ${original}`, "restore master gain for the rest of the suite");
+  });
+
+  const historyClick = async (action) => {
+    const selector = `#bar #s${action}`;
+    await f.until(`!document.querySelector('${selector}').disabled`, `${action} enabled`);
+    await f.click(selector);
+  };
+
+  await step("keyboard taps undo separately and a held key repeats as one native edit", async () => {
+    // Fader changes can be compact `param` broadcasts rather than full snapshots.
+    const gain = () => {
+      const last = w.msgs.findLast(m => m.op === "state" || (m.op === "param" && m.t === "master" && m.p === "gain"));
+      return last.op === "state" ? last.master.gain : last.v;
+    };
+    const initial = gain();
+    const slider = '#master .fader';
+    const focus = () => S(`document.querySelector('${slider}').focus()`);
+    await focus();
+    await f.key("ArrowDown", "ArrowDown");
+    await w.until(() => gain() < initial, "the taps to lower the native gain");
+    const settled = `breadmix.client.waiting.size === 0 && [...breadmix.client.out.values()].every(p => !p.dirty)`;
+    await f.until(settled, "both taps to settle");
+    const tapped = await value("master:0:gain");
+    await w.until(() => gain() === tapped, "the native gain after both taps");
+    await historyClick("Undo");
+    await w.until(() => gain() > tapped && gain() < initial, "one Undo to restore the first tap's value");
+    await historyClick("Undo");
+    await w.until(() => gain() === initial, "a second Undo to restore the gain before both taps");
+    await historyClick("Redo");
+    await w.until(() => gain() < initial && gain() > tapped, "one Redo to reapply the first tap");
+    await historyClick("Redo");
+    await w.until(() => gain() === tapped, "a second Redo to reapply the second tap");
+
+    await focus();
+    const arrow = "\uE015";
+    const key = (type) => ({ type, value: arrow });
+    const keys = actions => f.cmd("input.performActions", { context: f.ctx, actions: [{ type: "key", id: "k", actions }] });
+    await keys([key("keyDown")]);
+    await w.until(() => gain() < tapped, "the held key's first change");
+    const first = gain();
+    // BiDi repeats a still-down key with repeat=true, without an intervening keyup.
+    await keys([{ type: "pause", duration: 425 }, key("keyDown"), key("keyDown"), key("keyUp")]);
+    await w.until(() => gain() < first, "the held key to repeat after the wheel timeout");
+    await f.until(settled, "the held key's repeats to settle");
+    const repeated = await value("master:0:gain");
+    await w.until(() => gain() === repeated, "the native gain after the repeats");
+    await historyClick("Undo");
+    await w.until(() => gain() === tapped, "one Undo to restore the gain before the entire hold");
+    await historyClick("Redo");
+    await w.until(() => gain() === repeated, "one Redo to restore all repeats");
+    // Leave the master at unity for the later audio comparisons.
+    for (let i = 0; i < 3; i++) await historyClick("Undo");
+    await w.until(() => gain() === initial, "restore master gain for the rest of the suite");
+  });
+
+  await step("Contour creation and diagonal drag each undo and redo as one native edit", async () => {
+    const { axes } = await import("../../web/js/contour-plot.js");
+    const where = "#fxEditor .eq-well canvas";
+    const band = () => w.state.master.inserts[2]?.params.slice(0, 6);
+    const sameBand = (want) => JSON.stringify(band()) === JSON.stringify(want);
+    const enabled = selector => f.until(`!document.querySelector('${selector}').disabled`, `${selector} enabled`);
+    const undo = "#bar #sUndo", redo = "#bar #sRedo";
+    await S(`breadmix.fx.open({t:"master",id:0,slot:2})`);
+    await f.click('.fxpick[data-type="contour"]');
+    await f.until(`document.querySelector('${where}')`, "the Contour graph");
+    await w.until(() => band()?.[0] === 0, "the native empty band");
+    const empty = band();
+    await S(`(() => { const n = document.querySelector('.eq-span'); n.value = '12'; n.dispatchEvent(new Event('change')); })()`);
+    const [left, top, width, height, rate] = await S(`(() => {
+      const { left, top, width, height } = document.querySelector('${where}').getBoundingClientRect();
+      return [left, top, width, height, breadmix.store.state.engine.sample_rate];
+    })()`);
+    const a = axes(width, height, rate, 12);
+    const handle = (freq, gain) => [Math.round(left + a.x(freq)), Math.round(top + a.y(gain))];
+    await f.click(handle(1400, 4));
+    await w.until(() => band()?.[0] === 1 && band()[2] !== empty[2] && band()[3] !== empty[3], "native type, frequency and gain from one graph click");
+    const created = band();
+    await enabled(undo); await f.click(undo);
+    await w.until(() => sameBand(empty), "one Undo to restore every original band field");
+    await enabled(redo); await f.click(redo);
+    await w.until(() => sameBand(created), "one Redo to restore every created band field");
+
+    await f.drag(handle(created[2], created[3]), 49, 26);
+    await w.until(() => band()?.[2] > created[2] && band()?.[3] < created[3], "a native change on both drag axes");
+    // Allow the throttle's final drag values to reach the daemon before sampling the redo target.
+    await f.until(`breadmix.client.waiting.size === 0 && [...breadmix.client.out.values()].every(p => !p.dirty)`, "the final drag values to settle");
+    const serverBand = `breadmix.store.state.master.inserts[2].params.slice(0,6)`;
+    const dragged = await S(serverBand);
+    ok(dragged[2] > created[2] && dragged[3] < created[3], "the final native drag changes both frequency and gain");
+    await enabled(undo); await f.click(undo);
+    await w.until(() => sameBand(created), "one Undo to restore both drag axes");
+    await enabled(redo); await f.click(redo);
+    await w.until(() => sameBand(dragged), "one Redo to restore both drag axes");
+    await f.click("#fxEditor .fxclose");
+  });
+
+  const openGraphFx = async (slot, type, handle) => {
+    await S(`breadmix.fx.open({t:"master",id:0,slot:${slot}})`);
+    await f.click(`#fxEditor .fxpick[data-type="${type}"]`);
+    await f.until(`document.querySelector('${handle}')`, `the ${type} graph handle`);
+    await w.until(() => w.state.master.inserts[slot]?.type === type, `the native ${type} insert`);
+  };
+  const checkGraphDrag = async (slot, start, dx, dy, changed, what) => {
+    const params = () => w.state.master.inserts[slot].params;
+    const same = (want) => JSON.stringify(params()) === JSON.stringify(want);
+    const before = params();
+    await f.drag(start, dx, dy, { steps: 12 });
+    await f.until(`breadmix.client.held.size === 0 && breadmix.client.waiting.size === 0 && [...breadmix.client.out.values()].every(p => !p.dirty)`, "the released drag to settle");
+    const after = await S(`breadmix.store.state.master.inserts[${slot}].params`);
+    ok(changed(before, after), `the final native drag changes ${what}`);
+    await w.until(() => same(after), `the final ${what} from the daemon`);
+    await historyClick("Undo");
+    await w.until(() => same(before), `one Undo to restore the slot before the ${what} drag`);
+    await historyClick("Redo");
+    await w.until(() => same(after), `one Redo to restore the slot after the ${what} drag`);
+  };
+
+  await step("Filter diagonal graph drag undoes and redoes frequency and Q together", async () => {
+    const dot = "#fxEditor .chart circle.dot";
+    await openGraphFx(3, "filter", dot);
+    const [freq, q] = await S(`["lc_freq", "lc_q"].map(id => breadmix.store.fx.get("filter").params.find(p => p.id === id).index)`);
+    await checkGraphDrag(3, dot, 84, -24, (before, after) => after[freq] > before[freq] && after[q] > before[q], "frequency and Q");
+    await f.click("#fxEditor .fxclose");
+    const removed = await w.call("insert_set", { strip: "master", id: 0, slot: 3, type: "" });
+    ok(removed.op === "ack", "remove the test Filter");
+  });
+
+  await step("a Filter graph drag cannot edit a replacement at the same slot", async () => {
+    const dot = "#fxEditor .chart circle.dot", at = { strip: "master", id: 0, slot: 3 };
+    await openGraphFx(3, "filter", dot);
+    const original = w.state.master.inserts[3];
+    const freq = await S('breadmix.store.fx.get("filter").params.find(p => p.id === "lc_freq").index');
+    await S(`(() => {
+      const editor = breadmix.fx, begin = editor.beginGesture;
+      editor.beginGesture = function (...params) {
+        editor.beginGesture = begin;
+        const gesture = begin.apply(this, params);
+        window.finishOldFilterMove = () => gesture.set(params[0], params[0].max);
+        return gesture;
+      };
+      return true;
+    })()`);
+    try {
+      await f.drag(dot, 60, -15, { steps: 3, release: false });
+      await w.until(() => w.state.master.inserts[3].params[freq] > original.params[freq], "the drag to edit the original Filter");
+      for (const type of ["", "filter"]) ok((await w.call("insert_set", { ...at, type })).op === "ack", `set ${type}`);
+      await f.until(`breadmix.store.insert("master", 0, 3)?.type === "filter" &&
+        breadmix.store.insert("master", 0, 3).instance !== ${original.instance}`, "the new Filter instance");
+      await w.until(() => w.state.master.inserts[3]?.type === "filter" && w.state.master.inserts[3].instance !== original.instance,
+        "the replacement on the second client");
+      await S('(window.finishOldFilterMove(), breadmix.client.flushParams(), true)');
+      await S('breadmix.client.call("state.get")');
+      const replacement = await S('breadmix.store.state.master.inserts[3]');
+      near(replacement.params[freq], original.params[freq], 0.01, "the replacement kept its default frequency");
+    } finally {
+      await f.release();
+      await S('delete window.finishOldFilterMove');
+      await f.click("#fxEditor .fxclose");
+      await w.call("insert_set", { ...at, type: "" });
+    }
+  });
+
+  await step("Multiband crossover and band-gain drags each undo and redo as one native edit", async () => {
+    const grip = "#fxEditor .chart rect.grip";
+    await openGraphFx(4, "multiband", grip);
+    const [split, gain] = await S(`["split_lo", "mid_gain"].map(id => breadmix.store.fx.get("multiband").params.find(p => p.id === id).index)`);
+    await checkGraphDrag(4, grip, 54, 0, (before, after) => after[split] > before[split], "crossover frequency");
+    const lo = await f.point(grip), hi = await f.point(`${grip} ~ rect.grip`);
+    const middle = [Math.round((lo[0] + hi[0]) / 2), lo[1] + 65];
+    await checkGraphDrag(4, middle, 0, -34, (before, after) => after[gain] > before[gain], "mid-band gain");
+    await f.click("#fxEditor .fxclose");
+    const removed = await w.call("insert_set", { strip: "master", id: 0, slot: 4, type: "" });
+    ok(removed.op === "ack", "remove the test Multiband");
+  });
+
   // ---------------------------------------------------------------- 1: a session, tracks, buses
 
   await step("a new session, made in the side panel", async () => {
@@ -608,6 +807,94 @@ try {
     await f.click([Math.round(r[0] + r[2] * 0.25), Math.round(r[1] + r[3] / 2)]);
     await f.until("breadmix.store.transport.frame > 0", "the position to follow a click on the ruler");
     await f.shot(join(shots, "acceptance-reopened.png"));
+  });
+
+  // Send the first move normally. Hold the release-flushed final move at the WebSocket
+  // boundary, so another connection can replace its target before the daemon sees it.
+  const delayRelease = (key, op, first, final) => S(`(() => {
+    const c = breadmix.client, sock = c.sock, send = sock.send.bind(sock);
+    const d = window.delayedEdit = {};
+    const listener = ({ data }) => {
+      if (typeof data !== "string") return;
+      const m = JSON.parse(data);
+      if (d.packet && m.seq === d.packet.seq) { d.reply = m; sock.removeEventListener("message", listener); }
+    };
+    sock.addEventListener("message", listener);
+    sock.send = (text) => {
+      const m = JSON.parse(text);
+      if (m.op === ${JSON.stringify(op)} && (m.v ?? m.value) === ${final}) {
+        d.packet = m; d.deliver = () => send(text);
+      } else send(text);
+    };
+    try {
+      const key = ${JSON.stringify(key)}, g = c.hold(key);
+      c.set(key, ${first}, g);
+      c.set(key, ${final}, g);
+      c.release(key, g);
+      return d.packet;
+    } finally { sock.send = send; }
+  })()`);
+  const deliverStale = async () => {
+    await S("(window.delayedEdit.deliver(), true)");
+    await f.until("!!window.delayedEdit.reply", "the reply to the delayed last move");
+    const reply = await S("window.delayedEdit.reply");
+    ok(reply.code === "stale_target", JSON.stringify(reply));
+  };
+
+  await step("another client reselects the take; the browser's delayed final move is rejected", async () => {
+    ok((await w.call("transport.record")).op === "ack", "record a second take");
+    await w.until(() => w.transport.state === "recording" && w.transport.recording_take === 2, "take 2 to record");
+    await sleep(150);
+    ok((await w.call("transport.stop")).op === "ack", "finish take 2");
+    await w.until(() => w.transport.state === "stopped" && w.transport.take === 2, "take 2 to finish");
+    ok((await w.call("take.select", { take: 1 })).op === "ack", "start from the first take");
+    await f.until('breadmix.store.mode === "take" && breadmix.store.transport.take === 1', "the browser to show take 1");
+    const from = w.msgs.length;
+    const packet = await delayRelease("master:0:gain", "take.param", -21, -32);
+    ok(packet?.take_instance > 0, "the final move names its original take selection");
+    await w.until(() => w.msgs.slice(from).some(m => m.op === "take_param" && m.t === "master" && m.v === -21), "the first move to reach the original take");
+    ok((await w.call("take.select", { take: 2 })).op === "ack", "the other client selects a different take");
+    await f.until("breadmix.store.transport.take === 2", "the browser to show take 2 without leaving TAKE mode");
+    ok((await w.call("take.select", { take: 1 })).op === "ack", "the other client selects the same take again");
+    await f.until(`breadmix.store.transport.take === 1 && breadmix.store.transport.take_instance !== ${packet.take_instance}`, "the new selection instance");
+    await deliverStale();
+    const readback = w.msgs.length;
+    ok((await w.call("state.get")).op === "ack", "read back the mix after the rejected move");
+    await w.until(() => w.msgs.slice(readback).some(m => m.op === "take_mix" && m.take === 1 &&
+      m.values.some(v => v.t === "master" && v.p === "gain" && v.edited && v.v === -21)), "the reselected mix to retain only the accepted first move");
+    near(await S('breadmix.store.value("master:0:gain")'), -21, 0.01, "the page discarded the old optimistic final move");
+  });
+
+  await step("another client replaces an insert with the same type; the delayed knob release is rejected", async () => {
+    const at = { strip: "master", slot: 0 }, key = "master:0:fx:0:limiter:0";
+    const set = async (type) => ok((await w.call("insert_set", { ...at, type })).op === "ack", `set insert ${type}`);
+    await set("limiter");
+    await f.until('breadmix.store.insert("master", 0, 0)?.type === "limiter"', "the original limiter");
+    const packet = await delayRelease(key, "insert_param", 4, 10);
+    ok(packet?.instance > 0, "the final move names its original slot occupant");
+    await w.until(() => w.state.master.inserts[0]?.params[0] === 4, "the first move to reach the original limiter");
+    await set("");
+    await set("limiter");
+    await f.until(`breadmix.store.insert("master", 0, 0)?.type === "limiter" && breadmix.store.insert("master", 0, 0).instance !== ${packet.instance}`, "a fresh limiter at the same address");
+    await deliverStale();
+    await w.call("state.get");
+    await w.until(() => w.state.master.inserts[0]?.instance !== packet.instance, "the replacement on the second client");
+    near(w.state.master.inserts[0].params[0], 0, 0.01, "the replacement kept its default gain");
+    near(await S(`breadmix.store.value(${JSON.stringify(key)})`), 0, 0.01, "the page shows the replacement's value");
+  });
+
+  await step("reopening the same session does not revive old take or insert bindings", async () => {
+    const old = await S('[breadmix.store.transport.take_instance, breadmix.store.state.master.inserts[0].instance]');
+    ok(old.every(x => x > 0), "both original bindings were present");
+    ok((await w.call("session.open", { dir: sessionDir })).op === "ack", "reopen the same session without dropping either socket");
+    ok((await w.call("take.select", { take: 1 })).op === "ack", "select the same numbered take after reopening");
+    await f.until(`breadmix.store.transport.take === 1 && breadmix.store.transport.take_instance !== ${old[0]} &&
+      breadmix.store.state.master.inserts[0]?.type === "limiter" && breadmix.store.state.master.inserts[0].instance !== ${old[1]}`, "fresh bindings after reopen");
+    const errors = await S(`Promise.all([
+      breadmix.client.call("take.param", { t: "master", p: "gain", v: -40, take_instance: ${old[0]} }),
+      breadmix.client.call("insert_bypass", { strip: "master", slot: 0, instance: ${old[1]}, bypass: true })
+    ].map(p => p.then(() => "ack", e => e.code)))`);
+    ok(errors.every(code => code === "stale_target"), `old bindings rejected: ${errors}`);
   });
 
   await step("the console is free of errors and warnings", async () => {

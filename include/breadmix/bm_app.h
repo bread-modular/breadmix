@@ -195,6 +195,13 @@ int bm_app_set_param_gesture(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
                              bm_param param, uint32_t bus_id, float value,
                              bm_origin origin, uint32_t client, uint32_t gesture);
 
+/* String gestures are scoped by connection and target. NULL means one edit. */
+#define BM_APP_GESTURE_MAX 128u
+#define BM_APP_CLIENT_CLAMPED 0x80000000u /* event flag, not part of the client identity */
+int bm_app_set_param_edit(bm_app *app, bm_strip_kind kind, uint32_t strip_id,
+                          bm_param param, uint32_t bus_id, float value, bm_origin origin,
+                          uint32_t client, const char *gesture);
+
 /* ---- insert effects ---------------------------------------------------------
  *
  * The BM_MAX_INSERTS slots of every strip (bm_model.h: bm_fx_slot_model,
@@ -250,6 +257,9 @@ void bm_app_set_fx_factory(bm_app *app, bm_processor *(*create)(void *user, cons
  * rounded).  The effect moves there smoothly. */
 int bm_app_insert_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t slot,
                         uint32_t param, float value);
+/* A nonempty gesture groups consecutive edits to one slot by one client. */
+int bm_app_insert_param_edit(bm_app *app, bm_strip_kind kind, uint32_t strip_id, uint32_t slot,
+                             uint32_t param, float value, uint32_t client, const char *gesture);
 
 /*
  * External side-chain of the effect in any strip's insert slot
@@ -272,6 +282,7 @@ int bm_app_insert_sidechain(bm_app *app, bm_strip_kind kind, uint32_t strip_id, 
 /* ---- transport ------------------------------------------------------------ */
 
 typedef struct bm_transport_info {
+    uint32_t take_instance;          /* nonzero for the current editable take selection */
     bm_transport_state state;
     bm_frames_t frame;          /* take frame: position while playing or    */
                                 /* recording; where play would start when   */
@@ -486,6 +497,12 @@ void bm_app_get_take_mix(bm_app *app, bm_take_values *out);
  */
 int bm_app_take_set_param(bm_app *app, bm_strip_kind kind, uint32_t strip_id, bm_param param,
                           uint32_t bus_id, float value, uint32_t client);
+/* As below, but only for this selection instance (0 = legacy/unbound). */
+int bm_app_take_set_param_bound(bm_app *app, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                                uint32_t bus_id, float value, uint32_t client, const char *gesture,
+                                uint32_t instance);
+int bm_app_take_set_param_edit(bm_app *app, bm_strip_kind kind, uint32_t strip_id, bm_param param,
+                               uint32_t bus_id, float value, uint32_t client, const char *gesture);
 
 /* Takes an edit back, or all of them: the take is as recorded there.
  * BM_ERR_NOT_FOUND when the parameter is not edited. */
@@ -521,7 +538,8 @@ int bm_app_session_open(bm_app *app, const char *dir);
 /* Writes the model to the open session's session.json. */
 int bm_app_session_save(bm_app *app);
 
-/* Shared session mixer/settings history; the transport must be idle to step. */
+/* Shared controller history (even with no session open); the transport must
+ * be idle to step. Availability describes the journal, not the transport. */
 void bm_app_session_history(bm_app *app, bool *undo, bool *redo);
 int bm_app_session_step(bm_app *app, bool redo);
 

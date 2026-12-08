@@ -1,44 +1,41 @@
 import { btn, el, setText } from "./ui.js";
 import { fText } from "./fx.js";
-import { ContourHistory } from "./contour-history.js";
-import { responseModel, dragGain, smoothSpectrum, axes, COLORS, defaultType, drawPlot, hasGain } from "./contour-plot.js";
+import { responseModel, dragGain, smoothSpectrum, axes, COLORS, GAIN_SPANS, defaultType, drawPlot, hasGain } from "./contour-plot.js";
 
 export function contourView(ed, desc) {
   const lookup = Object.fromEntries(desc.params.map(p => [p.id,p])), listen = lookup.listen;
   const fields = ["type","on","freq","gain","q","curve"];
   const bands = COLORS.map((_,i) => Object.fromEntries(fields.map(k => [k,lookup[`b${i+1}_${k}`]])));
-  const val = p => ed.value(p), set = (p,v) => { if (val(p) !== v) ed.set(p,v); };
+  const { client } = ed.app;
+  const val = p => ed.value(p), set = (p,v) => { if (val(p) !== v) ed.set(p,v,action); };
   const read = () => bands.map(b => Object.fromEntries(fields.map(k => [k,val(b[k])])));
   const fs = () => ed.app.store.state?.engine?.sample_rate || 48000;
   const mode = () => val(listen), listened = () => (mode()-1)%bands.length;
   let selected = mode() ? listened() : -1, drag = null, tap = null, action = null, spectrum = null;
-  let model, modelKey, span = 12;
-  const history = new ContourHistory();
-  for (const p of desc.params) ed.parts.push(ed.app.controls.bind(ed.key(p),null,{
-    show() {}, localEdit(old,v,gesture) { history.record(p,old,v,action ?? gesture,selected); },
-  }));
-  function edit(fn) { const previous = action; action ??= {}; try { return fn(); } finally { action = previous; } }
-  function step(redo) {
-    if (drag) return;
-    selected = history.step(redo,val,set) ?? selected;
-    tap = null; render(); canvas.focus({preventScroll:true});
+  let model, modelKey, span = GAIN_SPANS[0];
+  function edit(fn, gesture) {
+    const previous = action;
+    action ??= gesture ?? client.newGesture();
+    try { return fn(); } finally { action = previous; }
   }
 
   const stage = el("div","eq-stage"), graph = el("section","eq-graph"), rail = el("section","eq-inspector");
   const head = el("div","eq-heading"), badge = el("strong","eq-caption","Frequency response"), legend = el("div","eq-legend");
   const pre = el("span","eq-pre","Pre"), post = el("span","eq-post","Post");
   legend.append(pre,post,el("span","eq-sum","Combined"));
-  const undo = btn("mini eq-undo","Undo",() => step(false),"Undo EQ edit (Ctrl/⌘ Z)"),
-    redo = btn("mini eq-redo","Redo",() => step(true),"Redo EQ edit (Ctrl/⌘ Shift Z)");
-  head.append(badge,legend,undo,redo);
+  head.append(badge,legend);
   const well = el("div","eq-well"), canvas = el("canvas"), status = el("div","eq-status");
-  const footer = el("div","eq-footer"), picker = el("select","eq-display vsel");
+  const footer = el("div","eq-footer"), picker = el("select","eq-display vsel"), range = el("select","eq-span vsel");
+  range.setAttribute("aria-label","EQ axis range");
+  range.add(new Option("Auto","auto"));
+  for (const db of GAIN_SPANS) range.add(new Option(`±${db} dB`,db));
+  range.onchange = () => render();
   picker.setAttribute("aria-label","Spectrum display");
   for (const [key,label] of [["both","Pre + Post"],["pre","Pre only"],["post","Post only"]]) picker.add(new Option(label,key));
   const preference = localStorage.getItem("bm.contour.spectrum");
   if (["pre","post"].includes(preference)) picker.value = preference;
   picker.onchange = () => { localStorage.setItem("bm.contour.spectrum",picker.value); render(); };
-  footer.append(picker,status); canvas.tabIndex = 0;
+  footer.append(el("label","eq-range",el("span","","EQ axis"),range),picker,status); canvas.tabIndex = 0;
   canvas.setAttribute("role","img"); canvas.setAttribute("aria-label","Log frequency graph. Click to add a band; drag a numbered point to edit. Double-click or tap a point to toggle it. Delete removes the selected band. Keyboard users can use Add band and the inspector.");
   well.append(canvas); graph.append(head,well,footer); stage.append(graph,rail); ed.body.append(stage);
   const theme = getComputedStyle(stage), palette = { pre:theme.getPropertyValue("--text-muted").trim(), post:theme.getPropertyValue("--level").trim(), sum:theme.getPropertyValue("--eq-sum").trim() };
@@ -102,7 +99,6 @@ export function contourView(ed, desc) {
     const values = read(), m = mode(), bypass = ed.bypassed(), frame = ed.currentFrame();
     if (!values[selected]?.type) selected = -1;
     const count = values.filter(b => b.type).length;
-    undo.disabled = !!drag || !history.past.length; redo.disabled = !!drag || !history.future.length;
     pre.hidden = picker.value === "post"; post.hidden = picker.value === "pre";
     rail.style.setProperty("--band",COLORS[selected] ?? "var(--line)");
     empty.hidden = selected !== -1;
@@ -125,7 +121,7 @@ export function contourView(ed, desc) {
     const rate = fs(), steps = Math.max(128,Math.min(1200,canvas.clientWidth));
     const key = JSON.stringify([values,selected,m,rate,bypass,steps]);
     if (modelKey !== key) { model = responseModel(values,selected,m,rate,bypass,steps); modelKey = key; }
-    span = drag?.span ?? model.span;
+    span = range.value === "auto" ? model.span : Number(range.value);
     drawPlot(canvas,values,selected,rate,spectrum,picker.value,palette,model,span);
   }
   function point(e) {
@@ -135,48 +131,52 @@ export function contourView(ed, desc) {
   canvas.addEventListener("pointerdown",e => {
     if (e.button || drag) return;
     const {x,y,a,hz,db} = point(e), values = read();
-    const hits = values.map((b,i) => ({i,d: b.type ? Math.hypot(a.x(Math.min(b.freq,a.maxHz))-x,a.y(hasGain(b.type) ? b.gain : 0)-y) : Infinity}));
+    const hits = values.map((b,i) => ({i,d: b.type ? Math.hypot(a.x(Math.min(b.freq,a.maxHz))-x,a.handleY(hasGain(b.type) ? b.gain : 0)-y) : Infinity}));
     hits.sort((u,v) => u.d-v.d || (v.i === selected)-(u.i === selected));
     let i = hits[0].d < (e.pointerType === "mouse" ? 13 : 19) ? hits[0].i : -1;
     const existing = i >= 0;
     if (!existing && (x<a.left || x>a.right || y<a.top || y>a.bottom || !values.some(b => !b.type))) return;
-    action = {};
-    if (existing) select(i); else i = create(hz,db);
+    edit(() => {
+      if (existing) select(i); else i = create(hz,db);
+      const b = bands[i], keys = [ed.key(b.freq),ed.key(b.gain)];
+      // Save the handle and axis geometry, not the point within the hit target.
+      const freq = val(b.freq), gain = val(b.gain);
+      keys.forEach(k => client.hold(k,action));
+      drag = {id:e.pointerId,i,keys,gesture:action,x,y,existing,moved:false,a,freq,gain,
+        px:e.clientX,py:e.clientY,auto:range.value === "auto"};
+    });
     canvas.focus({preventScroll:true});
-    const b = bands[i], keys = [ed.key(b.freq),ed.key(b.gain)];
-    drag = {id:e.pointerId,i,keys,x,y,existing,moved:false,base:a.span,span:a.span,start:db/a.span}; keys.forEach(k => ed.app.client.hold(k));
     e.preventDefault(); if (canvas.hasPointerCapture(e.pointerId) || e.isTrusted) canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove",e => {
-    if (!drag || e.pointerId !== drag.id) return;
-    const b = bands[drag.i], {x,y,hz,a} = point(e); if (!val(b.type)) return;
-    if (!drag.moved && Math.hypot(x-drag.x,y-drag.y) < (e.pointerType === "mouse" ? 3 : 7)) return;
+    if (!drag || e.pointerId !== drag.id || !client.isHolding(drag.keys[0],drag.gesture)) return;
+    const b = bands[drag.i], {a,freq,gain,px,py,auto,gesture} = drag; if (!val(b.type)) return;
+    const dx = e.clientX-px, dy = py-e.clientY;
+    if (!drag.moved && Math.hypot(dx,dy) < (e.pointerType === "mouse" ? 3 : 7)) return;
     drag.moved = true; tap = null;
-    set(b.freq,Math.round(hz));
-    if (hasGain(val(b.type))) {
-      const z = dragGain(drag.base,1-2*(y-a.top)/(a.bottom-a.top),drag.start);
-      drag.span = z.span; set(b.gain,z.db);
-    }
+    edit(() => {
+      set(b.freq,dx ? Math.round(a.hz(a.x(Math.min(freq,a.maxHz))+dx)) : freq);
+      if (hasGain(val(b.type))) set(b.gain,dragGain(a.span,gain,2*dy/a.height,auto));
+    },gesture);
   });
   function release(e) {
     if (!drag || (e && e.pointerId !== drag.id)) return;
-    const {i,existing,moved,keys,x,y} = drag; drag = null;
-    keys.forEach(k => ed.app.client.release(k));
-    if (existing && !moved && e?.type === "pointerup") {
+    const {i,existing,moved,keys,gesture,x,y} = drag; drag = null;
+    const held = client.isHolding(keys[0],gesture);
+    keys.forEach(k => client.release(k,gesture));
+    if (held && existing && !moved && e?.type === "pointerup") {
       const second = tap?.i === i && tap.kind === e.pointerType && e.timeStamp-tap.time < 400 && Math.hypot(x-tap.x,y-tap.y) < 12;
       // Touch toggles on the first tap. Swallow the second half of a double tap.
-      if (e.pointerType === "touch" ? !second : second) toggleBand(i);
+      if (e.pointerType === "touch" ? !second : second) edit(() => toggleBand(i),gesture);
       tap = second ? null : {i,x,y,kind:e.pointerType,time:e.timeStamp};
     } else tap = null;
-    action = null; if (e) render();
+    if (e) render();
   }
   for (const name of ["pointerup","pointercancel","lostpointercapture"]) canvas.addEventListener(name,release);
   stage.addEventListener("keydown",e => {
     if (e.altKey || e.isComposing || e.target.isContentEditable || e.target.closest("input,textarea,select")) return;
     const key = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
-    if (mod && (key === "z" || key === "y")) {
-      e.preventDefault(); e.stopPropagation(); if (!e.repeat) step(key === "y" || e.shiftKey);
-    } else if (!mod && (key === "delete" || key === "backspace")) {
+    if (!mod && (key === "delete" || key === "backspace")) {
       e.preventDefault(); e.stopPropagation(); if (!e.repeat && !drag) removeBand(selected);
     }
   },true);

@@ -5,7 +5,7 @@
 
 import { CHOICES, PROTO, decode, decodeMeters, encode, errorText, fxCommand, fxTarget, keyTarget } from "./protocol.js";
 
-const PARAM_INTERVAL = 30;                       // ms between two values of one control (5.1)
+const PARAM_INTERVAL = 30;                       // ms between repeated sends within a gesture (5.1)
 const RETRY_MIN = 400, RETRY_MAX = 5000;
 const PING_EVERY = 3000, QUIET_WARN = 4000, QUIET_DEAD = 30000;
 
@@ -22,8 +22,11 @@ export class Client {
     this.link = "connecting";                    // connecting | synced | quiet | lost | incompatible
     this.seq = 0;
     this.waiting = new Map();                    // seq -> { op, resolve, reject, key }
-    this.held = new Map();                       // key -> number of holders
-    this.out = new Map();                        // key -> { v, dirty, last, timer, inflight }
+    this.held = new Map();                       // wire key -> active gesture
+    this.out = new Map();                        // key -> { v, dirty, gesture, inflight }
+    this.pendingParams = new Set();              // dirty keys in enqueue order, all from the same gesture
+    this.paramTimer = 0;
+    this.paramSentAt = -Infinity;
     this.retry = RETRY_MIN;
     this.rtt = null;
     this.revMismatchSince = 0;
@@ -61,8 +64,11 @@ export class Client {
 
   #lost() {
     this.sock = null;
-    for (const q of this.out.values()) clearTimeout(q.timer);
+    clearTimeout(this.paramTimer);
+    this.paramTimer = 0;
+    this.pendingParams.clear();
     this.out.clear();
+    this.held.clear();
     this.store.reset();
     const waiting = [...this.waiting.values()];
     this.waiting.clear();
@@ -104,6 +110,7 @@ export class Client {
       if (this.link === "incompatible") this.#setLink("connecting");
     }
     if (this.link === "incompatible") return;
+    if (m.op === "state" || m.op === "transport") this.#dropStale(m);
     const r = this.store.apply(m);
     if (m.op === "state" && this.link !== "synced") { this.retry = RETRY_MIN; this.revMismatchSince = 0; this.#setLink("synced"); }
     this.on.message?.(r, m);
@@ -148,6 +155,10 @@ export class Client {
 
   // Sends a command; resolves with the ack, rejects with a CommandError.
   call(op, members = {}) {
+    // Send throttled edits before the next command, especially history steps,
+    // slot changes and take selection. WebSocket preserves this ordering.
+    if (op === "session.undo" || op === "session.redo") this.letGo();
+    else this.flushParams();
     return new Promise((resolve, reject) => {
       const seq = ++this.seq;
       if (this.link === "incompatible" || !this.#raw(encode(op, members, seq))) { reject(new CommandError("lost", "not connected to the daemon")); return; }
@@ -167,73 +178,141 @@ export class Client {
   #unsettled(key) { const q = this.out.get(key); return !!q && (q.dirty || q.inflight > 0); }
 
   // A control is being touched / was let go.  In between, the daemon's values are not shown.
-  gesture = 0;
-  gestures = new Map();
-  hold(name) {
-    const key = this.store.wire(name), n = this.held.get(key) || 0;
-    if (!n) {
-      this.gesture = (this.gesture % 0xffffffff) + 1;
-      this.gestures.set(key, this.gesture);
+  gestureSeq = 0;
+  newGesture() { return { id: (++this.gestureSeq).toString(36), names: new Set() }; }
+  #target(key, snapshot) {
+    if (key[0] === "@") {
+      const tr = snapshot?.op === "transport" ? snapshot : this.store.transport;
+      if (!tr.take || tr.state === "recording") return null;
+      return { take: tr.take, instance: tr.take_instance };
     }
-    this.held.set(key, n + 1);
+    const t = fxTarget(key);
+    if (!t) return {};
+    const slot = this.store.insert(t.strip, t.id, t.slot, snapshot?.op === "state" ? snapshot : undefined);
+    return slot?.type === t.type ? { instance: slot.instance } : null;
   }
-  release(name) {
-    const key = this.store.wire(name);
-    const n = (this.held.get(key) || 0) - 1;
-    if (n > 0) this.held.set(key, n); else this.#releaseWire(key);
+
+  #matches(key, target, snapshot) {
+    const now = this.#target(key, snapshot);
+    return !!now && now.instance === target.instance && now.take === target.take;
+  }
+
+  #dropStale(snapshot) {
+    for (const [key, held] of this.held)
+      if (!this.#matches(key, held.target, snapshot)) this.held.delete(key);
+    for (const [key, q] of this.out)
+      if (!this.#matches(key, q.target, snapshot)) this.#discardParam(key);
+  }
+
+  #dequeueParam(key) {
+    this.pendingParams.delete(key);
+    if (!this.pendingParams.size) {
+      clearTimeout(this.paramTimer);
+      this.paramTimer = 0;
+    }
+  }
+
+  #discardParam(key) {
+    this.#dequeueParam(key);
+    this.out.delete(key);
+    this.store.conflicts.delete(key);
+  }
+
+  hold(name, gesture = this.newGesture()) {
+    const key = this.store.wire(name), target = this.#target(key);
+    gesture.names?.add(name);
+    if (target) this.held.set(key, { gesture, target });
+    return gesture;
+  }
+  isHolding(name, gesture) {
+    const key = this.store.wire(name), held = this.held.get(key);
+    return !!held && held.gesture === gesture && this.#matches(key, held.target);
+  }
+  release(name, gesture) {
+    let key = this.store.wire(name);
+    if (gesture && this.held.get(key)?.gesture !== gesture) {
+      // The daemon may have switched automation while the control was held.
+      key = key[0] === "@" ? name : `@${name}`;
+      if (this.held.get(key)?.gesture !== gesture) return;
+    }
+    this.held.delete(key);
+    const q = this.out.get(key);
+    if (q?.dirty) this.#flush(key, q);
     this.#settle(key);
   }
 
-  #releaseWire(key) {
-    this.held.delete(key);
-    this.gestures.delete(key);
-    const q = this.out.get(key);
-    if (q?.dirty) {
-      clearTimeout(q.timer);
-      q.timer = 0;
-      this.#flush(key, q);
-    }
+  flushParams() {
+    for (const key of this.pendingParams) this.#flush(key, this.out.get(key));
   }
 
-  // The page changes between the live mix and the take's: a hand that is on a control then has
-  // let go of it (what it had set is still sent).
-  letGo() { const keys = [...this.held.keys()]; for (const k of keys) { this.#releaseWire(k); this.#settle(k); } }
+  // Switching mixes, undoing or redoing ends active gestures. Ignore further
+  // events from their old pointer or nudge handlers using isHolding().
+  letGo() {
+    const keys = [...this.held.keys()];
+    this.held.clear();
+    this.flushParams();
+    for (const k of keys) this.#settle(k);
+  }
 
-  // Sets a parameter: at once on the page, at most every 30 ms on the wire, the last value always.
-  set(name, v) {
+  // The first edit to each key is sent immediately. Repeats share one throttle
+  // for the current gesture, with all final values flushed before it ends.
+  set(name, v, gesture = this.held.get(this.store.wire(name))?.gesture) {
     const key = this.store.wire(name);
+    // A grouping-only gesture can make discrete writes without holding controls.
+    // Once it holds a control, that control must still have its original binding.
+    const holding = this.isHolding(name, gesture);
+    if (gesture?.names?.has(name) && !holding) return;
+    const target = holding ? this.held.get(key).target : this.#target(key);
+    if (!target) return;
+    if (!gesture || gesture !== this.lastGesture) this.flushParams();
+    this.lastGesture = gesture;
     this.store.setLocal(key, v);
     let q = this.out.get(key);
-    if (!q) this.out.set(key, q = { v, dirty: false, last: -Infinity, timer: 0, inflight: 0 });
+    if (q && !this.#matches(key, q.target)) { this.#discardParam(key); q = undefined; }
+    if (!q) this.out.set(key, q = { target, v, dirty: false, inflight: 0 });
+    const first = !gesture || q.gesture !== gesture;
     q.v = v;
-    q.gesture = this.gestures.get(key);
+    q.gesture = gesture;
     q.dirty = true;
-    if (q.timer) return;
-    const wait = q.last + PARAM_INTERVAL - performance.now();
-    if (wait <= 0) this.#flush(key, q);
-    else q.timer = setTimeout(() => { q.timer = 0; if (q.dirty) this.#flush(key, q); }, wait);
+    this.pendingParams.add(key);
+    if (first) this.#flush(key, q);
+    else if (!this.paramTimer) this.#scheduleParams();
+  }
+
+  #scheduleParams() {
+    const wait = this.paramSentAt + PARAM_INTERVAL - performance.now();
+    if (wait <= 0) this.flushParams();
+    else this.paramTimer = setTimeout(() => { this.paramTimer = 0; this.#scheduleParams(); }, wait);
   }
 
   #flush(key, q) {
+    this.#dequeueParam(key);
     q.dirty = false;
-    q.last = performance.now();
-    const seq = ++this.seq, take = key[0] === "@", fx = take ? null : fxCommand(key, q.v);
-    let op = take ? "take.param" : "param", data;
-    if (fx) {
-      // an insert's parameter: only while the slot still holds the effect it was meant for
-      const t = fxTarget(key);
-      if (this.store.insert(t.strip, t.id, t.slot)?.type !== t.type) { this.#settle(key); return; }
-      [op, data] = fx;
-    } else {
-      data = { ...keyTarget(take ? key.slice(1) : key), v: q.v };
-      if (!take && q.gesture) data.gesture = q.gesture;
-    }
+    if (!this.#matches(key, q.target)) { this.#settle(key); return; }
+    this.paramSentAt = performance.now();
+    const seq = ++this.seq, take = key[0] === "@", fx = take ? null : fxCommand(key, q.v, q.target.instance);
+    const [op, data] = fx ?? [take ? "take.param" : "param", { ...keyTarget(take ? key.slice(1) : key), v: q.v }];
+    if (take) data.take_instance = q.target.instance;
+    if (q.gesture) data.gesture = q.gesture.id ?? q.gesture;
     if (!this.#raw(encode(op, data, seq))) return;
     q.inflight++;
     const done = () => { q.inflight--; if (this.out.get(key) === q) this.#settle(key); };
     this.waiting.set(seq, {
       op: "param", key, resolve: done,
-      reject: (err) => { this.store.conflicts.add(key); done(); this.on.error?.(err, "param"); },
+      reject: (err) => {
+        if (err.code === "stale_target") {
+          if (this.out.get(key) === q) {
+            this.held.delete(key);
+            this.#discardParam(key);
+            this.resync();
+          }
+          done();
+          return;
+        }
+        if (this.out.get(key) === q) this.store.conflicts.add(key);
+        done();
+        this.on.error?.(err, "param");
+      },
     });
   }
 

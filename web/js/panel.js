@@ -20,8 +20,6 @@ export class Panel {
     $("menu").onclick = () => this.open(!this.isOpen);
     $("sNew").onclick = () => this.#newSession();
     $("sOpen").onclick = () => this.#openSession();
-    $("sUndo").onclick = () => this.stepSession(false);
-    $("sRedo").onclick = () => this.stepSession(true);
     $("sClone").onclick = () => this.#cloneSession();
     $("sClose").onclick = () => app.run("session.close", {}, "Close session");
     $("sRoot").onclick = () => this.#chooseRoot();
@@ -79,18 +77,11 @@ export class Panel {
     setTitle($("sDir"), s.open ? "The folder of this session" : "");
     setTitle($("sessBtn"), s.open ? `${s.name}: click to show or hide its folder` : "Click to show where sessions are kept");
     $("sNew").disabled = $("sOpen").disabled = busy;
-    $("sUndo").disabled = !s.open || busy || transport.pending || !s.undo;
-    $("sRedo").disabled = !s.open || busy || transport.pending || !s.redo;
     $("sAutosave").hidden = !s.open;
     $("sClose").disabled = !s.open || busy;
     $("sClone").disabled = !s.open || busy || transport.pending;
     $("sNew").classList.toggle("primary", !s.open);
     $("sHint").hidden = s.open;
-  }
-
-  stepSession(redo) {
-    if ($(redo ? "sRedo" : "sUndo").disabled) return;
-    return this.app.run(redo ? "session.redo" : "session.undo", {}, redo ? "Redo session change" : "Undo session change");
   }
 
   // The session's folder is shown on request: the name is what matters.

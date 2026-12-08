@@ -34,9 +34,9 @@ void bm_utf8_copy(char *dst, const char *src, size_t dstlen);
  * ("group", 0 = none) and has a send for every bus that is no group; a bus
  * says its "role". */
 void bm_json_put_device(bm_json_out *o, const bm_device_model *d);
-void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *t);
-void bm_json_put_bus(bm_json_out *o, const bm_model *m, const bm_bus_model *b);
-void bm_json_put_master(bm_json_out *o, const bm_model *m);
+void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *t, bool wire);
+void bm_json_put_bus(bm_json_out *o, const bm_model *m, const bm_bus_model *b, bool wire);
+void bm_json_put_master(bm_json_out *o, const bm_model *m, bool wire);
 
 /* hello.fx: every effect of the registry and its parameters. */
 void bm_json_put_fx_registry(bm_json_out *o);

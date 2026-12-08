@@ -29,6 +29,7 @@ const char *bm_strerror(int err)
     case BM_ERR_TIMEOUT:         return "timed out";
     case BM_ERR_FULL:            return "full";
     case BM_ERR_STATE:           return "not allowed in this state";
+    case BM_ERR_STALE_TARGET:    return "the edit target changed";
     case BM_ERR_UNSUPPORTED:     return "not supported here";
     case BM_ERR_NOT_IMPLEMENTED: return "not implemented yet";
     case BM_ERR_FORMAT:          return "malformed data";
@@ -49,6 +50,7 @@ const char *bm_err_code(int err)
     case BM_ERR_ACCESS:          return "access";
     case BM_ERR_FULL:            return "full";
     case BM_ERR_STATE:           return "state";
+    case BM_ERR_STALE_TARGET:    return "stale_target";
     case BM_ERR_UNSUPPORTED:     return "unsupported";
     case BM_ERR_NOT_IMPLEMENTED: return "not_implemented";
     case BM_ERR_FORMAT:          return "format";

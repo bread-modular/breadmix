@@ -59,6 +59,7 @@ export class Controls {
   }
 
   unbind(view) {
+    view.endNudges?.();
     const list = this.views.get(view.key)?.filter((v) => v !== view);
     if (list?.length) this.views.set(view.key, list); else this.views.delete(view.key);
     this.gliding.delete(view);
@@ -69,13 +70,9 @@ export class Controls {
   refreshAll() { for (const k of this.views.keys()) this.dirty.add(k); }
 
   // Called by this page's own controls.
-  set(key, v, from) {
+  set(key, v, from, gesture) {
     if (!this.store.canSet(key)) return;
-    // Optional edit observers see only this page's writes, never meter frames,
-    // state refreshes or echoes from another controller.
-    for (const view of this.views.get(key) || [])
-      view.localEdit?.(this.store.value(key), v, this.client.gestures.get(this.store.wire(key)));
-    this.client.set(key, v);
+    this.client.set(key, v, gesture ?? null);
     from?.node?.classList.toggle("edited", this.store.isEdited(key));
     for (const view of this.views.get(key) || []) if (view !== from) this.#render(view, true);
   }
@@ -135,7 +132,7 @@ export class Controls {
     node.setAttribute("aria-label", label);
     node.setAttribute("aria-valuemin", 0);
     node.setAttribute("aria-valuemax", 100);
-    const put = (v) => { if (!store.canSet(key)) return; view.n = s.norm(v); this.gliding.delete(view); view.value(v); view.show(v, view.n); this.set(key, v, view); };
+    const put = (v, gesture) => { if (!store.canSet(key)) return; view.n = s.norm(v); this.gliding.delete(view); view.value(v); view.show(v, view.n); this.set(key, v, view, gesture); };
     const midi = CHOICES.learnable.includes(keyTarget(key).p) ? "; right-click = MIDI" : "";
     let lastTap = -Infinity, tapX = 0, tapY = 0, active = null;
 
@@ -145,20 +142,21 @@ export class Controls {
       node.focus({ preventScroll: true });
       try { node.setPointerCapture(e.pointerId); } catch { /* a scripted event has no real pointer */ }
       active = e.pointerId;
-      client.hold(key);
+      endNudges();
+      const gesture = client.hold(key);
       node.classList.add("held");
       const second = e.timeStamp - lastTap < 350 && Math.hypot(e.clientX - tapX, e.clientY - tapY) < 12;
       const { mode } = store;                      // the mix under the hand: the page may change to the other
       let lastY = e.clientY, n = s.norm(store.value(key)), still = e.pointerType !== "mouse", moved = false, v = store.value(key);
       const move = (ev) => {
-        if (ev.pointerId !== active || store.mode !== mode) return;
+        if (ev.pointerId !== active || store.mode !== mode || !client.isHolding(key, gesture)) return;
         if (still) { if (Math.abs(ev.clientY - e.clientY) < TOUCH_SLOP) return; still = false; lastY = ev.clientY; }
         if (ev.clientY === lastY) return;
         moved = true;
         n = clamp01(n + ((lastY - ev.clientY) / px) * (ev.shiftKey ? FINE : 1));
         lastY = ev.clientY;
         const next = s.denorm(n);
-        if (next !== v) put(v = next);
+        if (next !== v) put(v = next, gesture);
       };
       const up = (ev) => {
         if (ev.pointerId !== active) return;
@@ -166,53 +164,84 @@ export class Controls {
         node.classList.remove("held");
         node.removeEventListener("pointermove", move);
         for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) node.removeEventListener(t, up);
-        if (!moved && ev.type !== "pointercancel") {
-          if (second) { put(s.def); lastTap = -Infinity; } else { lastTap = e.timeStamp; tapX = e.clientX; tapY = e.clientY; }
+        if (!moved && ev.type !== "pointercancel" && client.isHolding(key, gesture)) {
+          if (second) { put(s.def, gesture); lastTap = -Infinity; } else { lastTap = e.timeStamp; tapX = e.clientX; tapY = e.clientY; }
         } else lastTap = -Infinity;
-        client.release(key);
+        client.release(key, gesture);
         this.changed([key]);
       };
       node.addEventListener("pointermove", move);
       for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) node.addEventListener(t, up);
     });
 
-    // The wheel and the keys hold the control for a moment, so an echo cannot jerk it.
-    let holdTimer = 0;
-    const nudge = (n) => {
-      if (holdTimer) clearTimeout(holdTimer); else client.hold(key);
-      holdTimer = setTimeout(() => { holdTimer = 0; client.release(key); this.changed([key]); }, 350);
-      put(s.denorm(clamp01(n)));
+    // Wheel bursts time out; a key gesture lasts until that physical key is released.
+    const WHEEL_IDLE_MS = 350;
+    let wheelTimer = 0, wheelGesture, wheelN = null, wheelAt = 0;
+    let pressedKey, keyGesture;
+    const endWheel = () => {
+      if (!wheelGesture) return;
+      clearTimeout(wheelTimer);
+      client.release(key, wheelGesture);
+      wheelGesture = undefined;
+      wheelN = null;
+      this.changed([key]);
     };
-    let wheelN = null, wheelAt = 0;
+    const endKey = () => {
+      if (!keyGesture) return;
+      client.release(key, keyGesture);
+      pressedKey = keyGesture = undefined;
+      this.changed([key]);
+    };
+    const endNudges = view.endNudges = () => { endWheel(); endKey(); };
     node.addEventListener("wheel", (e) => {
       const d = e.shiftKey ? e.deltaY || e.deltaX : e.deltaY;                       // browsers turn Shift + wheel sideways
       if (e.ctrlKey || !d || (!e.shiftKey && Math.abs(e.deltaX) > Math.abs(e.deltaY))) return;
       e.preventDefault();
+      if (active !== null || keyGesture) return;
       const notches = -d / (e.deltaMode === 1 ? 3 : e.deltaMode === 2 ? 1 : 100);
       // small steps of a touchpad add up in wheelN; the stored value is rounded
-      if (wheelN === null || e.timeStamp - wheelAt > 350) wheelN = s.norm(store.value(key));
+      if (e.timeStamp - wheelAt > WHEEL_IDLE_MS) endWheel();
+      if (!wheelGesture) {
+        wheelN = s.norm(store.value(key));
+        wheelGesture = client.hold(key);
+      }
       wheelAt = e.timeStamp;
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(endWheel, WHEEL_IDLE_MS);
+      // A stale gesture still owns this burst until idle; never retarget its tail.
+      if (!client.isHolding(key, wheelGesture)) return;
       wheelN = clamp01(wheelN + Math.max(-4, Math.min(4, notches)) * 0.02 * (e.shiftKey ? FINE : 1));
-      nudge(wheelN);
+      put(s.denorm(wheelN), wheelGesture);
     }, { passive: false });
 
     node.addEventListener("keydown", (e) => {
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       const n = s.norm(store.value(key));
       const steps = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[e.key];
+      let to;
       if (steps) {
         // never get stuck where one step is less than the rounding
         const step = steps * (e.shiftKey && Math.abs(steps) === 1 ? 0.05 : 0.01), v = store.value(key);
-        let to = n + step;
+        to = n + step;
         if (s.denorm(clamp01(to)) === v) to = s.norm(s.bump ? s.bump(v, Math.sign(step)) : v + Math.sign(step) * 0.05);
-        nudge(to);
-      } else if (e.key === "Home") nudge(0);
-      else if (e.key === "End") nudge(1);
-      else if (e.key === "Delete" || e.key === "Backspace") nudge(s.norm(s.def));
+      } else if (e.key === "Home") to = 0;
+      else if (e.key === "End") to = 1;
+      else if (e.key === "Delete" || e.key === "Backspace") to = s.norm(s.def);
       else return;
       e.preventDefault();
       e.stopPropagation();
+      if (active !== null) return;
+      const physicalKey = e.code || e.key;
+      if (!e.repeat) {
+        endNudges();
+        pressedKey = physicalKey;
+        keyGesture = client.hold(key);
+      }
+      // Ignore auto-repeat from a key whose gesture was interrupted by another action.
+      if (pressedKey === physicalKey && client.isHolding(key, keyGesture)) put(s.denorm(clamp01(to)), keyGesture);
     });
+    node.addEventListener("keyup", (e) => { if ((e.code || e.key) === pressedKey) endKey(); });
+    node.addEventListener("blur", endKey);
 
     let shown = "";
     view.value = (v) => {
@@ -294,16 +323,19 @@ export class Controls {
     input.autocomplete = "off";
     input.spellcheck = false;
     input.setAttribute("aria-label", `${label}, value`);
-    let typing = false;
-    const view = { plain: true, lock: (off) => { input.disabled = off; }, show: (v) => { if (!typing) { const t = s.text(v); if (input.value !== t) input.value = t; } } };
+    let gesture;
+    const view = { plain: true, lock: (off) => { input.disabled = off; }, show: (v) => { if (!gesture) { const t = s.text(v); if (input.value !== t) input.value = t; } } };
     // the press itself must not place the caret: what is typed replaces the old value
     input.addEventListener("mousedown", (e) => { if (document.activeElement !== input && e.button === 0) { e.preventDefault(); input.focus(); input.select(); } });
-    for (const t of ["focus", "input"]) input.addEventListener(t, () => { typing = true; });
+    for (const type of ["focus", "input"])
+      input.addEventListener(type, () => { gesture ??= this.client.hold(key); });
     const finish = (apply) => {
-      if (!typing) return;
-      typing = false;
+      if (!gesture) return;
       const v = s.parse(input.value), old = this.store.value(key);
-      if (apply && !Number.isNaN(v) && input.value !== s.text(old)) this.set(key, v, null);
+      if (apply && this.client.isHolding(key, gesture) && !Number.isNaN(v) && input.value !== s.text(old))
+        this.set(key, v, null, gesture);
+      this.client.release(key, gesture);
+      gesture = undefined;
       view.show(this.store.value(key));
     };
     input.addEventListener("blur", () => finish(true));

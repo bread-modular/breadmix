@@ -5,10 +5,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { axes, dragGain, responseModel, smoothSpectrum } from "../../web/js/contour-plot.js";
 import * as FX from "../../web/js/fx.js";
+import * as Master from "../../web/js/effects/master-model.js";
 import * as P from "../../web/js/protocol.js";
 import { Store } from "../../web/js/store.js";
 import { Client } from "../../web/js/client.js";
 import { FX as MOCK_FX, MockServer } from "../../web/js/mock.js";
+
+// The built-in modules import the browser UI helpers (which register listeners
+// at load time). These tests use only their pure formatter and decoder hooks.
+globalThis.document = { addEventListener() {} };
+const { builtInFxUi } = await import("../../web/js/fx-ui-registry.js");
+delete globalThis.document;
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -90,16 +97,16 @@ test("values: travel, steps, choices, logarithmic ranges", () => {
 
 test("rack knobs preserve startup separately from their firmware travel", () => {
   const fx = FX.parseFx(MOCK_FX), d = fx.get("delayverb"), r = fx.get("resonator");
-  const delay = FX.fxSpec(d.params[0], d.type), feedback = FX.fxSpec(r.params[1], r.type);
+  const delay = builtInFxUi.control(d.params[0], d.type), feedback = builtInFxUi.control(r.params[1], r.type);
   assert.equal(delay.def, 0);
   assert.equal(delay.text(0), "Startup");
   assert.equal(delay.denorm(0), 10 / 44.1);
   assert.equal(delay.parse("Startup"), 0);
-  assert.equal(FX.fxSpec(r.params[0], r.type).denorm(0), 1);
+  assert.equal(builtInFxUi.control(r.params[0], r.type).denorm(0), 1);
   assert.equal(feedback.denorm(0), 50);
   assert.ok(Math.abs(feedback.denorm(63 / 127) - (50 + 50 * 63 / 127)) < 1e-12);
   assert.equal(feedback.parse("0"), 0);
-  const decay = FX.fxSpec(d.params[2], d.type);
+  const decay = builtInFxUi.control(d.params[2], d.type);
   assert.equal(decay.def, 3);
   assert.ok(Math.abs(decay.denorm(100 / 127) - 8.18973446) < 2e-6);
 });
@@ -133,50 +140,50 @@ test("text: units, choices, kHz, ratios, typed values", () => {
   assert.equal(FX.parseValue(g("thr"), "off"), -40);
   assert.equal(FX.parseValue(g("thr"), "−3"), -3);
   assert.equal(FX.shortLabel("Range (max reduction)"), "Range");
-  assert.equal(FX.secondsOf(g("att"), 5), 0.01);
-  assert.equal(FX.secondsOf(g("rel"), 0), 0.1);
-  assert.equal(FX.secondsOf(p("release"), 150), 0.15);
-  assert.equal(FX.summary(par, [-18, 4, 6, 10, 100, 0, 100]), "−18.0 dB · 4.00:1 · mix 100 %");
-  assert.equal(FX.summary(par, [-18, 4, 6, 10, 100, 0, 30]), "−18.0 dB · 4.00:1 · mix 30 %");
-  assert.equal(FX.summary(glue, [-10, 1, 5, 6, 0, 40, 100, 20, 0]), "−10.0 dB · 4:1 · mix 100 %");
-  assert.equal(FX.summary(filter, [1, 30, 0.7071, 1, 0, 16000, 0.7071, 0]), "low cut 30 Hz · high cut off");
+  assert.equal(Master.secondsOf(g("att"), 5), 0.01);
+  assert.equal(Master.secondsOf(g("rel"), 0), 0.1);
+  assert.equal(Master.secondsOf(p("release"), 150), 0.15);
+  assert.equal(builtInFxUi.summary(par, [-18, 4, 6, 10, 100, 0, 100]), "−18.0 dB · 4.00:1 · mix 100 %");
+  assert.equal(builtInFxUi.summary(par, [-18, 4, 6, 10, 100, 0, 30]), "−18.0 dB · 4.00:1 · mix 30 %");
+  assert.equal(builtInFxUi.summary(glue, [-10, 1, 5, 6, 0, 40, 100, 20, 0]), "−10.0 dB · 4:1 · mix 100 %");
+  assert.equal(builtInFxUi.summary(filter, [1, 30, 0.7071, 1, 0, 16000, 0.7071, 0]), "low cut 30 Hz · high cut off");
 });
 
 test("roles: the parameters a graph needs, by their ids", () => {
   const fx = FX.parseFx(MOCK_FX);
-  const mb = fx.get("multiband"), r = FX.roles(mb, FX.ROLES.multiband);
+  const mb = fx.get("multiband"), r = Master.roles(mb, Master.ROLES.multiband);
   assert.deepEqual([r.f1.id, r.f2.id, r.out.id, r.amount.id, r.sc], ["f1", "f2", "out", "amount", null]);
-  assert.deepEqual(FX.BANDS.map((b) => FX.findBand(mb, b, ...FX.ROLES.band.gain).id), ["lo_gain", "mid_gain", "hi_gain"]);
+  assert.deepEqual(Master.BANDS.map((b) => Master.findBand(mb, b, ...Master.ROLES.band.gain).id), ["lo_gain", "mid_gain", "hi_gain"]);
   const other = FX.parseFx([{ type: "x", params: [{ id: "LowCut-Freq" }, { id: "Threshold" }, { id: "b2_ratio" }] }]).get("x");
-  assert.equal(FX.find(other, ...FX.ROLES.filter.lc_f).id, "LowCut-Freq", "case and separators aside");
-  assert.equal(FX.find(other, ...FX.ROLES.comp.thr).id, "Threshold");
-  assert.equal(FX.findBand(other, FX.BANDS[1], "ratio").id, "b2_ratio");
+  assert.equal(FX.find(other, ...Master.ROLES.filter.lc_f).id, "LowCut-Freq", "case and separators aside");
+  assert.equal(FX.find(other, ...Master.ROLES.comp.thr).id, "Threshold");
+  assert.equal(Master.findBand(other, Master.BANDS[1], "ratio").id, "b2_ratio");
   // the compressor: every role its graphs need, fully wet as it comes, not the glue compressor
-  const comp = fx.get("compressor"), c = FX.roles(comp, FX.ROLES.comp);
+  const comp = fx.get("compressor"), c = Master.roles(comp, Master.ROLES.comp);
   assert.deepEqual([comp.label, fx.get("glue").label], ["Compressor", "Glue compressor"]);
   assert.deepEqual(["thr", "ratio", "knee", "att", "rel", "makeup", "mix"].map((k) => c[k].index), [0, 1, 2, 3, 4, 5, 6]);
   assert.equal(c.mix.def, 100, "fully wet");
   // the multiband's split points by the names src/fx/multiband.c gives them
-  const split = FX.roles(FX.parseFx([{ type: "m", params: [{ id: "split_lo" }, { id: "split_hi" }] }]).get("m"), FX.ROLES.multiband);
+  const split = Master.roles(FX.parseFx([{ type: "m", params: [{ id: "split_lo" }, { id: "split_hi" }] }]).get("m"), Master.ROLES.multiband);
   assert.deepEqual([split.f1.id, split.f2.id], ["split_lo", "split_hi"]);
 });
 
 test("graphs: Butterworth cuts, crossovers, compressor curves, envelopes", () => {
-  for (const s of [6, 12, 18, 24, 48]) near(FX.cutDb("lc", 100, s, Math.SQRT1_2, 100), -3.0103, 0.001);
-  near(FX.cutDb("hc", 1000, 24, Math.SQRT1_2, 1000), -3.0103, 0.001);
-  near(FX.cutDb("lc", 100, 12, Math.SQRT1_2, 50), -12.3, 0.05);                  // an octave below: 12 dB less, bilinear
-  near(FX.cutDb("lc", 100, 12, Math.SQRT1_2, 10000), 0, 0.01);
-  near(FX.cutDb("lc", 100, 12, 2, 100), 20 * Math.log10(2), 0.01);               // resonance: Q 2 is +6 dB at the cut
-  near(FX.cutDb("hc", 1000, 48, Math.SQRT1_2, 2000), -48, 1);
-  near(FX.lr4("lc", 500, 500), -6.02, 0.01);                                     // the two halves of a crossover meet at −6 dB
-  assert.equal(FX.slopeOf(null), 12);
-  assert.equal(FX.compGr(-20, -10, 4), 0);
-  near(FX.compGr(-2, -10, 4), 6);
-  near(FX.compGr(-2, -10, 4, 0, 3), 3);                                         // no more than the range
-  near(FX.compGr(-10, -10, 2, 6), 0.375, 1e-9);                                  // in the knee: half way between 0 and the slope
-  near(FX.blendDb(-6, 0, 0, 0.5), -6);
-  near(FX.blendDb(0, 6, 0, 1), -6);
-  const env = FX.envelope(0.001, 0.1);
+  for (const s of [6, 12, 18, 24, 48]) near(Master.cutDb("lc", 100, s, Math.SQRT1_2, 100), -3.0103, 0.001);
+  near(Master.cutDb("hc", 1000, 24, Math.SQRT1_2, 1000), -3.0103, 0.001);
+  near(Master.cutDb("lc", 100, 12, Math.SQRT1_2, 50), -12.3, 0.05);                  // an octave below: 12 dB less, bilinear
+  near(Master.cutDb("lc", 100, 12, Math.SQRT1_2, 10000), 0, 0.01);
+  near(Master.cutDb("lc", 100, 12, 2, 100), 20 * Math.log10(2), 0.01);               // resonance: Q 2 is +6 dB at the cut
+  near(Master.cutDb("hc", 1000, 48, Math.SQRT1_2, 2000), -48, 1);
+  near(Master.lr4("lc", 500, 500), -6.02, 0.01);                                     // the two halves of a crossover meet at −6 dB
+  assert.equal(Master.slopeOf(null), 12);
+  assert.equal(Master.compGr(-20, -10, 4), 0);
+  near(Master.compGr(-2, -10, 4), 6);
+  near(Master.compGr(-2, -10, 4, 0, 3), 3);                                         // no more than the range
+  near(Master.compGr(-10, -10, 2, 6), 0.375, 1e-9);                                  // in the knee: half way between 0 and the slope
+  near(Master.blendDb(-6, 0, 0, 0.5), -6);
+  near(Master.blendDb(0, 6, 0, 1), -6);
+  const env = Master.envelope(0.001, 0.1);
   assert.equal(env[0][1], 0);
   near(Math.max(...env.map((x) => x[1])), 10, 0.01);
   assert.ok(env.at(-1)[1] < 0.01);
@@ -237,12 +244,14 @@ test("client: insert_set, insert_bypass and insert_param; another page in step; 
     await until(() => server.state.tracks[1].inserts[2].params[0] === -10.5 && b.store.value(key) === -10.5);
     const sent = server.received.filter((m) => m.op === "insert_param");
     assert.ok(sent.length >= 3 && sent.length <= took / 30 + 2, `${sent.length} messages in ${took} ms`);
-    assert.deepEqual(Object.keys(sent[0]).sort(), ["id", "op", "param", "seq", "slot", "strip", "value"]);
+    assert.deepEqual(Object.keys(sent[0]).sort(), ["gesture", "id", "instance", "op", "param", "seq", "slot", "strip", "value"]);
+    assert.equal(typeof sent[0].gesture, "string");
+    assert.ok(sent.every(m => m.gesture === sent[0].gesture && m.instance === b.store.insert("track", id, 2).instance));
 
     // bypass by the key's value: 1 = on
     a.client.set(P.fxKey("track", id, 2, "glue", "on"), 0);
     await until(() => b.store.insert("track", id, 2)?.bypass === true);
-    assert.deepEqual(server.received.filter((m) => m.op === "insert_bypass").map(({ seq, ...m }) => m), [{ op: "insert_bypass", strip: "track", id, slot: 2, bypass: true }]);
+    assert.deepEqual(server.received.filter((m) => m.op === "insert_bypass").map(({ seq, ...m }) => m), [{ op: "insert_bypass", strip: "track", id, slot: 2, instance: b.store.insert("track", id, 2).instance, bypass: true }]);
 
     // a held knob keeps its value against another page, and shows that page's after it is let go
     a.client.hold(key);
@@ -342,9 +351,43 @@ test("Contour shows one selected response, scales for stacked gain and ignores n
   assert.ok(model([{...b,gain:-30},{...b,gain:-30}]).span >= 60);
   assert.ok(Math.abs(Math.max(...model([b,b],1,1).sum)-30)<1e-6);
   assert.ok(model([b],0,0,true).sum.every(v => v === 0));
-  assert.equal(model([{...b,type:7}]).span,12);
+  const notch = {...b,type:7};
+  assert.equal(model([notch],0).span,12);
   for (const sign of [-1,1]) {
-    const g = dragGain(12,sign*.96), a = axes(860,260,48000,g.span);
-    assert.ok(Math.abs(a.gain(a.y(g.db))-g.db)<1e-6); assert.equal(dragGain(12,sign).db,sign*30);
+    const stack = Array.from({length:5}, () => ({...b,gain:sign*30}));
+    const stacked = model(stack);
+    near(Math.max(...stacked.sum.map(v => sign*v)),150,1e-6);
+    assert.equal(stacked.span,192);
+    assert.equal(model(stack.map((band,i) => ({...band,on:i===0}))).span,36);
   }
+  const cuts = [{...b,gain:-24},{...b,gain:-24}];
+  assert.equal(model([...cuts,notch],2).span,72);
+});
+
+test("Contour Auto fits the model in both drag directions without feeding back into gain", () => {
+  const band = {freq:1000,gain:0,q:4,type:1,on:1,curve:0};
+  const fit = gain => responseModel([{...band,gain}],0,0,48000,false,160).span;
+  const base = fit(0);
+  for (const sign of [-1,1]) {
+    const path = [0,.55,.79,.89,1,.89,.79,.55,0].map(d => dragGain(base,0,sign*d));
+    assert.deepEqual(path.map(fit),[12,12,18,24,36,24,18,12,12]);
+    assert.equal(path[4],sign*30);
+    assert.equal(path[2],path[6],"returning to the same pointer position restores the same gain");
+    const start = sign*10;
+    assert.equal(dragGain(base,start,0),start);
+    near(dragGain(base,start,-sign*.1),sign*8.8);
+    near(dragGain(base,start,sign/6),sign*30);
+  }
+});
+
+test("Contour fixed spans use linear gain drag and preserve the spectrum scale", () => {
+  near(dragGain(12,10,.1,false),11.2);
+  assert.equal(dragGain(12,26,0,false),26,"starting from a clipped handle preserves its gain");
+  assert.equal(dragGain(12,0,3,false),30,"a captured drag can move past the plot edge");
+  const narrow = axes(860,260,48000,12), wide = axes(860,260,48000,72);
+  assert.equal(narrow.handleY(24),narrow.top);
+  assert.equal(narrow.handleY(-24),narrow.bottom);
+  assert.equal(wide.handleY(24),wide.y(24));
+  near(wide.gain(wide.y(24)),24);
+  for (const db of [0,-12,-48,-96]) assert.equal(narrow.level(db),wide.level(db));
 });

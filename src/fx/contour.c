@@ -17,8 +17,6 @@ static const bm_fx_param_desc params[] = {
     BAND(1), BAND(2), BAND(3), BAND(4), BAND(5),
     {"listen", "Listen", "", "enum", "Full EQ,Solo 1,Solo 2,Solo 3,Solo 4,Solo 5,Focus 1,Focus 2,Focus 3,Focus 4,Focus 5", 0,10,0,1}
 };
-const bm_fx_desc bm_fx_contour_desc = { "contour", "Contour EQ", LISTEN+1, params };
-
 typedef struct {
     fx_ramp coef[6];  /* SVF a1,a2,a3, then dry, band and low weights */
     fx_svf_state state[2];
@@ -119,8 +117,14 @@ static void clear(fx_base *b)
 }
 static const fx_ops ops = { tick, run, clear, prepare, NULL };
 static const bm_processor_vtbl vt = FX_VTBL_METERED("contour");
-bm_processor *bm_fx_contour_create(void)
+static bm_processor *contour_create(const bm_fx_module *module)
 {
-    fx_base *b = fx_new(sizeof(contour), &bm_fx_contour_desc, &ops, &vt);
+    fx_base *b = fx_new(sizeof(contour), &module->desc, &ops, module->vt);
     return b ? &b->proc : NULL;
 }
+
+const bm_fx_module bm_fx_contour_module = {
+    .desc = { "contour", "Contour EQ", LISTEN+1, params },
+    .vt = &vt,
+    .create = contour_create,
+};
