@@ -797,8 +797,42 @@ BM_TEST(real_dynamics_meter_on_slot_six)
     teardown(&f);
 }
 
+BM_TEST(real_contour_spectrum_over_websocket)
+{
+    fixture f;
+    BM_REQUIRE(setup(&f));
+    tc_ws *a = tc_client(f.port);
+    BM_REQUIRE(a);
+    BM_REQUIRE(bm_app_insert_set(f.app, BM_STRIP_TRACK, f.track[0], 0, "contour") == BM_OK);
+    /* Low pass at 20 Hz, below the first dummy input tone. */
+    BM_REQUIRE(bm_app_insert_param(f.app, BM_STRIP_TRACK, f.track[0], 0, 2, 20) == BM_OK);
+    BM_REQUIRE(bm_app_insert_param(f.app, BM_STRIP_TRACK, f.track[0], 0, 0, 5) == BM_OK);
+    char watch[128];
+    snprintf(watch, sizeof watch, "{\"op\":\"insert.watch\",\"strip\":\"track\",\"id\":%u,\"slot\":0", f.track[0]);
+    BM_CHECK_STR(tc_result(a, watch), "ack");
+    const uint64_t until = tc_ms() + 2500;
+    bool measured = false;
+    while (tc_ms() < until && !measured) {
+        bm_json *m = tc_wait(a, "insert.meter", 300);
+        if (!m) continue;
+        const bm_json *pre = tc_path(m, "pre_db"), *post = tc_path(m, "post_db");
+        if (bm_json_len(pre) == BM_SPECTRUM_BINS && bm_json_len(post) == BM_SPECTRUM_BINS) {
+            double source = -96, filtered = -96;
+            for (unsigned i = 0; i < BM_SPECTRUM_BINS; i++) {
+                source = fmax(source, bm_json_num(bm_json_at(pre, i), -96));
+                filtered = fmax(filtered, bm_json_num(bm_json_at(post, i), -96));
+            }
+            measured = source > -50 && filtered < source - 10;
+        }
+        bm_json_free(m);
+    }
+    BM_CHECK(measured);
+    tc_ws_free(a);
+    teardown(&f);
+}
+
 BM_TEST_MAIN("server_inserts",
-             BM_CASE(real_dynamics_meter_on_slot_six), BM_CASE(effects_in_hello_and_slots_in_state),
+             BM_CASE(real_contour_spectrum_over_websocket), BM_CASE(real_dynamics_meter_on_slot_six), BM_CASE(effects_in_hello_and_slots_in_state),
              BM_CASE(every_client_hears_of_a_change), BM_CASE(commands_check_their_members),
              BM_CASE(a_dragged_knob_leaves_the_meters_alone),
              BM_CASE(inserts_are_kept_with_the_session),

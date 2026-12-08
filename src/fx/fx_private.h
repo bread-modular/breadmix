@@ -75,6 +75,8 @@ struct fx_base {
 };
 
 /* Every device's create function. */
+bm_processor *bm_fx_contour_create(void);
+extern const bm_fx_desc bm_fx_contour_desc;
 bm_processor *bm_fx_filter_create(void);
 bm_processor *bm_fx_limiter_create(void);
 bm_processor *bm_fx_multiband_create(void);

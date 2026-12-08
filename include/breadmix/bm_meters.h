@@ -23,6 +23,12 @@ extern "C" {
 /* Combine windows of the same insert stream, preserving independent extrema. */
 static inline void bm_dynamics_meter_merge(bm_dynamics_meter *d, const bm_dynamics_meter *s)
 {
+    if (s->spectrum.ready) {
+        if (!d->spectrum.ready) d->spectrum = s->spectrum;
+        else for (unsigned t = 0; t < 2; t++) for (unsigned k = 0; k < BM_SPECTRUM_BINS; k++)
+            if (s->spectrum.level[t][k] > d->spectrum.level[t][k])
+                d->spectrum.level[t][k] = s->spectrum.level[t][k];
+    }
     if (s->input > d->input) d->input = s->input;
     if (s->output > d->output) d->output = s->output;
     if (s->detector > d->detector) d->detector = s->detector;

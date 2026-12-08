@@ -14,7 +14,7 @@
 
 #include <float.h>
 
-static const char *const types[] = { "filter", "limiter", "multiband", "compressor", "glue", "delayverb", "resonator" };
+static const char *const types[] = { "filter", "limiter", "multiband", "compressor", "glue", "delayverb", "resonator", "contour" };
 #define NTYPES (sizeof types / sizeof types[0])
 
 BM_TEST(registry_lists_the_devices)

@@ -67,6 +67,14 @@ export const FX = [
   { type: "resonator", label: "Resonator", params: [
     P("delay", "Delay", "ms", "lin", 0, 2204 / 44.1, 0), P("feedback", "Feedback", "%", "lin", 0, 100, 0),
   ] },
+  { type: "contour", label: "Contour EQ", params: [
+    ...Array.from({ length: 5 }, (_, i) => {
+      const p = (name, ...args) => P(`b${i+1}_${name}`, `Band ${i+1} ${name}`, ...args);
+      return [p("type", "", "enum", 0, 7, 0, 1, "Empty,Bell,Low shelf,High shelf,High pass,Low pass,Band pass,Notch"),
+        p("on", "", "bool", 0, 1, 1, 1), p("freq", "Hz", "log", 20, 20000, 1000), p("gain", "dB", "lin", -30, 30, 0, 0.1),
+        p("q", "Q", "log", 0.25, 12, 1), p("curve", "", "enum", 0, 2, 0, 1, "Classic,Broad,Tight")];
+    }).flat(), P("listen", "Listen", "", "enum", 0, 10, 0, 1, "Full EQ,Solo 1,Solo 2,Solo 3,Solo 4,Solo 5,Focus 1,Focus 2,Focus 3,Focus 4,Focus 5"),
+  ] },
 ];
 const fxNew = (type) => { const d = FX.find((x) => x.type === type); return d && { type, bypass: false, params: d.params.map((p) => p.def) }; };
 const noInserts = () => Array.from({ length: 4 }, () => null);
