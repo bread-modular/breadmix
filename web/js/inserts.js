@@ -411,9 +411,9 @@ export class Inserts {
     if (last?.stream === m.stream && last.rate === m.rate && m.frame <= last.frame) return;
     if (last && (at - last.at > NO_FRAMES_MS || last.stream !== m.stream || last.rate !== m.rate)) this.resetHistory();
     if (m.type === "contour") {
-      const valid = a => Array.isArray(a) && a.length === 80 && a.every(Number.isFinite);
+      const valid = a => Array.isArray(a) && (a.length === 80 || a.length === 384) && a.every(Number.isFinite);
       this.lastFrame = { at, frame: m.frame, rate: m.rate, stream: m.stream,
-        pre: valid(m.pre_db) ? m.pre_db : null, post: valid(m.post_db) ? m.post_db : null };
+        pre: valid(m.pre_db) ? m.pre_db : null, post: valid(m.post_db) && m.post_db.length === m.pre_db?.length ? m.post_db : null };
       this.liveDirty = true;
       return;
     }

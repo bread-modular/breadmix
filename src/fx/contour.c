@@ -9,7 +9,7 @@ enum { TYPE, ENABLED, HZ, GAIN, Q, CURVE, STRIDE, BANDS = 5, LISTEN = STRIDE * B
     {"b" #i "_type", "Band " #i " type", "", "enum", "Empty,Bell,Low shelf,High shelf,High pass,Low pass,Band pass,Notch", 0,7,0,1}, \
     {"b" #i "_on", "Band " #i " enabled", "", "bool", "", 0,1,1,1}, \
     {"b" #i "_freq", "Band " #i " frequency", "Hz", "log", "", 20,20000,1000,0}, \
-    {"b" #i "_gain", "Band " #i " gain", "dB", "lin", "", -18,18,0,0.1f}, \
+    {"b" #i "_gain", "Band " #i " gain", "dB", "lin", "", -30,30,0,0.1f}, \
     {"b" #i "_q", "Band " #i " Q", "Q", "log", "", 0.25f,12,1,0}, \
     {"b" #i "_curve", "Band " #i " bell curve", "", "enum", "Classic,Broad,Tight", 0,2,0,1}
 static const bm_fx_param_desc params[] = {

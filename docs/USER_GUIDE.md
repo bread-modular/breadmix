@@ -233,9 +233,13 @@ To select without toggling on touch, use its numbered tab. Press **Delete** or
 **Redo** (Ctrl/⌘ Shift Z) operate on edits in the open EQ editor, one gesture at
 a time. Undoing a drag restores frequency and gain together.
 
-The amber line is the combined filter response (left scale, dB); each band's
-pastel outline matches its numbered tab. The dashed **Pre** trace is the actual
-input spectrum and the brighter, solid **Post** trace is the output (right
+The yellow line is the combined response. Select a numbered point or tab to
+overlay just that band in its own color. Click its tab again for the combined
+curve alone. Bell and shelf gains run from −30 to
++30 dB; the left scale expands for larger or stacked changes and tightens again
+for small edits. The spectrum keeps its own dBFS scale. Overlapping analysis
+windows preserve fine peaks without making the trace jump. In **Pre + Post**,
+the dashed **Pre** trace is the input spectrum and the brighter, solid **Post** trace is the output (right
 scale, dBFS). Use the bottom-left menu to see either trace or both. This only
 changes the display, not what you hear.
 **Solo** runs only the selected filter. **Focus** instead passes a narrow slice

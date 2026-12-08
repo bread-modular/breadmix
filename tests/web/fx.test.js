@@ -3,7 +3,7 @@
 // and the client's insert_set / insert_bypass / insert_param against the mock daemon.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { smoothSpectrum } from "../../web/js/contour-plot.js";
+import { axes, dragGain, responseModel, smoothSpectrum } from "../../web/js/contour-plot.js";
 import * as FX from "../../web/js/fx.js";
 import * as P from "../../web/js/protocol.js";
 import { Store } from "../../web/js/store.js";
@@ -310,4 +310,20 @@ test("Contour spectrum smooths separate taps, preserves raw data and clears gaps
   assert.deepEqual(smoothSpectrum(state,frame(51,-90,-80,2),51).pre,[-90]);
   assert.deepEqual(smoothSpectrum(state,frame(2000,-90,-80),2000).post,[-80]);
   assert.equal(smoothSpectrum(state,null),null);
+});
+
+test("Contour shows one selected response, scales for stacked gain and ignores notch tails", () => {
+  const b = {freq:1000,gain:30,q:4,type:1,on:1,curve:0};
+  const model = (bs,sel=-1,listen=0,bypassed=false) => responseModel(bs,sel,listen,48000,bypassed,160);
+  const m = model([b,b]);
+  assert.equal(m.highlight,null); assert.ok(m.span >= 60 && Math.abs(Math.max(...m.sum)-60)<1e-6);
+  const s = model([b,b],1); assert.deepEqual(s.sum,m.sum); assert.ok(Math.abs(Math.max(...s.highlight)-30)<1e-6);
+  assert.ok(model([{...b,gain:-30},{...b,gain:-30}]).span >= 60);
+  assert.ok(Math.abs(Math.max(...model([b,b],1,1).sum)-30)<1e-6);
+  assert.ok(model([b],0,0,true).sum.every(v => v === 0));
+  assert.equal(model([{...b,type:7}]).span,12);
+  for (const sign of [-1,1]) {
+    const g = dragGain(12,sign*.96), a = axes(860,260,48000,g.span);
+    assert.ok(Math.abs(a.gain(a.y(g.db))-g.db)<1e-6); assert.equal(dragGain(12,sign).db,sign*30);
+  }
 });

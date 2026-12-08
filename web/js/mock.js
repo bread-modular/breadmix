@@ -71,7 +71,7 @@ export const FX = [
     ...Array.from({ length: 5 }, (_, i) => {
       const p = (name, ...args) => P(`b${i+1}_${name}`, `Band ${i+1} ${name}`, ...args);
       return [p("type", "", "enum", 0, 7, 0, 1, "Empty,Bell,Low shelf,High shelf,High pass,Low pass,Band pass,Notch"),
-        p("on", "", "bool", 0, 1, 1, 1), p("freq", "Hz", "log", 20, 20000, 1000), p("gain", "dB", "lin", -18, 18, 0, 0.1),
+        p("on", "", "bool", 0, 1, 1, 1), p("freq", "Hz", "log", 20, 20000, 1000), p("gain", "dB", "lin", -30, 30, 0, 0.1),
         p("q", "Q", "log", 0.25, 12, 1), p("curve", "", "enum", 0, 2, 0, 1, "Classic,Broad,Tight")];
     }).flat(), P("listen", "Listen", "", "enum", 0, 10, 0, 1, "Full EQ,Solo 1,Solo 2,Solo 3,Solo 4,Solo 5,Focus 1,Focus 2,Focus 3,Focus 4,Focus 5"),
   ] },

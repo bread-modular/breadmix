@@ -877,9 +877,10 @@ frame (only sent to its subscriber, about 30 Hz):
   `detector_db` is the largest detected level across active bands (Peak or RMS).
   `filter` sends only `input_db` and `output_db` levels: no detector or GR.
 - `contour` sends no detector or GR. After the first complete analysis window,
-  `pre_db` and `post_db` are 80 integer dBFS values (floor −96), centered at
-  `20 * 1000^(i/79)` Hz, i = 0…79. Each trace is measured from a 4096-frame
-  Hann-windowed FFT, combining stereo power, not summing the channels. Missing
+  `pre_db` and `post_db` are 384 integer dBFS values (floor −96), centered at
+  `20 * 1000^(i/383)` Hz, i = 0…383. Each trace is measured from an 8192-frame
+  Hann-windowed FFT with a 2048-frame hop. Neighboring windows are averaged in
+  power; stereo channels do not cancel. Missing
   traces mean not ready, not silence.
 - When unavailable (bypassed, empty, unsupported, missing strip or stopped
   engine), the frame contains only `op`, `seq`, `strip`, `id`, `slot` and

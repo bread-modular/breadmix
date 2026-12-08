@@ -1219,13 +1219,17 @@ try {
     await f.click(`${buttons}:nth-child(3)`); await f.until(`${values}[30] === 6`);
     await f.click(`${buttons}:first-child`); await f.until(`${values}[30] === 0 && ${values}[1] === 0 && ${values}[0] === 1 && ${values}[6] === 1`);
     await f.click(`${buttons}:first-child`);
-    await f.eval(`breadmix.mock.insertMeter({type:"contour",active:true,frame:1024,rate:48000,stream:1,input_db:-9,output_db:-12,pre_db:Array(80).fill(-36),post_db:Array(80).fill(-48)})`);
+    await f.eval(`breadmix.mock.insertMeter({type:"contour",active:true,frame:1024,rate:48000,stream:1,input_db:-9,output_db:-12,pre_db:Array(384).fill(-36),post_db:Array(384).fill(-48)})`);
     await f.until(`document.querySelector('.eq-status').textContent.includes('Live spectrum')`);
     for (const m of ["pre","post","both"]) {
       await f.eval(`(()=>{const s=document.querySelector('.eq-display'); s.value='${m}'; s.dispatchEvent(new Event('change'));})()`);
       is(await f.eval(`[document.querySelector('.eq-pre').hidden,document.querySelector('.eq-post').hidden]`),
         [m === "post",m === "pre"],`legend follows ${m} display`);
     }
+    const before = await f.eval(`JSON.stringify(${values})`);
+    await f.click('.eq-tab'); await f.until(`!document.querySelector('.eq-tab.on')`, "combined curve alone");
+    await f.click('.eq-tab'); await f.until(`!!document.querySelector('.eq-tab.on')`, "overlay just that band");
+    is(await f.eval(`JSON.stringify(${values})`),before,"toggling the overlay never edits audio");
     await f.shot(join(shots,"contour-eq.png"));
   });
   await step("FX pages: all shipped controls and actual SVGs fit on Mac, phone portrait and landscape", async () => {

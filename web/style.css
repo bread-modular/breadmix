@@ -520,7 +520,7 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
 }
 
 /* Contour EQ: pastel numbers identify bands; amber is their audible sum. */
-.eq-stage { display:grid; grid-template-columns:minmax(0,1fr) minmax(215px,265px); gap:8px; width:100%; min-height:0; }
+.eq-stage { --eq-sum:#f5cd59; display:grid; grid-template-columns:minmax(0,1fr) minmax(215px,265px); gap:8px; width:100%; min-height:0; }
 .eq-graph,.eq-inspector { min-width:0; min-height:0; border:1px solid var(--line); background:var(--surface-0); border-radius:6px; }
 .eq-graph { display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
 .eq-heading,.eq-tabs,.eq-bandhead,.eq-actions,.eq-selects,.eq-legend { display:flex; align-items:center; gap:6px; }
@@ -531,6 +531,7 @@ body.fxed-open:has(#learnBar:not([hidden])) #toasts { bottom: calc(var(--fx-px) 
 .eq-legend span::before { content:""; display:inline-block; width:11px; height:2px; margin:0 4px 3px 0; background:var(--accent); }
 .eq-legend { margin-left:auto; }
 .eq-legend .eq-pre::before { height:0; border-top:2px dashed var(--text-muted); background:transparent; }
+.eq-legend .eq-sum::before { background:var(--eq-sum); }
 .eq-legend .eq-post::before { background:var(--level); }
 .eq-footer { display:flex; flex-wrap:wrap; align-items:center; gap:3px 9px; padding:3px 7px; border-top:1px solid var(--grid); }
 .eq-footer .eq-display { width:auto; height:23px; font-size:11px; }

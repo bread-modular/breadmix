@@ -1,6 +1,6 @@
 // The exact settled response of src/fx/contour.c. In normalized analog
 // coordinates, LP = 1/D, BP = jw/D and D = 1-w²+jkw (bilinear warp).
-export const COLORS = ["#ebbc8e", "#a9cbd6", "#c6b6db", "#baccab", "#dfaab5"];
+export const COLORS = ["#ba816d", "#699eae", "#9e88b7", "#859f78", "#b57e97"];
 export const hasGain = type => type >= 1 && type <= 3;
 export const defaultType = (hz, db) => hz < 80 ? (db < -8 ? 4 : 2) : hz > 6000 ? (db < -8 ? 5 : 3) : 1;
 export function response(b, fs, focus = false) {
@@ -22,19 +22,19 @@ export function response(b, fs, focus = false) {
   };
 }
 
-export function axes(w, h, fs) {
+export function axes(w, h, fs, span = 12) {
   const left = 29, right = w-29, top = 14, bottom = h-21, maxHz = Math.min(20000, fs*0.45);
   const width = Math.max(1,right-left), height = Math.max(1,bottom-top), log = Math.log(maxHz/20);
-  return { left, right, top, bottom, maxHz, x: f => left+width*Math.log(f/20)/log,
+  return { left, right, top, bottom, maxHz, span, x: f => left+width*Math.log(f/20)/log,
     hz: x => 20*Math.exp(Math.min(1,Math.max(0,(x-left)/width))*log),
-    y: d => top + (18-d)/36 * height, gain: y => Math.min(18,Math.max(-18,18-(y-top)/height*36)),
+    y: d => top + (1-d/span)*height/2, gain: y => Math.min(30,Math.max(-30,span*(1-2*(y-top)/height))),
     level: d => bottom-height*Math.min(1, Math.max(0,(d+96)/96)) };
 }
 
 // Display ballistics only: preserve raw bins. Never blend across streams or gaps.
 export function smoothSpectrum(last, frame, now = performance.now()) {
   if (!frame?.pre || !frame.post) return null;
-  if (!last || frame.stream !== last.frame.stream || frame.rate !== last.frame.rate ||
+  if (!last || frame.pre.length !== last.pre.length || frame.stream !== last.frame.stream || frame.rate !== last.frame.rate ||
       frame.frame < last.frame.frame || frame.at-last.frame.at > 500) {
     return {frame, at:now, moving:false, pre:frame.pre.slice(), post:frame.post.slice()};
   }
@@ -68,22 +68,66 @@ function spectrumPath(trace, a) {
   return path;
 }
 
-export function drawPlot(canvas, bands, selected, listen, fs, meter, bypass, display, palette) {
+// Cache this model across meter frames. Include exact band centers so narrow
+// resonances contribute to the range even on a small phone canvas.
+export function responseModel(bands, selected, listen, fs, bypass, steps) {
+  const hi = Math.min(20000,fs*.45), log = Math.log(hi/20);
+  const fraction = Array.from({length:steps+1}, (_,i) => i/steps);
+  for (const b of bands) if (b.type) fraction.push(Math.log(Math.min(hi,b.freq)/20)/log);
+  fraction.sort((a,b) => a-b);
+  const warped = fraction.map(t => Math.tan(Math.PI*20*Math.exp(log*t)/fs));
+  const target = (listen-1)%bands.length, audition = listen && bands[target]?.type && bands[target]?.on;
+  const sum = fraction.map(() => 0), gainSum = sum.slice();
+  let highlight = null, highlightActive = false, extent = 0;
+  for (const [i,b] of bands.entries()) {
+    if (!b.type) continue;
+    if (hasGain(b.type)) extent = Math.max(extent,Math.abs(b.gain)); // all handles stay reachable
+    const active = !bypass && b.on && (!audition || i === target);
+    if (!active && i !== selected) continue;
+    const focused = audition && listen > bands.length && i === target;
+    const values = warped.map(response(b,fs,focused));
+    if (i === selected) { highlight = values; highlightActive = active; }
+    for (let k=0;k<values.length;k++) {
+      const v = values[k], gainBand = !focused && hasGain(b.type);
+      if (active) { sum[k] += v; if (gainBand) gainSum[k] += v; }
+      if (i === selected) extent = Math.max(extent,gainBand ? Math.abs(v) : v);
+    }
+  }
+  // Don't zoom out to fit the infinite attenuation of a notch or a pass filter.
+  for (let k=0;k<sum.length;k++) extent = Math.max(extent,sum[k],Math.min(-sum[k],-gainSum[k]));
+  const span = [12,18,24,36,48,72,96,144,192].find(v => v >= extent*1.06) ?? 240;
+  return {fraction,sum,highlight,highlightActive,span};
+}
+
+// Near a plot edge, open the range progressively. Base the entire gesture on
+// its starting scale, not yesterday's pointermove (which would feed back).
+export function dragGain(base, fraction, startFraction = 0) {
+  const u = Math.min(1,Math.abs(fraction));
+  const knee = Math.min(1,Math.max(.76,Math.abs(startFraction)));
+  const extra = knee < 1 ? Math.max(0,(u-knee)/(1-knee))*Math.max(0,30-base) : 0;
+  const span = base + (u ? extra/u : 0);
+  return {span, db: Math.sign(fraction)*Math.min(30,u*span)};
+}
+
+export function drawPlot(canvas, bands, selected, fs, meter, display, palette, model, span) {
   const w = canvas.clientWidth, h = canvas.clientHeight, ratio = window.devicePixelRatio || 1;
   if (!w || !h) return;
   if (canvas.width !== Math.round(w*ratio) || canvas.height !== Math.round(h*ratio)) {
     canvas.width = Math.round(w*ratio); canvas.height = Math.round(h*ratio);
   }
-  const ctx = canvas.getContext("2d"), a = axes(w,h,fs);
+  const ctx = canvas.getContext("2d"), a = axes(w,h,fs,span);
   ctx.setTransform(ratio,0,0,ratio,0,0); ctx.clearRect(0,0,w,h);
   ctx.font = "10px system-ui";
   function line(x,y,x1,y1,color) {
     ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.moveTo(x,y); ctx.lineTo(x1,y1); ctx.stroke();
   }
   ctx.textAlign = "right";
-  for (const db of [-18,-12,-6,0,6,12,18]) {
-    const y = a.y(db); line(a.left,y,a.right,y,db ? "#292925" : "#575449");
-    if (h > 150 || db % 12 === 0) { ctx.fillStyle = "#aaa99c"; ctx.fillText(db > 0 ? `+${db}` : db, a.left-5,y+3); }
+  const maxTicks = h > 155 ? 3 : 2;
+  const tick = [3,6,12,18,24,36,48,72,96,120].find(v => v >= span/maxTicks);
+  const ticks = Math.floor(span/tick);
+  for (let i=-ticks;i<=ticks;i++) {
+    const db = i*tick, y = a.y(db); line(a.left,y,a.right,y,db ? "#292925" : "#575449");
+    ctx.fillStyle = "#aaa99c"; ctx.fillText(db > 0 ? `+${db}` : db, a.left-5,y+3);
   }
   ctx.textAlign = "left"; ctx.fillStyle = "#97998f";
   for (const db of [0,-48,-96]) ctx.fillText(db,a.right+4,a.level(db)+3);
@@ -100,40 +144,36 @@ export function drawPlot(canvas, bands, selected, listen, fs, meter, bypass, dis
     if (!meter?.[name] || (display !== "both" && name !== display)) continue;
     const path = spectrumPath(meter[name],a), area = new Path2D(path);
     area.lineTo(a.x(20000),a.bottom); area.lineTo(a.left,a.bottom); area.closePath();
-    ctx.fillStyle = palette[name]; ctx.globalAlpha = name === "post" ? 0.13 : 0.06; ctx.fill(area);
+    const fade = ctx.createLinearGradient(0,a.top,0,a.bottom);
+    fade.addColorStop(0,palette[name]); fade.addColorStop(1,"transparent");
+    ctx.fillStyle = fade; ctx.globalAlpha = name === "post" ? .42 : .18; ctx.fill(area);
     traces.push({name,path});
   }
   ctx.globalAlpha = 1;
   for (const {name,path} of traces) {
-    ctx.strokeStyle = palette[name]; ctx.lineWidth = name === "pre" ? 2.6 : 1.8;
-    ctx.setLineDash(name === "pre" ? [4,4] : []); ctx.stroke(path);
+    ctx.strokeStyle = palette[name]; ctx.lineWidth = name === "pre" ? 1.25 : 1.6;
+    ctx.setLineDash(name === "pre" && display === "both" ? [3,3] : []); ctx.stroke(path);
   }
   ctx.setLineDash([]);
-  const target = (listen-1)%bands.length, audition = listen && bands[target]?.type && bands[target]?.on;
-  const curves = bands.map((b,i) => b.type && response(b,fs,audition && listen > bands.length && i === target));
-  const points = Math.max(64,Math.min(600,Math.ceil((a.right-a.left)/2)));
-  const xs = Array.from({length: points+1}, (_,i) => a.left+(a.right-a.left)*i/points);
-  const warped = xs.map(x => Math.tan(Math.PI*a.hz(x)/fs)), sum = xs.map(() => 0);
-  function curve(values, color, weight, fill) {
-    ctx.beginPath(); xs.forEach((x,i) => i ? ctx.lineTo(x,a.y(values[i])) : ctx.moveTo(x,a.y(values[i])));
+  function curve(values,color,weight,fill) {
+    ctx.beginPath(); model.fraction.forEach((t,i) => {
+      const x = a.left+t*(a.right-a.left); if (i) ctx.lineTo(x,a.y(values[i])); else ctx.moveTo(x,a.y(values[i]));
+    });
     ctx.strokeStyle = color; ctx.lineWidth = weight; ctx.stroke();
     if (fill) { ctx.lineTo(a.right,a.y(0)); ctx.lineTo(a.left,a.y(0)); ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); }
   }
-  bands.forEach((b,i) => {
-    if (!curves[i]) return;
-    const active = !bypass && b.on && (!audition || i === target), values = warped.map(curves[i]);
-    if (active) values.forEach((v,k) => { sum[k] += v; });
-    ctx.setLineDash(active ? [] : [3,4]);
-    curve(values, COLORS[i]+(active ? "ed" : "77"),active ? (i === selected ? 3.6 : 2.8) : 1.4,
-      active ? COLORS[i]+(i === selected ? "28" : "12") : null);
-  });
-  ctx.setLineDash([]); curve(sum,"#e3a443",1.65); ctx.restore();
+  if (model.highlight) {
+    ctx.setLineDash(model.highlightActive ? [] : [3,4]);
+    // A wider outline remains visible under the sum even for a single band.
+    curve(model.highlight,COLORS[selected],4.5,COLORS[selected]+"26");
+  }
+  ctx.setLineDash([]); curve(model.sum,palette.sum,2); ctx.restore();
   bands.forEach((b,i) => {
     if (!b.type) return;
     const x = a.x(Math.min(b.freq,a.maxHz)), y = a.y(hasGain(b.type) ? b.gain : 0);
-    ctx.beginPath(); ctx.arc(x,y,8,0,2*Math.PI); ctx.fillStyle = b.on ? COLORS[i] : "#353531"; ctx.fill();
-    ctx.strokeStyle = COLORS[i]; ctx.lineWidth = 1; ctx.stroke();
-    if (i === selected) { ctx.beginPath(); ctx.arc(x,y,11,0,2*Math.PI); ctx.stroke(); }
-    ctx.fillStyle = b.on ? "#232320" : COLORS[i]; ctx.font = "bold 10px system-ui"; ctx.fillText(i+1,x,y+3.5);
+    ctx.beginPath(); ctx.arc(x,y,9,0,2*Math.PI); ctx.fillStyle = b.on ? COLORS[i] : "#353531"; ctx.fill();
+    ctx.strokeStyle = b.on ? "#201f22" : COLORS[i]; ctx.lineWidth = 1.7; ctx.stroke();
+    if (i === selected) { ctx.beginPath(); ctx.arc(x,y,11.5,0,2*Math.PI); ctx.strokeStyle = COLORS[i]; ctx.lineWidth = 2; ctx.stroke(); }
+    ctx.fillStyle = b.on ? "#131318" : COLORS[i]; ctx.font = "bold 10px system-ui"; ctx.fillText(i+1,x,y+3.5);
   });
 }

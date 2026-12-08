@@ -1,7 +1,7 @@
 import { btn, el, setText } from "./ui.js";
 import { fText } from "./fx.js";
 import { ContourHistory } from "./contour-history.js";
-import { smoothSpectrum, axes, COLORS, defaultType, drawPlot, hasGain } from "./contour-plot.js";
+import { responseModel, dragGain, smoothSpectrum, axes, COLORS, defaultType, drawPlot, hasGain } from "./contour-plot.js";
 
 export function contourView(ed, desc) {
   const lookup = Object.fromEntries(desc.params.map(p => [p.id,p])), listen = lookup.listen;
@@ -12,6 +12,7 @@ export function contourView(ed, desc) {
   const fs = () => ed.app.store.state?.engine?.sample_rate || 48000;
   const mode = () => val(listen), listened = () => (mode()-1)%bands.length;
   let selected = mode() ? listened() : -1, drag = null, tap = null, action = null, spectrum = null;
+  let model, modelKey, span = 12;
   const history = new ContourHistory();
   for (const p of desc.params) ed.parts.push(ed.app.controls.bind(ed.key(p),null,{
     show() {}, localEdit(old,v,gesture) { history.record(p,old,v,action ?? gesture,selected); },
@@ -26,7 +27,7 @@ export function contourView(ed, desc) {
   const stage = el("div","eq-stage"), graph = el("section","eq-graph"), rail = el("section","eq-inspector");
   const head = el("div","eq-heading"), badge = el("strong","eq-caption","Frequency response"), legend = el("div","eq-legend");
   const pre = el("span","eq-pre","Pre"), post = el("span","eq-post","Post");
-  legend.append(pre,post,el("span","eq-sum","EQ"));
+  legend.append(pre,post,el("span","eq-sum","Combined"));
   const undo = btn("mini eq-undo","Undo",() => step(false),"Undo EQ edit (Ctrl/⌘ Z)"),
     redo = btn("mini eq-redo","Redo",() => step(true),"Redo EQ edit (Ctrl/⌘ Shift Z)");
   head.append(badge,legend,undo,redo);
@@ -40,13 +41,16 @@ export function contourView(ed, desc) {
   footer.append(picker,status); canvas.tabIndex = 0;
   canvas.setAttribute("role","img"); canvas.setAttribute("aria-label","Log frequency graph. Click to add a band; drag a numbered point to edit. Double-click or tap a point to toggle it. Delete removes the selected band. Keyboard users can use Add band and the inspector.");
   well.append(canvas); graph.append(head,well,footer); stage.append(graph,rail); ed.body.append(stage);
-  const theme = getComputedStyle(stage), palette = { pre:theme.getPropertyValue("--text-muted").trim(), post:theme.getPropertyValue("--level").trim() };
+  const theme = getComputedStyle(stage), palette = { pre:theme.getPropertyValue("--text-muted").trim(), post:theme.getPropertyValue("--level").trim(), sum:theme.getPropertyValue("--eq-sum").trim() };
   const tabs = el("div","eq-tabs"), inspectors = el("div","eq-details");
-  const empty = el("div","eq-empty"); empty.append(el("strong","","Start with a flat EQ"),el("span","","Click the graph to place a band, or use + Band. The edges suggest shelves and cuts; the middle starts with a bell."));
+  const empty = el("div","eq-empty"), emptyTitle = el("strong"), hint = el("span"); empty.append(emptyTitle,hint);
   const add = btn("mini eq-add","+ Band", () => edit(() => create(1000,0)), "Add a bell at 1 kHz");
   rail.append(tabs,empty,inspectors);
   const parts = bands.map((b,i) => {
-    const tab = btn("mini eq-tab",String(i+1),() => select(i)); tab.style.setProperty("--band", COLORS[i]);
+    const tab = btn("mini eq-tab",String(i+1),() => {
+      if (selected !== i) select(i);
+      else { selected = -1; render(); } // aggregate only, without touching audio
+    }); tab.style.setProperty("--band", COLORS[i]);
     tab.setAttribute("aria-label",`Select band ${i+1}`); tabs.append(tab);
     const section = el("div","eq-band"), header = el("div","eq-bandhead"), title = el("strong","eq-caption");
     title.style.color = COLORS[i];
@@ -96,12 +100,14 @@ export function contourView(ed, desc) {
   function pressed(n,on) { n.classList.toggle("on",!!on); n.setAttribute("aria-pressed",!!on); }
   function render() {
     const values = read(), m = mode(), bypass = ed.bypassed(), frame = ed.currentFrame();
-    if (!values[selected]?.type) selected = values.findIndex(b => b.type);
+    if (!values[selected]?.type) selected = -1;
     const count = values.filter(b => b.type).length;
     undo.disabled = !!drag || !history.past.length; redo.disabled = !!drag || !history.future.length;
     pre.hidden = picker.value === "post"; post.hidden = picker.value === "pre";
     rail.style.setProperty("--band",COLORS[selected] ?? "var(--line)");
-    empty.hidden = count !== 0; add.disabled = count === bands.length;
+    empty.hidden = selected !== -1;
+    setText(emptyTitle,count ? "Select a band" : "Start with a flat EQ");
+    setText(hint,count ? "Choose a numbered point or tab to see its response against the combined curve." : "Click the graph to place a band, or use + Band."); add.disabled = count === bands.length;
     values.forEach((b,i) => {
       const p = parts[i]; p.tab.hidden = !b.type; p.section.hidden = selected !== i;
       p.tab.classList.toggle("disabled-band",!b.on); pressed(p.tab,selected === i);
@@ -116,11 +122,15 @@ export function contourView(ed, desc) {
     setText(status,`${state}   ·   ${count}/${bands.length} bands   ·   ${frame?.pre ? "Live spectrum (dBFS)" : "No spectrum"}`);
     spectrum = smoothSpectrum(spectrum,frame);
     if (spectrum?.moving) ed.liveDirty = true;
-    drawPlot(canvas,values,selected,m,fs(),spectrum,bypass,picker.value,palette);
+    const rate = fs(), steps = Math.max(128,Math.min(1200,canvas.clientWidth));
+    const key = JSON.stringify([values,selected,m,rate,bypass,steps]);
+    if (modelKey !== key) { model = responseModel(values,selected,m,rate,bypass,steps); modelKey = key; }
+    span = drag?.span ?? model.span;
+    drawPlot(canvas,values,selected,rate,spectrum,picker.value,palette,model,span);
   }
   function point(e) {
     const r = canvas.getBoundingClientRect(), x = e.clientX-r.left, y = e.clientY-r.top;
-    const a = axes(r.width,r.height,fs()); return { x,y,a,hz:a.hz(x),db:a.gain(y) };
+    const a = axes(r.width,r.height,fs(),span); return { x,y,a,hz:a.hz(x),db:a.gain(y) };
   }
   canvas.addEventListener("pointerdown",e => {
     if (e.button || drag) return;
@@ -134,15 +144,19 @@ export function contourView(ed, desc) {
     if (existing) select(i); else i = create(hz,db);
     canvas.focus({preventScroll:true});
     const b = bands[i], keys = [ed.key(b.freq),ed.key(b.gain)];
-    drag = {id:e.pointerId,i,keys,x,y,existing,moved:false}; keys.forEach(k => ed.app.client.hold(k));
+    drag = {id:e.pointerId,i,keys,x,y,existing,moved:false,base:a.span,span:a.span,start:db/a.span}; keys.forEach(k => ed.app.client.hold(k));
     e.preventDefault(); if (canvas.hasPointerCapture(e.pointerId) || e.isTrusted) canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener("pointermove",e => {
     if (!drag || e.pointerId !== drag.id) return;
-    const b = bands[drag.i], {x,y,hz,db} = point(e); if (!val(b.type)) return;
+    const b = bands[drag.i], {x,y,hz,a} = point(e); if (!val(b.type)) return;
     if (!drag.moved && Math.hypot(x-drag.x,y-drag.y) < (e.pointerType === "mouse" ? 3 : 7)) return;
     drag.moved = true; tap = null;
-    set(b.freq,Math.round(hz)); if (hasGain(val(b.type))) set(b.gain,db);
+    set(b.freq,Math.round(hz));
+    if (hasGain(val(b.type))) {
+      const z = dragGain(drag.base,1-2*(y-a.top)/(a.bottom-a.top),drag.start);
+      drag.span = z.span; set(b.gain,z.db);
+    }
   });
   function release(e) {
     if (!drag || (e && e.pointerId !== drag.id)) return;
