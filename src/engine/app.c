@@ -4118,8 +4118,9 @@ static int take_param_edit(bm_app *a, bm_strip_kind kind, uint32_t strip_id, bm_
 {
     bm_mutex_lock(a->lock);
     take_learned_locked(a);
-    uint16_t slot;
-    uint8_t send;
+    /* Both are set whenever the target is found; GCC cannot see that. */
+    uint16_t slot = 0;
+    uint8_t send = 0;
     int rc = edit_target_locked(a, kind, strip_id, param, bus_id, &slot, &send, instance);
     if (kind == BM_STRIP_MASTER) strip_id = 0;
     if (param != BM_PARAM_SEND) bus_id = 0;
