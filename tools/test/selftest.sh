@@ -26,7 +26,7 @@ OWN_BUILD=${BUILD:-build}
 BUILD=build
 T=$(mktemp -d "${TMPDIR:-/tmp}/breadmix-selftest.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
-unset FILES BASE UI SMOKE_LIST FIREFOX
+unset FILES BASE UI SMOKE_LIST FIREFOX CHROME BROWSER
 export CHECK_DIR="$T/check" BUILD
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); }
@@ -310,6 +310,12 @@ SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=auto JOBS=2
 SMOKE_LIST="$T/list" FILES=web/js/mock.js FIREFOX="$T/no-firefox" UI=1 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
 [ $rc -eq 1 ] && grep -q "CHECK FAILED: the browser tests could not run" "$T/out" && ok \
     || bad "UI=1 without a browser: exit $rc, $(tail -3 "$T/out")"
+SMOKE_LIST="$T/list" FILES=web/js/mock.js CHROME="$T/no-chrome" UI=1 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+[ $rc -eq 1 ] && grep -q "CHECK FAILED: the browser tests could not run" "$T/out" && ok \
+    || bad "UI=1 with missing CHROME: exit $rc, $(tail -3 "$T/out")"
+SMOKE_LIST="$T/list" FILES=web/js/mock.js BROWSER="$T/no-browser" UI=1 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
+[ $rc -eq 1 ] && grep -q "CHECK FAILED: the browser tests could not run" "$T/out" && ok \
+    || bad "UI=1 with missing BROWSER: exit $rc, $(tail -3 "$T/out")"
 # A browser-only path isolates UI=0 from the separate Node requirement.
 SMOKE_LIST="$T/list" FILES=tests/web/browser.mjs FIREFOX="$T/no-firefox" UI=0 JOBS=2 tools/test/check.sh check > "$T/out" 2>&1; rc=$?
 [ $rc -eq 0 ] && grep -q "CHECK PARTIAL.*left out on purpose (UI=0): the browser tests this change needs: browser.mjs" "$T/out" \

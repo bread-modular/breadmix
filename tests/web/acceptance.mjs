@@ -137,7 +137,7 @@ async function readLog(path) {
 
 // ---- the page
 
-const f = await Firefox.start({ bin: process.env.FIREFOX || "firefox" });
+const f = await Firefox.start();
 let passed = 0, failed = 0;
 async function step(name, fn) {
   try { const note = await fn(); passed++; console.log(`ok    ${name}${note ? `: ${note}` : ""}`); }
@@ -230,6 +230,7 @@ try {
     await w.until(() => gain() < initial && gain() > tapped, "one Redo to reapply the first tap");
     await historyClick("Redo");
     await w.until(() => gain() === tapped, "a second Redo to reapply the second tap");
+    await f.until(`breadmix.store.value("master:0:gain") === ${tapped}`, "the browser to receive the second Redo");
 
     await focus();
     const arrow = "\uE015";
@@ -323,6 +324,7 @@ try {
     await f.click("#fxEditor .fxclose");
     const removed = await w.call("insert_set", { strip: "master", id: 0, slot: 3, type: "" });
     ok(removed.op === "ack", "remove the test Filter");
+    await f.until(`!breadmix.store.insert("master", 0, 3)`, "the browser to clear the removed Filter");
   });
 
   await step("a Filter graph drag cannot edit a replacement at the same slot", async () => {
@@ -382,7 +384,7 @@ try {
     ok(await S(`[...document.querySelectorAll("#cardList .devcard")].every((c) => c.querySelector(".seg .sel").textContent === "Off")`), "no audio cards selected without a project");
     await tab("session");
     await f.click("#sNew");
-    await f.until(`!!document.querySelector("dialog[open] input")`, "the dialog");
+    await f.until(`!!document.querySelector("dialog[open] input") && document.querySelector("dialog[open] input").selectionEnd > 0`, "the dialog");
     await S(`(() => { const i = document.querySelector("dialog[open] input"); i.value = ""; i.focus(); })()`);
     await f.type("Acceptance");
     await clickOn(button("Create", `document.querySelector("dialog[open]")`), "Create");

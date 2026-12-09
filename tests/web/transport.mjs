@@ -85,7 +85,7 @@ async function makeTake(session, take, ids, frames) {
 
 // ---- the page
 
-const f = await Firefox.start({ bin: process.env.FIREFOX || "firefox" });
+const f = await Firefox.start();
 let passed = 0, failed = 0;
 async function step(name, fn) {
   try { await fn(); passed++; console.log(`ok    ${name}`); }

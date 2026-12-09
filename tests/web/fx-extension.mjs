@@ -46,7 +46,7 @@ async function browser() {
   const web = await serve(fileURLToPath(new URL("../../", import.meta.url)));
   let f;
   try {
-    f = await Firefox.start({ bin: process.env.FIREFOX });
+    f = await Firefox.start();
     await f.viewport(1024, 670);
     await f.open(`${web.url}/tests/web/fx-fixture.html`);
     await f.until(`document.querySelector('.fxpick[data-type="gain_demo"]') !== null`);
