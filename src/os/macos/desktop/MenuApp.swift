@@ -41,6 +41,7 @@ final class MenuApp: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
         daemon.onChange = { [weak self] in self?.refresh() }
         refresh()
+        daemon.start()
     }
 
     private func refresh() {

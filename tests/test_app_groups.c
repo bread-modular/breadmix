@@ -55,6 +55,9 @@ static bool gfix_open(gfix *f, bool session, bool engine)
     f->app = bm_app_create(&cfg);
     f->model = malloc(sizeof *f->model);
     if (!f->audio || !f->app || !f->model) return false;
+    bm_app_get_model(f->app, f->model);
+    bm_strlcpy(f->model->settings.master.id, "dummy:0", sizeof f->model->settings.master.id);
+    if (bm_app_set_settings(f->app, &f->model->settings) != BM_OK) return false;
     if (session) {
         if (bm_app_session_new(f->app, "s", RATE, 24) != BM_OK) return false;
         if (!bm_path_join(f->session, sizeof f->session, f->root, "s")) return false;

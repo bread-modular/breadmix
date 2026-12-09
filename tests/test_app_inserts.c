@@ -43,6 +43,9 @@ static bool fixture_open(fixture *f, bm_dummy_pace pace)
     f->app = f->audio ? bm_app_create(&cfg) : NULL;
     f->model = malloc(sizeof *f->model);
     if (!f->app || !f->model) return false;
+    bm_app_get_model(f->app, f->model);
+    bm_strlcpy(f->model->settings.master.id, "dummy:0", sizeof f->model->settings.master.id);
+    if (bm_app_set_settings(f->app, &f->model->settings) != BM_OK) return false;
     bm_app_set_fx_factory(f->app, ti_create, &f->c);
     return true;
 }
@@ -387,7 +390,7 @@ BM_TEST(fx_rack_live_edits_survive_session_reopen)
     const bm_fx_slot_model *d = slot_of(&f, BM_STRIP_MASTER, 0, 6);
     BM_CHECK_STR(d->type, "delayverb");
     BM_CHECK(d->params[0] == 0.0f && d->params[1] == 0.0f && d->params[2] == 6.25f && d->params[3] == 64.0f);
-    BM_REQUIRE(bm_app_engine_start(f.app) == BM_OK);
+    BM_REQUIRE(bm_app_engine_running(f.app));
     run(&f, 180);
     BM_CHECK(bm_audio_dummy_output_peak(f.audio, 0) > 0.01f);
     fixture_close(&f);

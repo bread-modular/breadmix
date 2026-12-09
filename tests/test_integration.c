@@ -540,6 +540,10 @@ BM_TEST(a_muted_track_stays_silent_when_it_is_changed)
     bm_app_config ac = { audio, NULL, "/nonexistent/breadmix-sessions", NULL };
     bm_app *app = bm_app_create(&ac);
     BM_REQUIRE(audio && app);
+    bm_settings set = { .sample_rate = BM_DEFAULT_SAMPLE_RATE, .bit_depth = BM_DEFAULT_BIT_DEPTH,
+                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .master = { "dummy:0", 0 },
+                        .out_left = 0, .out_right = 1 };
+    BM_REQUIRE(bm_app_set_settings(app, &set) == BM_OK);
     uint32_t id = 0;
     bm_input_ref in = { "dummy:0", 0 };
     BM_REQUIRE(bm_app_track_add(app, NULL, 1, &in, &id) == BM_OK);

@@ -292,8 +292,7 @@ export class Panel {
     const { store } = this.app, e = store.state.engine, busy = store.transport.state !== "stopped", now = this.#settings();
     if (this.draft && JSON.stringify(this.draft) === JSON.stringify(now)) this.draft = null;
     const d = this.draft || now;
-    // "" is the backend's default device: show which card that is
-    const def = store.devices.audio.find((x) => x.default)?.id, real = (id) => (id === "" ? def ?? "" : id), master = real(d.master.device);
+    const master = d.master.device;
 
     setText($("aBackend"), e.backend || "–");
     $("engBadge").className = `badge ${e.running ? "on" : "warn"}`;
@@ -327,20 +326,20 @@ export class Panel {
     const box = $("cardList");
     if (!cards.length) { box.replaceChildren(el("div", "pempty", "No audio device found.")); return; }
     box.replaceChildren(...cards.map((c) => {
-      const isMaster = c.id === master, extra = d.extra.find((x) => x.device === c.id), role = isMaster ? "master" : extra ? "input" : "off";
+      const isMaster = master !== "" && c.id === master, extra = d.extra.find((x) => x.device === c.id), role = isMaster ? "master" : extra ? "input" : "off";
       const open = e.inputs.some((i) => i.device === c.id), card = el("div", `card devcard${role === "off" ? "" : " sel"}`);
       const head = el("div", "devname", c.name);
       head.title = c.id;
       const facts = c.missing ? "not connected" : `${c.in} in · ${c.out} out${c.default ? " · default" : ""}`;
       card.append(head, el("div", `slotsum${c.missing || (c.busy && !open) ? " warn" : ""}`, c.busy && !open ? `${facts} · in use by another program` : facts));
       const seg = el("div", "seg"), roleBtn = (r, text, title, off) => {
-        const b = btn(role === r ? "sel" : "", text, this.edit((s) => this.#setRole(s, c.id, r, real)), title);
+        const b = btn(role === r ? "sel" : "", text, this.edit((s) => this.#setRole(s, c.id, r)), title);
         b.disabled = busy || off;
         b.setAttribute("aria-pressed", role === r);
         seg.append(b);
       };
-      roleBtn("off", "Off", isMaster ? "Choose another clock master first" : "Not used", isMaster);
-      roleBtn("input", "Input", isMaster ? "Choose another clock master first" : "Use its inputs; its clock is matched to the master's", isMaster || (!c.in && !c.missing));
+      roleBtn("off", "Off", isMaster && d.extra.length ? "Choose another clock master or turn off input cards first" : "Not used", isMaster && d.extra.length > 0);
+      roleBtn("input", "Input", isMaster ? "Choose another clock master first" : !master ? "Choose a clock master first" : "Use its inputs; its clock is matched to the master's", isMaster || !master || (!c.in && !c.missing));
       roleBtn("master", "Clock master", "Its clock drives everything, and it plays the master output", !c.out && !c.missing);
       card.append(seg);
       if (role !== "off" && c.in > 0) {
@@ -355,8 +354,8 @@ export class Panel {
     }));
   }
 
-  #setRole(s, id, role, real) {
-    const old = { ...s.master, device: real(s.master.device) };
+  #setRole(s, id, role) {
+    const old = { ...s.master };
     if (role === "master") {
       if (old.device === id) return;
       const was = s.extra.find((x) => x.device === id);
@@ -369,6 +368,10 @@ export class Panel {
       const n = this.app.store.devices.audio.find((x) => x.id === id)?.out ?? 2;
       s.out = [0, n > 1 ? 1 : 0];
     } else {
+      if (role === "off" && old.device === id) {
+        s.master = { device: "", in_channels: 0 };
+        s.out = [0, 1];
+      }
       s.extra = s.extra.filter((x) => x.device !== id);
       if (role === "input") s.extra.push({ device: id, in_channels: 0 });
     }
@@ -445,7 +448,7 @@ export class Panel {
       setText(a, label); setText(b, String(value)); setTitle(a, title || label);
       b.classList.toggle("warn", warn);
     });
-    $("rtBadge").hidden = !e.running || e.realtime;
+    $("rtBadge").hidden = !e.running || e.realtime || !s.devices.length;
   }
 
   log(text, level = "info") {

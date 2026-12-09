@@ -987,6 +987,71 @@ BM_TEST(hundreds_of_connections_leave_nothing_behind)
     stop(&d);
 }
 
+BM_TEST(interactive_no_cards_and_engine_default)
+{
+    daemon_proc d;
+    BM_REQUIRE(start(&d, NULL, "0"));
+    tc_ws *w = tc_client(d.port);
+    BM_REQUIRE(w);
+
+    /* Fresh daemon with no project: engine is running and no audio cards are selected. */
+    bm_json *v = get_state(w);
+    BM_CHECK(!bm_json_bool(tc_path(v, "session.open"), true));
+    BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
+    BM_CHECK_STR(tc_str(v, "engine.master.device"), "");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.extra")), 0);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.inputs")), 0);
+    BM_CHECK_NEAR(tc_num(v, "engine.outputs"), 0, 0);
+    bm_json_free(v);
+
+    /* Adding an extra input card without a clock master is rejected. */
+    EXPECT(w, "{\"op\":\"engine.set\",\"extra\":[{\"device\":\"dummy:0\"}]", "invalid");
+
+    /* Selecting an audio card makes it available immediately while running. */
+    EXPECT(w, "{\"op\":\"engine.set\",\"master\":{\"device\":\"dummy:0\",\"in_channels\":0},\"extra\":[]", "ack");
+    v = tc_wait(w, "state", 5000);
+    BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
+    BM_CHECK_STR(tc_str(v, "engine.master.device"), "dummy:0");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.inputs")), 1);
+    bm_json_free(v);
+
+    /* Save a session with dummy:0, then close: closing clears selected cards
+     * while keeping the engine in the running state. */
+    EXPECT(w, "{\"op\":\"session.new\",\"name\":\"DefaultOn\"", "ack");
+    v = tc_wait(w, "state", 5000);
+    char dir[700];
+    bm_strlcpy(dir, tc_str(v, "session.dir"), sizeof dir);
+    bm_json_free(v);
+
+    EXPECT(w, "{\"op\":\"session.close\"", "ack");
+    v = get_state(w);
+    BM_CHECK(!bm_json_bool(tc_path(v, "session.open"), true));
+    BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
+    BM_CHECK_STR(tc_str(v, "engine.master.device"), "");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.inputs")), 0);
+    bm_json_free(v);
+
+    /* Stop engine explicitly, then open the saved session: opening enables
+     * the engine by default so the configured audio is active right away. */
+    EXPECT(w, "{\"op\":\"engine.stop\"", "ack");
+    v = tc_wait(w, "state", 3000);
+    BM_CHECK(!bm_json_bool(tc_path(v, "engine.running"), true));
+    bm_json_free(v);
+
+    char msg[800];
+    snprintf(msg, sizeof msg, "{\"op\":\"session.open\",\"dir\":\"%s\"", dir);
+    EXPECT(w, msg, "ack");
+    v = get_state(w);
+    BM_CHECK(bm_json_bool(tc_path(v, "session.open"), false));
+    BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
+    BM_CHECK_STR(tc_str(v, "engine.master.device"), "dummy:0");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.inputs")), 1);
+    bm_json_free(v);
+
+    tc_ws_free(w);
+    stop(&d);
+}
+
 BM_TEST(goodbye_on_exit)
 {
     daemon_proc d;
@@ -1008,6 +1073,7 @@ int main(int argc, char **argv)
         BM_CASE(static_files), BM_CASE(nothing_outside_the_web_root), BM_CASE(refused_requests),
         BM_CASE(api_routes), BM_CASE(the_page_in_the_repository), BM_CASE(message_basics),
         BM_CASE(parameters_and_strips), BM_CASE(engine_transport_midi), BM_CASE(sessions),
+        BM_CASE(interactive_no_cards_and_engine_default),
         BM_CASE(meters_and_status_rate), BM_CASE(hundreds_of_connections_leave_nothing_behind),
         BM_CASE(goodbye_on_exit),
     };

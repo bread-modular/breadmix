@@ -193,18 +193,16 @@ export class Store {
     if (e.inputs.length || e.running) return e.inputs.map((i) => ({ ...i, open: true }));
     const list = [], known = this.devices.audio;
     for (const d of [e.master, ...e.extra]) {
-      const dev = d.device === "" ? known.find((k) => k.default) : known.find((k) => k.id === d.device);
+      if (!d.device) continue;
+      const dev = known.find((k) => k.id === d.device);
       if (dev && !list.some((x) => x.device === dev.id)) list.push({ device: dev.id, name: dev.name, channels: d.in_channels || dev.in, open: false });
     }
     return list;
   }
 
-  // Resolved device id of the current master output card ("" -> backend default).
+  // Configured device id of the current master output card ("" when none is selected).
   masterDevice() {
-    const e = this.state?.engine;
-    if (!e) return "";
-    if (e.master.device) return e.master.device;
-    return this.devices.audio.find((k) => k.default)?.id ?? e.inputs[0]?.device ?? "";
+    return this.state?.engine?.master?.device ?? "";
   }
 
   // Audio cards that can play the master output: [{ device, name, channels, busy, open, missing }]

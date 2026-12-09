@@ -556,6 +556,8 @@ static int cmd_engine_set(cmd *k)
         set.out_right = (uint16_t)r;
     }
     if (rc != BM_OK) return rc;
+    if (set.master.id[0] == '\0' && set.n_extra > 0)
+        return explain(k, BM_ERR_INVALID, "choose a clock master before adding input cards");
     return explain_device(k, explain_state(k, bm_app_set_settings(k->s->app, &set), false, false));
 }
 

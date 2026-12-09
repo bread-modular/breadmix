@@ -10,11 +10,11 @@ make build
 open build/BreadMix.app
 ```
 
-The app opens in the menu bar without a Dock icon. Click the loaf icon and
-choose **Start** to launch the BreadMix engine with CoreAudio. Once it is
-running, choose **Open UI** to open `http://127.0.0.1:8686/` in the default
-browser. **Stop** shuts down the engine without quitting the menu bar app;
-**Quit BreadMix** does both. Closing the browser does not stop the engine.
+The app opens in the menu bar without a Dock icon and starts the BreadMix
+engine with CoreAudio right away. Click the loaf icon and choose **Open UI** to
+open `http://127.0.0.1:8686/` in the default browser. **Stop** shuts down the
+engine without quitting the menu bar app (**Start** starts it again); **Quit
+BreadMix** does both. Closing the browser does not stop the engine.
 
 The desktop app only listens on this Mac. If port 8686 is already in use
 (for example, by `make run`), stop that server before starting from the menu.

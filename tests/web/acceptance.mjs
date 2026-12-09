@@ -181,6 +181,8 @@ try {
     const broadcast = (from, canUndo, canRedo) => w.until(() => w.msgs.slice(from).some(m =>
       m.op === "session_history" && m.undo === canUndo && m.redo === canRedo), "native history availability broadcast");
     ok(w.state.session.open === false && await S(`${undo} && ${redo}`), "fresh daemon has no open session or available history");
+    ok(w.state.engine.running === true && w.state.engine.master.device === "" && w.state.engine.extra.length === 0 && w.state.engine.inputs.length === 0,
+      `fresh daemon starts running with no audio cards selected: ${JSON.stringify(w.state.engine)}`);
     let from = w.msgs.length;
     const reply = await w.call("param", { t: "master", p: "gain", v: gain });
     ok(reply.op === "ack", JSON.stringify(reply));
@@ -373,8 +375,11 @@ try {
 
   // ---------------------------------------------------------------- 1: a session, tracks, buses
 
-  await step("a new session, made in the side panel", async () => {
+  await step("a new session, made in the side panel, then the first sound card is selected", async () => {
     ok(await S(`document.getElementById("rec").disabled === false`), "REC is not offered");
+    await tab("audio");
+    await f.until(`document.querySelectorAll("#cardList .devcard").length === 2`, "two cards in the list");
+    ok(await S(`[...document.querySelectorAll("#cardList .devcard")].every((c) => c.querySelector(".seg .sel").textContent === "Off")`), "no audio cards selected without a project");
     await tab("session");
     await f.click("#sNew");
     await f.until(`!!document.querySelector("dialog[open] input")`, "the dialog");
@@ -386,6 +391,12 @@ try {
     ok(sessionDir === join(root, "sessions", "Acceptance"), sessionDir);
     ok((await S(`document.getElementById("sessionName").textContent`)) === "Acceptance", "the name in the panel");
     ok(JSON.parse(await readFile(join(sessionDir, "session.json"), "utf8")).format === 1, "session.json");
+    await tab("audio");
+    await clickOn(`[...document.querySelectorAll("#cardList .devcard")][0].querySelector(".seg button:nth-child(3)")`, "Clock master");
+    await f.until(`!document.getElementById("aDirty").hidden && !document.getElementById("aApply").disabled`, "the settings to be changed");
+    await f.click("#aApply");
+    await f.until(`breadmix.store.state.engine.master.device === "dummy:0" && breadmix.store.state.engine.running && breadmix.store.state.engine.inputs.length === 1`, "the first card open", 8000);
+    await tab("session");
   });
 
   await step("four tracks added with the + button; each gets an input in its menu, one of them stereo", async () => {
@@ -769,6 +780,7 @@ try {
     await startDaemon();
     await openPage();
     ok(await S("breadmix.store.state.tracks.length === 0 && !breadmix.store.state.session.open"), "a daemon that has just started has a session");
+    ok(await S(`breadmix.store.state.engine.running && breadmix.store.state.engine.master.device === "" && breadmix.store.state.engine.inputs.length === 0`), "restarted daemon has no audio cards selected and engine running");
     await tab("session");
     await f.click("#sOpen");
     await f.until(`!!document.querySelector("dialog[open] .sesslist .slotrow")`, "the list of sessions");
