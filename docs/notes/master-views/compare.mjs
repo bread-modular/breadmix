@@ -15,7 +15,7 @@ const port = await new Promise(r => { const s = createServer(); s.listen(0,'127.
 const d = spawn('build/breadmixd',['--backend','dummy','--mode','realtime','--tracks','4','--inputs','4','--signal','sine','--port',String(port),'--web',resolve('web'),'--sessions',root,'--quiet'],{stdio:'inherit'});
 let f;
 try {
-  f = await Firefox.start({bin:process.env.FIREFOX || 'firefox'});
+  f = await Firefox.start();
   for (const [size,w,h] of [['desktop',1366,768],['phone',390,844]]) {
     await f.viewport(w,h);
     for (const api of ['reference','breadmix']) {

@@ -11,7 +11,7 @@
 #   make smoke      only the smoke suite (tools/test/smoke.list)
 #   make check-plan what `make check` would build and run, nothing run
 #   make test       build, lint, run every unit test and a daemon smoke run
-#   make test-ui    the page's tests: Node unit tests, then headless Firefox
+#   make test-ui    the page's tests: Node unit tests, then headless Firefox or Chrome
 #   make test-full  make test and make test-ui
 #   make san        the same under AddressSanitizer + UBSan   (build-san/)
 #   make tsan       the same under ThreadSanitizer            (build-tsan/)
@@ -277,21 +277,40 @@ smoke:
 check-plan:
 	@tools/test/check.sh plan
 
-# The page: its unit tests under Node, then headless Firefox: the page in mock
+# The page: its unit tests under Node, then headless Firefox or Chrome: the page in mock
 # mode, the transport bar, the arrangement view and the acceptance walk on a
-# real daemon (tests/web/README.md).  Needs Node 22 and Firefox.
+# real daemon (tests/web/README.md).  Needs Node 22 and Firefox or Chrome.
 UI_TESTS := browser transport arrange acceptance
 UI_SHOTS ?= $(abspath $(BUILD))/ui-shots
 test-ui: $(DAEMON) $(BUILD)/tests/test_arrange_rig
-	@command -v node >/dev/null && command -v $${FIREFOX:-firefox} >/dev/null || \
-	  { echo "test-ui: needs node and firefox"; exit 1; }
+	@command -v node >/dev/null && sh tools/test/find-browser.sh >/dev/null || \
+	  { echo "test-ui: needs node and firefox or chrome"; exit 1; }
 	@fail=0; \
-	node --test tests/web/*.test.js || { echo "FAILED: node unit tests"; fail=1; }; \
-	for t in $(UI_TESTS); do \
-	  echo "== tests/web/$$t.mjs"; \
-	  if ! BREADMIXD=$(abspath $(DAEMON)) ARR_RIG=$(abspath $(BUILD))/tests/test_arrange_rig \
-	       node tests/web/$$t.mjs $(UI_SHOTS); then echo "FAILED: tests/web/$$t.mjs"; fail=1; fi; \
-	done; \
+	if [ "$${JOBS:-0}" = "1" ]; then \
+	  node --test tests/web/*.test.js || { echo "FAILED: node unit tests"; fail=1; }; \
+	  for t in $(UI_TESTS); do \
+	    echo "== tests/web/$$t.mjs"; \
+	    if ! BREADMIXD=$(abspath $(DAEMON)) ARR_RIG=$(abspath $(BUILD))/tests/test_arrange_rig \
+	         node tests/web/$$t.mjs $(UI_SHOTS); then echo "FAILED: tests/web/$$t.mjs"; fail=1; fi; \
+	  done; \
+	else \
+	  tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/breadmix-ui.XXXXXX"); \
+	  trap 'rm -rf "$$tmp"' EXIT INT TERM; \
+	  ( node --test tests/web/*.test.js > "$$tmp/unit.log" 2>&1; echo $$? > "$$tmp/unit.rc" ) & \
+	  for t in $(UI_TESTS); do \
+	    ( BREADMIXD=$(abspath $(DAEMON)) ARR_RIG=$(abspath $(BUILD))/tests/test_arrange_rig \
+	      node tests/web/$$t.mjs $(UI_SHOTS) > "$$tmp/$$t.log" 2>&1; echo $$? > "$$tmp/$$t.rc" ) & \
+	  done; \
+	  wait; \
+	  cat "$$tmp/unit.log"; \
+	  if [ "$$(cat "$$tmp/unit.rc" 2>/dev/null || echo 1)" != "0" ]; then echo "FAILED: node unit tests"; fail=1; fi; \
+	  for t in $(UI_TESTS); do \
+	    echo "== tests/web/$$t.mjs"; \
+	    cat "$$tmp/$$t.log"; \
+	    if [ "$$(cat "$$tmp/$$t.rc" 2>/dev/null || echo 1)" != "0" ]; then echo "FAILED: tests/web/$$t.mjs"; fail=1; fi; \
+	  done; \
+	  rm -rf "$$tmp"; trap - EXIT INT TERM; \
+	fi; \
 	if [ $$fail -ne 0 ]; then echo "UI TESTS FAILED"; exit 1; fi; \
 	echo "ALL UI TESTS PASSED (screenshots in $(UI_SHOTS))"
 
@@ -319,7 +338,7 @@ LONG_TMP   ?= $(abspath $(BUILD))/long-tmp
 LONG_TESTS := $(filter %/test_rf64 %/test_recover %/test_recover_crash %/test_recorder %/test_recorder_long \
                        %/test_automation_kill %/test_automation_long %/test_playback_long \
                        %/test_arrange_long %/test_integration_long %/test_integration_kill,$(TEST_BINS))
-HAVE_BROWSER := $(and $(shell command -v node),$(shell command -v firefox))
+HAVE_BROWSER := $(and $(shell command -v node),$(shell sh tools/test/find-browser.sh))
 ARR_BROWSER := $(if $(HAVE_BROWSER),node $(abspath tests/web/arrange.mjs))
 INT_WATCH   := $(if $(HAVE_BROWSER),node $(abspath tests/web/watch.mjs))
 test-long: all

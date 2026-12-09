@@ -104,8 +104,9 @@ secs() { awk -v ms="$1" 'BEGIN { printf "%.1f s", ms / 1000 }'; }
 T0=$(now)
 
 have_node() { command -v node >/dev/null 2>&1; }
-# FIREFOX=... picks the browser, as in the browser tests and make test-ui
-have_firefox() { command -v "${FIREFOX:-firefox}" >/dev/null 2>&1; }
+# BROWSER / FIREFOX / CHROME pick the browser, as in the browser tests and make test-ui
+have_browser() { sh tools/test/find-browser.sh >/dev/null 2>&1; }
+browser_label() { printf '%s' "${BROWSER:-${FIREFOX:-${CHROME:-firefox or chrome}}}"; }
 
 # ---- the test programs, as the Makefile finds them --------------------------
 
@@ -480,8 +481,8 @@ if [ -s "$W/ui.run" ]; then
     case $UI in
     0)  echo "browser tests not run (UI=0): $(echo $(cat "$W/ui.run"))" >> "$W/notes"; : > "$W/ui.run" ;;
     1)  ;;
-    *)  if ! have_node || ! have_firefox; then
-            echo "browser tests SKIPPED, no node and firefox here: $(echo $(cat "$W/ui.run"))" >> "$W/notes"; : > "$W/ui.run"
+    *)  if ! have_node || ! have_browser; then
+            echo "browser tests SKIPPED, no node and $(browser_label) here: $(echo $(cat "$W/ui.run"))" >> "$W/notes"; : > "$W/ui.run"
         fi ;;
     esac
 fi
@@ -557,7 +558,7 @@ decide() {
     fi
     STOP="when it ends with CHECK PASSED this change is tested, for merging and pushing too: do not add make test, make test-ui or make test-full"
     [ "$FULL" -eq 1 ] && STOP="$STOP (here make check runs every test program; make test would only run them again, one at a time)"
-    [ -n "$UI_NEED" ] && STOP="$STOP; with UI=1 it fails rather than pass without Node and Firefox"
+    [ -n "$UI_NEED" ] && STOP="$STOP; with UI=1 it fails rather than pass without Node and a browser (Firefox or Chrome)"
     MORE="only for the cases of AGENTS.md, When to do more: a release, a request, threads, locks, ring buffers or memory ownership (make san, make tsan), a finished module phase, long takes, kill -9 or full disks (make test-long), real hardware${NEXT:+; a failure only under parallel load: JOBS=1 $NEXT}"
     [ -n "$NO_NEXT" ] && STOP="nothing to stop on yet: plan again as next: says, and follow that plan"
     BRANCH_NOTE=""
@@ -584,7 +585,7 @@ print_decision() {
     [ -n "$BRANCH_NOTE" ] && echo "   note:  $BRANCH_NOTE"
     if [ -n "$UI_NEED" ]; then
         [ "$UI" = 0 ] && echo "   note:  UI=0 was given: the plan above leaves out the browser tests this change needs; make check with UI=0 ends CHECK PARTIAL, not PASSED; the next command runs them"
-        { have_node && have_firefox; } || echo "   note:  no node and ${FIREFOX:-firefox} here: the next command fails on this machine; run it where they are"
+        { have_node && have_browser; } || echo "   note:  no node and $(browser_label) here: the next command fails on this machine; run it where they are"
     elif [ "$NODE_NEED" -gt 0 ] && ! have_node; then
         echo "   note:  no node here: the page's unit tests cannot run, and make check ends INCOMPLETE"
     fi
@@ -622,9 +623,9 @@ if [ "$MODE" = check ]; then
     [ -n "$UI_NEED" ] && [ "$UI" = 0 ] && echo "   UI=0: the browser tests this change needs are left out ($UI_NEED): a partial check"
     [ -n "$BRANCH_NOTE" ] && echo "   working tree only: $BRANCH_NOTE"
     # browser tests the change needs, asked for with UI=1, and nothing to run them
-    if [ "$UI" = 1 ] && [ -s "$W/ui.run" ] && { ! have_node || ! have_firefox; }; then
-        echo "check: UI=1, and these browser tests need node and ${FIREFOX:-firefox}, which are not here: $UI_NEED"
-        echo "CHECK FAILED: the browser tests could not run (run this command where Node and Firefox are)"
+    if [ "$UI" = 1 ] && [ -s "$W/ui.run" ] && { ! have_node || ! have_browser; }; then
+        echo "check: UI=1, and these browser tests need node and $(browser_label), which are not here: $UI_NEED"
+        echo "CHECK FAILED: the browser tests could not run (run this command where Node and Firefox or Chrome are)"
         exit 1
     fi
 fi
@@ -677,21 +678,29 @@ done
 
 UI_MS=0
 if [ -s "$W/ui.run" ]; then
-    echo "== browser tests (one at a time; screenshots in $W/shots)"
-    t=$(now)
+    UI_JOBS=$(( JOBS > 4 ? 4 : JOBS ))
+    : > "$W/jobs/ui.list"
     while read -r u; do
         n=$((NJOB + 1)); NJOB=$n
+        echo "$n" >> "$W/jobs/ui.list"
         echo "ui     $u" > "$W/jobs/$n.label"
+        echo "$u" > "$W/jobs/$n.name"
         printf '%s\0' env "BREADMIXD=$(abs "$BUILD")/breadmixd" "ARR_RIG=$(abs "$BUILD")/tests/test_arrange_rig" \
             node "tests/web/$u" "$W/shots" > "$W/jobs/$n.argv"
-        bash "$W/run1.sh" "$W/jobs" "$n" < /dev/null
-        read -r rc _ < "$W/jobs/$n.res"
+    done < "$W/ui.run"
+    NUI=$(wc -l < "$W/jobs/ui.list" | tr -d ' ')
+    UI_P=$(( NUI < UI_JOBS ? NUI : UI_JOBS ))
+    echo "== browser tests ($UI_P at a time; screenshots in $W/shots)"
+    t=$(now)
+    xargs -P "$UI_P" -n 1 bash "$W/run1.sh" "$W/jobs" < "$W/jobs/ui.list"
+    UI_MS=$(( $(now) - t ))
+    for n in $(cat "$W/jobs/ui.list"); do
+        rc=1; [ -f "$W/jobs/$n.res" ] && read -r rc _ < "$W/jobs/$n.res"
         if [ "$rc" != 0 ]; then
-            fail=1; echo "---- FAILED: $u"; grep -E 'not ok|FAIL|Error' "$W/jobs/$n.log" | head -30
+            fail=1; echo "---- FAILED: $(cat "$W/jobs/$n.name")"; grep -E 'not ok|FAIL|Error' "$W/jobs/$n.log" | head -30
             echo "---- whole log: $W/jobs/$n.log"
         fi
-    done < "$W/ui.run"
-    UI_MS=$(( $(now) - t ))
+    done
 fi
 
 # ---- the workflows --------------------------------------------------------------------
@@ -728,8 +737,8 @@ if [ "$MODE" = check ]; then
     if [ "$NODE_NEED" -gt 0 ] && ! have_node; then missing="${missing:+$missing, }the page's Node unit tests"; fi
 fi
 if [ -n "$missing" ]; then
-    echo "CHECK INCOMPLETE in $(secs $TOTAL): what ran passed, but this change needs $missing, which could not run here (no node or ${FIREFOX:-firefox})"
-    echo "   not a pass: run ${NEXT:-it} where Node and Firefox are"
+    echo "CHECK INCOMPLETE in $(secs $TOTAL): what ran passed, but this change needs $missing, which could not run here (no node or $(browser_label))"
+    echo "   not a pass: run ${NEXT:-it} where Node and Firefox or Chrome are"
     exit 3
 fi
 TIMES="(tests $(secs $RUN_MS)$( [ $UI_MS -gt 0 ] && echo ", browser $(secs $UI_MS)"))"
@@ -737,7 +746,7 @@ TIMES="(tests $(secs $RUN_MS)$( [ $UI_MS -gt 0 ] && echo ", browser $(secs $UI_M
 # not a pass of the change
 if [ "$MODE" = check ] && [ -n "$UI_NEED" ] && [ "$UI" = 0 ]; then
     echo "CHECK PARTIAL in $(secs $TOTAL) $TIMES: what ran passed; left out on purpose (UI=0): the browser tests this change needs: $UI_NEED"
-    echo "   not a pass of scope $SCOPE, and not ready to merge or push: run ${NEXT:-it with UI=1} where Node and Firefox are"
+    echo "   not a pass of scope $SCOPE, and not ready to merge or push: run ${NEXT:-it with UI=1} where Node and Firefox or Chrome are"
     exit 0
 fi
 if [ "$MODE" = check ] && [ "${AHEAD:-0}" -gt 0 ]; then

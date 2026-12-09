@@ -10,7 +10,7 @@ import { Firefox, serve } from "./bidi.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url)), shots = resolve(process.argv[2] || "/tmp/breadmix-shots");
 await mkdir(shots, { recursive: true });
-const site = await serve(join(here, "../../web")), f = await Firefox.start({ bin: process.env.FIREFOX || "firefox" });
+const site = await serve(join(here, "../../web")), f = await Firefox.start();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let passed = 0, failed = 0;
 
@@ -22,11 +22,12 @@ const is = (a, b, what = "") => { if (JSON.stringify(a) !== JSON.stringify(b)) t
 const ok = (v, what) => { if (!v) throw new Error(what); };
 // is(), for what the page shows only after the daemon's message and the next animation frame
 async function shows(code, want, what, ms = 2000) {
-  for (const end = Date.now() + ms; ; await sleep(20)) {
+  for (const end = Date.now() + ms; ; await sleep(10)) {
     const got = await f.eval(code);
     if (JSON.stringify(got) === JSON.stringify(want) || Date.now() > end) return is(got, want, what);
   }
 }
+const flushed = () => f.until("breadmix.client.waiting.size === 0 && [...breadmix.client.out.values()].every(p => !p.dirty)", "the client to flush");
 // Read the drawn bars, not meter inputs or cached drawing coordinates.
 const meterImage = (selector) => f.eval(`document.querySelector(${JSON.stringify(selector)}).toDataURL()`);
 async function load(query, w, h) {
@@ -41,7 +42,7 @@ async function dragHeader(from, to) {
     const mid = s => { const r = document.querySelector(s).getBoundingClientRect(); return r.x + r.width / 2; };
     return mid(${JSON.stringify(to)}) - mid(${JSON.stringify(from)});
   })()`);
-  await f.drag(`${from} .shead`, Math.round(dx) + Math.sign(dx) * 8, 0, { steps: 45 });
+  await f.drag(`${from} .shead`, Math.round(dx) + Math.sign(dx) * 8, 0, { steps: 45, ms: 2 });
 }
 const daemon = (expr) => f.eval(`breadmix.mock.state.${expr}`);
 const id = (n) => daemon(`tracks[${n}].id`);
@@ -52,7 +53,7 @@ try {
   await load("tracks=8", 1920, 1080);
   await f.eval("localStorage.clear()");
   await load("tracks=8", 1920, 1080);
-  await sleep(800);
+  await f.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
 
   await step("layout: the page fills the window, strips in order, master at the right edge", async () => {
     const r = await f.eval(`({ bar: document.getElementById("bar").getBoundingClientRect(), strips: [...document.querySelectorAll(".strip .sname")].map((n) => n.textContent), m: document.querySelector(".strip.master").getBoundingClientRect(), side: document.getElementById("side").getBoundingClientRect(), scroll: [document.documentElement.scrollHeight, document.documentElement.scrollWidth] })`);
@@ -68,8 +69,8 @@ try {
   await step("meters move and the clock of the page is driven by frames", async () => {
     const pos = "#tracks .track .fadrow .vmeter:last-child";
     ok(await f.eval(`(() => { const n = document.querySelector("${pos}"); return n.height > 100 && Math.abs(n.getBoundingClientRect().height - n.height) < 1; })()`), "meter fills the fader row");
-    const a = await meterImage(pos); await sleep(400); const b = await meterImage(pos);
-    ok(a !== b, "the bars did not move");
+    const a = await meterImage(pos);
+    await f.until(`document.querySelector("${pos}").toDataURL() !== ${JSON.stringify(a)}`, "the bars did not move", 1000);
   });
   await f.shot(join(shots, "desktop-08-tracks.png"));
 
@@ -77,69 +78,69 @@ try {
     const sel = await ctl(1, "gain"), before = await daemon("tracks[1].gain"), n0 = ((before + 60) / 72) ** 2;
     await f.eval("breadmix.mock.received.length = 0");
     await f.drag(sel, 0, -30, { steps: 15 });
-    await sleep(80);
+    await flushed();
     const after = await daemon("tracks[1].gain"), want = -60 + 72 * Math.sqrt(n0 + 30 / 150);
     ok(Math.abs(after - want) < 0.05, `${before} -> ${after}, wanted ${want}`);
     const sent = await f.eval(`breadmix.mock.received.filter((m) => m.op === "param").map((m) => m.v)`);
     ok(sent.length >= 2 && sent.length <= 15 && sent.at(-1) === after, `sent ${sent}`);
     await f.drag(sel, 0, 30, { steps: 10, shift: true });
-    await sleep(80);
+    await flushed();
     const fine = await daemon("tracks[1].gain"), wantFine = -60 + 72 * Math.sqrt(n0 + 30 / 150 - (0.2 * 30) / 150);
     ok(Math.abs(fine - wantFine) < 0.05, `fine: ${fine}, wanted ${wantFine}`);
     await sleep(400);
     await f.click(sel, { count: 2 });
-    await sleep(80);
+    await flushed();
     is(await daemon("tracks[1].gain"), 0, "double-click");
   });
   await step("fader: wheel, keyboard, typed value", async () => {
     const sel = await ctl(1, "gain");
     await f.wheel(sel, 100);
-    await sleep(80);
+    await flushed();
     const w = await daemon("tracks[1].gain");
     ok(w < 0 && w > -3, `wheel: ${w}`);
     await f.eval(`document.querySelector('${sel}').focus()`);
-    await f.key("ArrowUp"); await sleep(60);
+    await f.key("ArrowUp"); await flushed();
     ok(await daemon("tracks[1].gain") > w, "ArrowUp");
-    await f.key("Home"); await sleep(60);
+    await f.key("Home"); await flushed();
     is(await daemon("tracks[1].gain"), -60, "Home");
-    await f.key("ArrowUp"); await sleep(60);
+    await f.key("ArrowUp"); await flushed();
     ok(await daemon("tracks[1].gain") > -60, "leaves the bottom");
     const box = `#tracks .strip:nth-of-type(2) .fadfoot input`;
-    await f.click(box); await f.type("-7.5"); await f.key("Enter"); await sleep(80);
+    await f.click(box); await f.type("-7.5"); await f.key("Enter"); await flushed();
     is(await daemon("tracks[1].gain"), -7.5, "typed");
-    await f.click(box); await f.type("off"); await f.key("Enter"); await sleep(80);
+    await f.click(box); await f.type("off"); await f.key("Enter"); await flushed();
     is([await daemon("tracks[1].gain"), await f.eval(`document.querySelector("${box}").value`)], [-60, "−∞"], "off");
   });
   await step("touch: a small move does nothing, a longer one sets the value", async () => {
     const sel = await ctl(2, "gain"), v = await daemon("tracks[2].gain");
-    await f.drag(sel, 0, -6, { type: "touch", steps: 3 }); await sleep(60);
+    await f.drag(sel, 0, -6, { type: "touch", steps: 3 }); await flushed();
     is(await daemon("tracks[2].gain"), v, "under the slop");
-    await f.drag(sel, 0, -40, { type: "touch", steps: 10 }); await sleep(60);
+    await f.drag(sel, 0, -40, { type: "touch", steps: 10 }); await flushed();
     ok(await daemon("tracks[2].gain") > v + 2, "dragged");
   });
   await step("switches, pan and sends", async () => {
-    for (const p of ["mute", "solo"]) { await f.click(await ctl(0, p)); await sleep(60); is(await daemon(`tracks[0].${p}`), true, p); }
+    for (const p of ["mute", "solo"]) { await f.click(await ctl(0, p)); await flushed(); is(await daemon(`tracks[0].${p}`), true, p); }
     is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 7, "dimmed by solo; the soloed strip is heard though muted");
-    await f.click(await ctl(0, "solo")); await sleep(60);
+    await f.click(await ctl(0, "solo")); await flushed();
     is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 1, "unsoloed: muted again");
-    await f.click(await ctl(0, "solo")); await sleep(60);
-    await f.click("#soloOff"); await f.click(await ctl(0, "mute")); await sleep(60);
+    await f.click(await ctl(0, "solo")); await flushed();
+    await f.click("#soloOff"); await f.click(await ctl(0, "mute")); await flushed();
     is(await f.eval(`document.querySelectorAll("#tracks .strip.silent").length`), 0, "nothing dimmed");
-    await f.click("#tracks .strip .mb.arm"); await sleep(60);
+    await f.click("#tracks .strip .mb.arm"); await flushed();
     is(await daemon("tracks[0].arm"), false, "arm");
     await f.click("#tracks .strip .mb.arm");
     ok(await f.eval(`![...document.querySelectorAll("#tracks .strip button, #arrHeads button")].some((b) => b.textContent === "IN" || b.textContent === "TAKE")`), "a track has a source switch");
-    await f.click("#tracks .strip .mb.mst"); await sleep(60);
+    await f.click("#tracks .strip .mb.mst"); await flushed();
     is(await daemon("tracks[0].to_master"), false, "to master");
     await f.click("#tracks .strip .mb.mst");
-    await f.drag(await ctl(0, "pan"), 0, -45); await sleep(60);
+    await f.drag(await ctl(0, "pan"), 0, -45); await flushed();
     is(await daemon("tracks[0].pan"), 0.5, "pan");
     const bus = await daemon("buses[0].id");
-    await f.drag(await ctl(0, `send:${bus}`), 0, -90); await sleep(60);
+    await f.drag(await ctl(0, `send:${bus}`), 0, -90); await flushed();
     ok(Math.abs(await daemon("tracks[0].sends[0].level") - (-60 + 72 * Math.SQRT1_2)) < 0.1, "send");
     is(await f.eval(`[...document.querySelectorAll("#tracks .strip:first-of-type .sletter")].map((b) => b.textContent).join("")`), "AB", "lettered sends");
     ok(await f.eval(`!document.querySelector("#tracks .addsend")`), "no + send on a track");
-    await f.click("#tracks .strip .sletter"); await sleep(60);
+    await f.click("#tracks .strip .sletter"); await flushed();
     is([await daemon("tracks[0].sends[0].pre"), await f.eval(`document.querySelector("#tracks .strip .sletter").classList.contains("on")`)], [true, true], "pre");
   });
   await step("a controller moves the fader smoothly; a held fader is left alone", async () => {
@@ -265,7 +266,7 @@ try {
     const thr = `${knob("threshold")} svg.knob`, curve = `document.querySelector("#fxEditor .chart.sq path.cv").getAttribute("d")`, before = await f.eval(curve);
     await f.eval("breadmix.mock.received.length = 0");
     await f.drag(thr, 0, -40, { steps: 20 });
-    await sleep(120);
+    await flushed();
     const v = await daemon("tracks[0].inserts[1].params[0]");
     ok(Math.abs(v - (-18 + (60 * 40) / 180)) < 0.6, `threshold ${v}`);
     const list = await sent("insert_param");
@@ -273,19 +274,19 @@ try {
     await shows(`document.querySelector('${knob("threshold")} .kvalue').textContent`, `${String(v.toFixed(1)).replace("-", "−")} dB`, "the value under the knob");
     ok(before !== await f.eval(curve), "the curve was not drawn again");
     await f.eval(`document.querySelector('${thr}').focus()`);
-    await f.key("ArrowUp"); await sleep(80);
+    await f.key("ArrowUp"); await flushed();
     ok(await daemon("tracks[0].inserts[1].params[0]") > v, "ArrowUp");
-    await f.key("Home"); await sleep(80);
+    await f.key("Home"); await flushed();
     is(await daemon("tracks[0].inserts[1].params[0]"), -60, "Home");
     await f.click(`${knob("threshold")} .kvalue`);
-    await f.type("-12.5"); await f.key("Enter"); await sleep(80);
+    await f.type("-12.5"); await f.key("Enter"); await flushed();
     is(await daemon("tracks[0].inserts[1].params[0]"), -12.5, "typed");
     await f.click(`${knob("ratio")} .kvalue`);
-    await f.type("100"); await f.key("Enter"); await sleep(80);
+    await f.type("100"); await f.key("Enter"); await flushed();
     is(await daemon("tracks[0].inserts[1].params[1]"), 20, "a typed value is kept in range");
-    await f.click(thr, { count: 2 }); await sleep(80);
+    await f.click(thr, { count: 2 }); await flushed();
     is(await daemon("tracks[0].inserts[1].params[0]"), -18, "double-click: the default");
-    await f.click(`${knob("ratio")} .klabel`); await sleep(80);
+    await f.click(`${knob("ratio")} .klabel`); await flushed();
     is(await daemon("tracks[0].inserts[1].params[1]"), 4, "a click on the name: the default");
   });
   await step("inserts: bypass from the strip and from the editor; another page's change shows at once; a held knob stays", async () => {
@@ -331,7 +332,7 @@ try {
     await f.eval("breadmix.mock.received.length = 0");
     const dot = await f.eval(`(() => { const r = document.querySelector("#fxEditor .chart circle.dot").getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`);
     await f.drag(dot, 120, 0, { steps: 12 });
-    await sleep(120);
+    await flushed();
     const lc = await daemon("tracks[0].inserts[0].params[1]");
     ok(lc > 50, `the low cut moved to ${lc} Hz`);
     const list = await sent("insert_param");
@@ -342,10 +343,10 @@ try {
     await f.until(`breadmix.fx.sel.t === "bus" && breadmix.fx.sel.slot === 0 && document.querySelectorAll("#fxEditor .fxpick").length === 8`, "the bus's empty slot");
     await f.click(`#fxEditor .fxpick[data-type="multiband"]`);
     await f.until(`breadmix.mock.state.buses[0].inserts[0]?.type === "multiband" && !!document.querySelector("#fxEditor .chart rect.grip") && document.querySelectorAll('#fxEditor .bandrow').length === 3`, "the bands");
-    await sleep(100);
+    await f.eval("new Promise(requestAnimationFrame)");
     const grip = await f.eval(`(() => { const r = document.querySelector("#fxEditor .chart rect.grip").getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2) + 30]; })()`);
     await f.drag(grip, 40, 0, { steps: 10 });
-    await sleep(120);
+    await flushed();
     ok(await daemon("buses[0].inserts[0].params[0]") > 150, `split ${await daemon("buses[0].inserts[0].params[0]")}`);
     await f.shot(join(shots, "insert-multiband.png"));
     await f.click(`${slot("#master", 1)} .fxopen`);
@@ -413,7 +414,7 @@ try {
     await f.key("\uE004");                                                         // Tab
     is(await f.eval(`[document.activeElement.dataset.type, breadmix.views.current]`), ["limiter", "mixer"], "Tab, inside the editor");
     await f.eval("document.activeElement.click()");
-    await f.until(`breadmix.mock.state.tracks[1].inserts[0]?.type === "limiter" && !!document.querySelector('${knob("ceil")}')`, "chosen with the keyboard");
+    await f.until(`breadmix.mock.state.tracks[1].inserts[0]?.type === "limiter" && !!document.querySelector('${knob("ceil")}') && document.getElementById("fxEditor").contains(document.activeElement)`, "chosen with the keyboard");
     await f.key("Escape");
     await f.until(`document.getElementById("fxEditor").hidden && document.activeElement === document.querySelector("${open}")`, "closed, the focus on the slot");
   });
@@ -458,6 +459,7 @@ try {
     await f.shot(join(shots, "midi-learn.png"));
     await f.until(`!!document.querySelector('${tag}').dataset.maps`, "the badge");
     is(await f.eval(`document.querySelector('${tag}').dataset.maps`), "CC1", "badge");
+    await f.eval("breadmix.mock.learnDelay = 30");
     for (const [n, p] of [[4, "mute"], [4, "solo"], [4, "gain"], [4, `send:${await daemon("buses[1].id")}`]]) {
       const s = await ctl(n, p);
       await f.click(s);
@@ -503,8 +505,7 @@ try {
   await step("record: unmistakable, the clock runs, strips are locked, errors are shown", async () => {
     await f.click("#rec");
     await f.until(`document.body.classList.contains("recording")`);
-    await sleep(1300);
-    ok(/^0:00:01\.\d$/.test(await f.eval(`document.getElementById("time").textContent`)), "clock");
+    await f.until(`/^0:00:01\\.\\d$/.test(document.getElementById("time").textContent)`, "clock");
     ok((await f.eval("document.title")).startsWith("● REC 0:00:01"), "title");
     is(await f.eval(`document.getElementById("recTag").textContent`), "RECORDING TAKE 4", "tag");
     await shows(`[document.querySelector("#takeList .take.sel .slotname").textContent, document.getElementById("modeLive").disabled, document.getElementById("modeLive").title, document.getElementById("modeTake").classList.contains("sel"), document.getElementById("arrange").hidden]`,
@@ -562,15 +563,13 @@ try {
     await shows(`[...document.querySelectorAll("#tracks .mb.arm, #tracks .mb.mst, #tracks .sletter")].every((b) => b.disabled) && !document.querySelector('${mute}').disabled`, true, "what a take does not have is locked");
     await f.click("#play");
     await f.until(`document.body.classList.contains("playing")`);
-    await sleep(200);
     const a = await f.eval(thumb);
-    await sleep(700);
-    ok(a !== await f.eval(thumb), "the take's fader does not move");
+    await f.until(`document.querySelector('${sel} .fthumb').style.transform !== ${JSON.stringify(a)}`, "the take's fader does not move", 1500);
     await f.click(mute);
     await f.until(`breadmix.mock.edits.get(2).get("${m}") === 1 && ${on}`, "the take's mute");
     is([await daemon("tracks[1].mute"), await daemon("tracks[1].gain")], [liveMute, live], "the live strip");
     await f.drag(sel, 0, -30, { steps: 10 });
-    await sleep(120);
+    await flushed();
     const mine = await f.eval(`breadmix.mock.edits.get(2).get("${g}")`), b = await f.eval(thumb);
     ok(typeof mine === "number", "the take's fader was not set");
     await sleep(500);
@@ -598,8 +597,8 @@ try {
     await f.until(`document.body.classList.contains("recording") && !document.body.classList.contains("takemode") && breadmix.store.mode === "live"`, "the live mix while recording");
     await f.click("#stop"); await f.until("breadmix.store.transport.state === 'stopped'");
     await f.click("#viewArrange");
-    await f.until("breadmix.arrange.rows.length > 0 && breadmix.arrange.store.layout.takes.length > 2", "the arrangement");
-    await sleep(300);
+    await f.until("breadmix.arrange.rows.length > 0 && breadmix.arrange.store.layout.takes.length > 2 && breadmix.arrange.win.w > 0 && !breadmix.arrange.store.busy && !breadmix.arrange.dirty", "the arrangement");
+    await f.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
     const at = await f.eval(`(() => { const a = breadmix.arrange, r = document.getElementById("arrView").getBoundingClientRect(); return [Math.round(r.x + a.win.x(a.length / 2)), Math.round(r.y + 20)]; })()`);
     await f.click(at);
     await f.until(`document.body.classList.contains("takemode") && breadmix.arrange.sel.ids().length === 1`, "a click on a clip selects it");
@@ -780,7 +779,7 @@ try {
 
   // ---- group tracks (layout A): web/js/groups.js, group_model.js; the mock speaks breadmixd's contract (PROTOCOL.md 5.2.1)
   await load("tracks=8", 1600, 900);
-  await sleep(400);
+  await f.eval("new Promise(requestAnimationFrame)");
   const names = `[...document.querySelectorAll("#tracks .strip:not([hidden]) .sname")].map((n) => n.textContent)`;
   const item = (text) => f.eval(`(() => { const b = [...document.querySelectorAll(".popover .mitem")].find((x) => x.textContent === ${JSON.stringify(text)}); if (!b) return [...document.querySelectorAll(".popover .mitem")].map((x) => x.textContent).join(" | "); if (b.disabled) return "disabled"; b.click(); return true; })()`);
   const items = () => f.eval(`[...document.querySelectorAll(".popover .mitem")].map((b) => (b.disabled ? "(" + b.textContent + ")" : b.textContent))`);
@@ -817,21 +816,20 @@ try {
     const g = await group(), sel = (p) => `#tracks .strip.group [data-map="bus:${g}:${p}"]`;
     is(await f.eval(`[...document.querySelectorAll("#tracks .strip.group .pansec .cap, #tracks .strip.group .fad .cap > span:first-child")].map((n) => n.textContent)`), ["Balance", "Level"], "a bus's sections");
     ok(await f.eval(`!!document.querySelector("#tracks .strip.group .inserts") && !document.querySelector("#tracks .strip.group .sendsec, #tracks .strip.group .mb.arm, #tracks .strip.group .sinput")`), "inserts; no sends, arm or input");
-    await f.drag(sel("gain"), 0, -30, { steps: 10 }); await sleep(100);
+    await f.drag(sel("gain"), 0, -30, { steps: 10 }); await flushed();
     ok(await daemon(`buses.find((b) => b.id === ${g}).gain`) > 0, "level");
-    await f.click(`#tracks .strip.group .fadfoot input`); await f.type("-4"); await f.key("Enter"); await sleep(80);
+    await f.click(`#tracks .strip.group .fadfoot input`); await f.type("-4"); await f.key("Enter"); await flushed();
     is(await daemon(`buses.find((b) => b.id === ${g}).gain`), -4, "typed level");
-    await f.drag(sel("pan"), 0, -45); await sleep(80);
+    await f.drag(sel("pan"), 0, -45); await flushed();
     is(await daemon(`buses.find((b) => b.id === ${g}).pan`), 0.5, "balance");
-    await f.click(sel("mute")); await sleep(80);
+    await f.click(sel("mute")); await flushed();
     is([await daemon(`buses.find((b) => b.id === ${g}).mute`), await f.eval(`document.querySelector("#tracks .strip.group").classList.contains("silent")`)], [true, true], "mute, and dimmed");
-    await f.click(sel("mute")); await f.click(sel("solo")); await sleep(80);
+    await f.click(sel("mute")); await f.click(sel("solo")); await flushed();
     is([await daemon(`buses.find((b) => b.id === ${g}).solo`), await f.eval(`[...document.querySelectorAll("#buses .strip.silent")].length`), await f.eval(`!document.getElementById("soloOff").hidden`)], [true, 2, true], "solo: the buses are dimmed beside it");
-    await f.click("#soloOff"); await sleep(80);
+    await f.click("#soloOff"); await flushed();
     is(await daemon(`buses.find((b) => b.id === ${g}).solo`), false, "SOLO clears it");
     const bars = "#tracks .strip.group .vmeter", a = await meterImage(bars);
-    await sleep(400);
-    ok(a !== await meterImage(bars), "its meter moves with its tracks");
+    await f.until(`document.querySelector("${bars}").toDataURL() !== ${JSON.stringify(a)}`, "its meter moves with its tracks", 1000);
   });
   await step("groups: a compressor on the group keyed by its kick (external side-chain)", async () => {
     const g = await group(), kick = await f.eval(`breadmix.mock.state.tracks.find((t) => t.name === "Kick").id`);
@@ -849,7 +847,7 @@ try {
     is(await inGroup(g), ["Kick", "Snare top", "Snare btm"], "the kick stays where it is heard: in the group");
     await f.shot(join(shots, "group-sidechain.png"));
     await f.key("Escape");
-    await f.until(`document.getElementById("fxEditor").hidden`, "closed");
+    await f.until(`document.getElementById("fxEditor").hidden && [...breadmix.mock.clients].every((c) => !c.insertWatch)`, "closed");
     await f.eval(`breadmix.mock.ops.insert_set({ strip: "bus", id: ${g}, slot: 0, type: "" })`);
   });
   await step("groups: the button hides and shows the tracks, after a reload too; nothing is sent", async () => {
@@ -934,7 +932,7 @@ try {
     await f.until(`!!document.querySelector('.alane[data-lane="bus:${g}:gain"]')`, "the group's own level lane");
     is(await f.eval(`[...document.querySelectorAll("${gh} .alane .alabel")].map((n) => n.textContent)`), ["Level"], "its lanes are a bus's");
     is(await f.eval(`document.querySelectorAll(".ahead.member:not([hidden])").length`), 3, "the lanes fold, the tracks stay");
-    await sleep(400);
+    await f.until("!breadmix.arrange.store.busy && !breadmix.arrange.dirty", "arranged");
     // what is painted: the tracks' clips; nothing in the group's lane (no clip made up of its tracks)
     const clipCols = (name) => f.eval(`(() => { const a = breadmix.arrange, r = a.rows.find((x) => x.head.name.textContent === ${JSON.stringify(name)}), d = a.dpr, w = a.canvas.width, y = Math.round((r.y - a.y + r.h / 2) * d);
       const px = a.ctx.getImageData(0, y, w, 1).data, clip = [0x23, 0x23, 0x21]; let n = 0, other = 0;
@@ -1050,7 +1048,7 @@ try {
 
   // ---- many strips, other sizes
   await load("tracks=32", 1920, 1080);
-  await sleep(600);
+  await f.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
   await f.shot(join(shots, "desktop-32-tracks.png"));
   await step("32 tracks: the mixer scrolls, buses and master stay", async () => {
     const at = `[document.querySelector(".strip.master").getBoundingClientRect().right, document.querySelector("#buses .strip").getBoundingClientRect().left]`, a = await f.eval(at);
@@ -1075,10 +1073,10 @@ try {
       const raf = breadmix.mixer.tick.bind(breadmix.mixer), fr = breadmix.mixer.frame.bind(breadmix.mixer);
       breadmix.mixer.tick = (n, d) => { const t = performance.now(); raf(n, d); work += performance.now() - t; ticks++; };
       breadmix.mixer.frame = (x) => { const t = performance.now(); fr(x); work += performance.now() - t; };
-      const end = last + 3000;
+      const end = last + 1000;
       while (last < end) { await new Promise(requestAnimationFrame); const n = performance.now(); gaps.push(n - last); last = n; }
-      mo.disconnect(); gaps.sort((a, b) => a - b);
-      return { fps: gaps.length / 3, p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], max: gaps.at(-1), workPerFrame: work / ticks, dom };
+      mo.disconnect(); const span = gaps.reduce((s, x) => s + x, 0); gaps.sort((a, b) => a - b);
+      return { fps: 1000 * gaps.length / span, p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], max: gaps.at(-1), workPerFrame: work / ticks, dom };
     })()`);
     console.log(`      ${r.fps.toFixed(1)} fps, gap median ${r.p50.toFixed(1)} / 99 % ${r.p99.toFixed(1)} / max ${r.max.toFixed(1)} ms, meters ${r.workPerFrame.toFixed(2)} ms per frame`);
     is(r.dom, 0, "DOM nodes touched");
@@ -1088,7 +1086,7 @@ try {
   for (const [name, w, h] of [["laptop", 1366, 700], ["tablet-landscape", 1024, 768], ["tablet-portrait", 768, 1024]]) {
     for (const n of [8, 32]) {
       await load(`tracks=${n}`, w, h);
-      await sleep(500);
+      await f.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
       await f.shot(join(shots, `${name}-${String(n).padStart(2, "0")}-tracks.png`));
       await step(`${name} ${w}x${h}, ${n} tracks: nothing runs out of the page`, async () => {
         const r = await f.eval(`({ bar: [...document.querySelectorAll("#bar > *, #controlsBox > *")].filter((n) => n.offsetWidth).map((n) => [n.id, Math.round(n.getBoundingClientRect().left), Math.round(n.getBoundingClientRect().right)]), side: document.body.classList.contains("side-open") && !document.body.classList.contains("drawer") ? 252 : 0, master: document.querySelector(".strip.master").getBoundingClientRect().right, fad: document.querySelector("#tracks .fader").offsetHeight, doc: document.documentElement.scrollWidth })`);
@@ -1124,11 +1122,11 @@ try {
   });
   await step("inserts on a laptop: the editor fits under the mixer; its top edge sets its height, a double-click the default", async () => {
     await load("tracks=8", 1366, 700);
-    await sleep(300);
+    await f.eval("new Promise(requestAnimationFrame)");
     is(await f.eval(`[...document.querySelectorAll("#master .fxslot")].map((n) => n.classList.contains("free") ? "-" : "x").join("")`), "xx-", "folded: the marks and one add control");
     await f.click(`${slot("#master", 1)} .fxopen`);
     await f.until(`!document.getElementById("fxEditor").hidden && document.querySelector("#fxEditor .fxtitle").textContent === "Glue compressor"`, "the master's glue");
-    await sleep(200);
+    await f.eval("new Promise(requestAnimationFrame)");
     const ed = await rect("#fxEditor"), fad = `document.querySelector("#tracks .strip .fader").offsetHeight`, f0 = await f.eval(fad);
     ok(ed.bottom <= 700 && ed.top >= 350 && f0 >= 40, `editor ${ed.top}..${ed.bottom}, fader ${f0}`);
     is(await f.eval("document.documentElement.scrollWidth"), 1366, "page width");
@@ -1211,16 +1209,19 @@ try {
     await f.click(`#master .fxslot[data-slot="1"] .fxopen`);
     await f.until(`breadmix.fx.sel.t === 'master' && breadmix.fx.sel.slot === 1`, "another slot in the same shell");
     is(await f.eval(fxLayout), "compact", "switching slots after restore stays compact");
+    await f.eval("new Promise((r) => requestAnimationFrame(r))");
     await f.click(`${kickSlot(1)} .fxopen`);
+    await f.until(`breadmix.fx.sel.t === 'track' && breadmix.fx.sel.id === ${kick} && breadmix.fx.sel.slot === 0`, "back to Kick's first slot");
     await f.click(fxExpand);
     await f.eval(`breadmix.mock.ops.insert_set({ strip: 'track', id: ${kick}, slot: 0, type: '' })`);
-    await f.until(`${fxLayout} === 'expanded' && document.querySelectorAll('#fxEditor .fxpick').length === 8`, "removing the effect leaves its expanded chooser");
+    await f.until(`${fxLayout} === 'expanded' && document.querySelectorAll('#fxEditor .fxpick').length === 8 && document.getElementById("fxEditor").contains(document.activeElement)`, "removing the effect leaves its expanded chooser");
     await f.eval(`breadmix.mock.ops['track.remove']({ id: ${kick} })`);
     await f.until(`document.getElementById('fxEditor').hidden && ${fxLayout} === 'compact' && ${active('#viewMixer')}`, "removing the selected strip closes FX and returns focus to the view switch");
     is(await f.eval(`getComputedStyle(document.getElementById('mixer')).visibility`), "visible", "mixer uncovered after removal");
   });
   await step("Arrange FX launch: expand in place, restore on view switch, return to its FX button", async () => {
     await load("tracks=3", 1600, 900);
+    await f.until(`!document.getElementById('modeTake').disabled`, "TAKE button enabled");
     await f.click("#modeTake");
     await f.until(`!document.getElementById('viewArrange').disabled`, "a take for Arrange");
     await f.click("#viewArrange");
@@ -1245,19 +1246,19 @@ try {
   });
   await step("inserts on a phone: expanded rows, touch knobs, back to the mixer to add", async () => {
     await load("tracks=8", 360, 640);
-    await sleep(300);
+    await f.eval("new Promise(requestAnimationFrame)");
     await f.click(`${kickSlot(1)} .fxopen`, { type: "touch" });
     await f.until(`!document.getElementById("fxEditor").hidden && !!document.querySelector('${knob("lc_q")}')`, "the filter");
-    await sleep(200);
+    await f.eval("new Promise(requestAnimationFrame)");
     const ed = await rect("#fxEditor"), seek = await rect("#seek");
     ok(Math.abs(ed.top - seek.bottom) <= 1 && ed.bottom === 640 && ed.left === 0 && ed.right === 360, `over the mixer: ${JSON.stringify(ed)}`);
     ok(await f.eval(`document.querySelector("#fxEditor .dback").offsetWidth > 0 && document.querySelector("#fxEditor .fxclose").offsetWidth === 0 && !!document.querySelector("#fxEditor .master-view")`), "a way back, the narrow layout");
     is(await f.eval("document.documentElement.scrollWidth"), 360, "page width");
     await f.shot(join(shots, "insert-phone.png"));
     const k = `${knob("lc_q")} svg.knob`, q0 = await daemon("tracks[0].inserts[0].params[2]");
-    await f.drag(k, 0, -6, { type: "touch", steps: 3 }); await sleep(100);
+    await f.drag(k, 0, -6, { type: "touch", steps: 3 }); await flushed();
     is(await daemon("tracks[0].inserts[0].params[2]"), q0, "under the slop");
-    await f.drag(k, 0, -40, { type: "touch", steps: 10 }); await sleep(100);
+    await f.drag(k, 0, -40, { type: "touch", steps: 10 }); await flushed();
     ok(await daemon("tracks[0].inserts[0].params[2]") > q0 * 1.3, "dragged");
     // The fifth insert: return to the channel and use its Add button.
     for (const i of [1, 2, 3])
@@ -1270,7 +1271,7 @@ try {
     await f.until(`document.querySelectorAll('#fxEditor .btab').length === 3`, "the bands");
     const hi = `${knob("hi_gain")} svg.knob`;
     await f.click("#fxEditor .btab:last-child");
-    await f.drag(hi, 0, -40, { type: "touch", steps: 10 }); await sleep(100);
+    await f.drag(hi, 0, -40, { type: "touch", steps: 10 }); await flushed();
     ok(await daemon("tracks[0].inserts[4].params[24]") > 1, "the high band's gain");
     await f.shot(join(shots, "insert-phone-bands.png"));
     await f.click("#fxEditor .dback", { type: "touch" });
@@ -1316,10 +1317,10 @@ try {
   });
   await step("inserts in a short window: the editor covers the mixer under the bar, its controls in reach", async () => {
     await load("tracks=8", 1280, 520);
-    await sleep(300);
+    await f.eval("new Promise(requestAnimationFrame)");
     await f.click(`${slot("#master", 2)} .fxopen`);
     await f.until(`document.querySelector("#fxEditor .fxtitle")?.textContent === "Limiter"`, "the master's limiter");
-    await sleep(200);
+    await f.eval("new Promise(requestAnimationFrame)");
     const ed = await rect("#fxEditor"), seek = await rect("#seek");
     ok(Math.abs(ed.top - seek.bottom) <= 1 && ed.bottom === 520, `over the mixer: ${JSON.stringify(ed)}`);
     const k = await rect(`${knob("ceil")} svg.knob`);
@@ -1362,11 +1363,13 @@ try {
     const values = "breadmix.mock.state.master.inserts[2].params";
     await f.drag('.eq-well canvas',50,-24);
     await f.until(`${values}[0] === 1 && ${values}[2] > 650 && ${values}[3] > 0`, "graph sets frequency and gain");
+    await flushed();
     const band = await f.eval(`${values}.slice(0,6)`);
     const center = await f.point('.eq-well canvas'), node = [center[0]+50,center[1]-24];
     ok(await f.eval(`!document.querySelector('.eq-undo, .eq-redo')`), "no EQ-only history controls");
-    await f.click('#sUndo'); await f.until(`${values}[0] === 0`, "creating and dragging was one gesture");
-    await f.click('#sRedo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}'`);
+    await f.until(`!document.querySelector('#sUndo').disabled`, "Undo enabled");
+    await f.click('#sUndo'); await f.until(`${values}[0] === 0 && !document.querySelector('#sRedo').disabled`, "creating and dragging was one gesture");
+    await f.click('#sRedo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}' && JSON.stringify(breadmix.store.state.master.inserts[2]?.params.slice(0,6)) === '${JSON.stringify(band)}'`);
     await f.click(node,{count:2}); await f.until(`${values}[1] === 0`, "double-click bypasses rather than deleting");
     await f.click(node,{type:"touch"}); await f.until(`${values}[1] === 1`, "touch toggles back");
     await f.key("Delete"); await f.until(`${values}[0] === 0`, "Delete removes the focused point");
@@ -1377,10 +1380,12 @@ try {
     ok(await f.eval(`document.activeElement.matches('.eq-add')`), "after Delete, focus moves to + Band");
     is(await f.eval(graphFocusStyle), ["none","none"], "a focused graph never gets a border or ring");
     const shortcut = shift => f.eval(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,shiftKey:${shift},bubbles:true,cancelable:true}))`);
-    await shortcut(false); await f.until(`${values}[0] === 1`, "Ctrl-Z restores it");
-    await shortcut(true); await f.until(`${values}[0] === 0`, "Ctrl-Shift-Z redoes deletion");
-    await shortcut(false); await f.until(`${values}[0] === 1`);
-    await f.drag(node,-30,14); await f.until(`${values}[2] < ${band[2]} && ${values}[3] < ${band[3]}`);
+    await f.until(`!document.querySelector('#sUndo').disabled`, "Undo enabled after Delete");
+    await shortcut(false); await f.until(`${values}[0] === 1 && !document.querySelector('#sRedo').disabled`, "Ctrl-Z restores it");
+    await shortcut(true); await f.until(`${values}[0] === 0 && !document.querySelector('#sUndo').disabled`, "Ctrl-Shift-Z redoes deletion");
+    await shortcut(false); await f.until(`${values}[0] === 1 && breadmix.store.state.master.inserts[2]?.params[0] === 1`);
+    await f.drag(node,-30,14); await f.until(`${values}[2] < ${band[2]} && ${values}[3] < ${band[3]} && !document.querySelector('#sUndo').disabled`);
+    await flushed();
     await f.click('#sUndo'); await f.until(`JSON.stringify(${values}.slice(0,6)) === '${JSON.stringify(band)}'`,"undo both axes at once");
     await f.click('.eq-add'); await f.until(`${values}[6] === 1`);
     await f.click('.eq-tab');
@@ -1473,9 +1478,15 @@ try {
   });
   await step("FX pages: all shipped controls and actual SVGs fit on Mac, phone portrait and landscape", async () => {
     const types = ["filter", "glue", "limiter", "compressor", "multiband", "delayverb", "resonator"];
+    await load("tracks=3&buses=1", 1366, 768);
     for (const [w, h] of [[1366, 768], [1366, 640], [320, 568], [568, 320], [844, 390]]) {
-      await load("tracks=3&buses=1", w, h);
-      if (h === 640) await f.eval(`document.documentElement.style.setProperty("--fx-h", "235px")`);
+      await f.viewport(w, h);
+      await f.eval(`(() => {
+        document.documentElement.style.setProperty("--fx-h", ${h === 640 ? '"235px"' : '""'});
+        breadmix.fx.close();
+        breadmix.mock.ops.insert_set({ strip: "master", id: 0, slot: 2, type: "" });
+      })()`);
+      await f.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
       const arrow = await f.eval(`(() => {
         const n = document.querySelector("#addGroup"), b = n.getBoundingClientRect();
         return [!!document.querySelector("#mixer > .flow"), document.elementFromPoint(b.x+b.width/2,b.y+20)?.closest("button")?.id];
@@ -1502,7 +1513,7 @@ try {
         for (const p of pages) {
           if (typeof p === "number") await f.click(`#fxEditor .btab:nth-child(${p+1})`);
           if (typeof p === "string") await page(p);
-          await f.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+          await f.eval(`new Promise((r) => requestAnimationFrame(r))`);
           const result = await f.eval(`(() => {
             const ed = document.querySelector("#fxEditor"), rect = ed.getBoundingClientRect();
             const shown = (n) => !!n.getClientRects().length;
@@ -1587,11 +1598,15 @@ try {
       return stable.map(n => { const {x,y,width,height} = rect(n); return [x,y,width,height]; });
     }
     const longName = "Parallel drum overheads - far room microphones";
+    await load("tracks=2", 1366, 768);
+    await f.eval(`breadmix.mock.ops["track.set"]({id:breadmix.mock.state.tracks[1].id,name:${JSON.stringify(longName)}})`);
+    const t0 = await id(0);
     for (const [w,h] of [[1366,768], [1024,700], [844,390], [780,700], [390,844], [568,320], [320,568]]) {
-      await load("tracks=2", w, h);
-      await f.eval(`breadmix.mock.ops["track.set"]({id:breadmix.mock.state.tracks[1].id,name:${JSON.stringify(longName)}})`);
+      await f.viewport(w, h);
+      await f.eval(`(breadmix.fx.close(), breadmix.mock.ops.insert_set({strip:"track",id:${t0},slot:2,type:""}), breadmix.mock.ops.insert_set({strip:"master",id:0,slot:2,type:""}))`);
+      await f.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
       for (const type of ["filter", "glue", "multiband"]) {
-        const t = type === "multiband" ? "track" : "master", target = t === "track" ? await id(0) : 0;
+        const t = type === "multiband" ? "track" : "master", target = t === "track" ? t0 : 0;
         const strip = t === "track" ? "tracks[0]" : "master";
         await f.eval(`breadmix.mock.ops.insert_set({strip:"${t}",id:${target},slot:2,type:"${type}"})`);
         await f.until(`breadmix.store.state.${strip}.inserts[2]?.type === "${type}"`);
@@ -1670,7 +1685,7 @@ try {
   });
   await step("empty session: no tracks, stopped engine", async () => {
     await load("tracks=0&session=0&engine=0", 1366, 768);
-    await sleep(300);
+    await f.eval("new Promise(requestAnimationFrame)");
     await f.shot(join(shots, "empty.png"));
     ok(await f.eval(`!document.getElementById("empty").hidden`), "the hint");
   });

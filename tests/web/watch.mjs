@@ -15,7 +15,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (text) => appendFile(report, `${text}\n`);
 const q = (v, p) => v.slice().sort((a, b) => a - b)[Math.min(v.length - 1, Math.floor(v.length * p))] ?? 0;
 
-const f = await Firefox.start({ bin: process.env.FIREFOX || "firefox" });
+const f = await Firefox.start();
 try {
   await f.viewport(1600, 900);
   await f.open(`${url}/?test=1`);

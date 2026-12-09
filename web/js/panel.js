@@ -140,8 +140,11 @@ export class Panel {
     input.value = title;
     input.setAttribute("aria-label", "Take name");
     button.replaceWith(editor);
+    let done = false;
     const finish = (apply, refocus) => {
-      if (!editor.isConnected) return; // the session or take list changed while editing
+      if (done || !editor.isConnected) return; // the session or take list changed while editing
+      done = true;
+      input.onblur = null;
       editor.replaceWith(button);
       if (refocus) button.focus({ preventScroll: true });
       const name = input.value.trim(), { state, transport } = this.app.store;

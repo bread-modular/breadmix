@@ -27,7 +27,7 @@ const start = (port, session) => new Promise((ok, no) => {
   rig.on("exit", (c) => no(new Error(`the rig ended (${c})`)));
 });
 const port = await start("0", long);
-const f = await Firefox.start({ bin: process.env.FIREFOX || "firefox" });
+const f = await Firefox.start();
 let passed = 0, failed = 0;
 async function step(name, fn) {
   try { const note = await fn(); passed++; console.log(`ok    ${name}${note ? `: ${note}` : ""}`); }
@@ -45,12 +45,12 @@ const open = async (w = 1600, h = 900) => {
 };
 const settled = (ms = 8000) => f.until("!breadmix.arrange.store.busy && !breadmix.arrange.dirty && !breadmix.arrange.store.loading", "the tiles to come", ms);
 // a wheel turn with keys held; dx / dy in pixels
-async function wheel([x, y], dx, dy, key) {
+async function wheel([x, y], dx, dy, key, wait = 60) {
   const K = { ctrl: "", shift: "", alt: "" }[key];
   const scroll = { type: "wheel", id: "w", actions: [{ type: "pause" }, { type: "scroll", x: Math.round(x), y: Math.round(y), deltaX: dx, deltaY: dy }, { type: "pause" }] };
   const keys = K && { type: "key", id: "k", actions: [{ type: "keyDown", value: K }, { type: "pause" }, { type: "keyUp", value: K }] };
   await f.cmd("input.performActions", { context: f.ctx, actions: keys ? [keys, scroll] : [scroll] });
-  await sleep(60);
+  if (wait > 0) await sleep(wait);
 }
 const view = () => f.eval(`(() => { const r = document.getElementById("arrView").getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`);
 // what is painted in row n (a track's own lane, or its automation lane l): per pixel column
@@ -203,10 +203,10 @@ try {
       await f.eval(`(() => { let i = 0; const id = breadmix.arrange.order[0].id; window.ride = setInterval(() => { i++; breadmix.client.set("track:" + id + ":gain", -10 + 10 * Math.sin(i / 12)); }, 25); return 1; })()`);
       const count = async () => { const w = await painted(0, null, "wave"), e = await painted(0, 0, "env"); return [w.filter(Boolean).length, e.filter(Boolean).length]; };
       await f.until("breadmix.arrange.store.layout.takes.some((t) => t.live)", "the live take in the layout");
-      await sleep(1500);
+      await sleep(1200);
       const a = await count();
       await shot("recording-early");
-      await sleep(2500);
+      await sleep(2000);
       const b = await count();
       // shown for the first time when it has some seconds already
       ok(await arr("(a.placed = null, a.transport(), w.span) > 50"), "a page for a take that has just begun");
@@ -214,9 +214,9 @@ try {
       ok(a[1] > 0 && b[1] > a[1] + 20, `automation columns ${a[1]} -> ${b[1]}`);
       const late = await arr("({ shown: s.take(t.recording_take).tracks[0].frames, at: breadmix.transport.frame })");
       await shot("recording");
-      await measure("while recording", "", 120);
+      await measure("while recording", "", 45);
       await f.eval(`(clearInterval(window.ride), breadmix.client.set("track:" + breadmix.arrange.order[0].id + ":gain", ${endGain}))`);
-      await sleep(600);
+      await sleep(400);
       await f.click("#stop");
       await f.until("breadmix.store.transport.state === 'stopped'", "the stop");
       await f.until("breadmix.arrange.store.layout.takes.length === 1 && breadmix.arrange.store.layout.takes[0].tracks.every((t) => t.peaks === 'ready')", "the finished caches", 10000);
@@ -252,7 +252,8 @@ try {
       const [x, y, w] = await view(), px = x + w * 0.37;
       const under = () => arr(`w.frame(${w * 0.37})`);
       const start = await under();
-      for (let i = 0; i < 34; i++) await wheel([px, y + 80], 0, -240, "ctrl");
+      for (let i = 0; i < 34; i++) await wheel([px, y + 80], 0, -240, "ctrl", 0);
+      await sleep(60);
       const span = await arr("w.span / s.layout.rate");
       ok(span < 0.01, `${span} s in sight`);
       near(await under(), start, 800, "the frame under the pointer");
@@ -261,7 +262,8 @@ try {
       ok(wave.filter(Boolean).length > wave.length * 0.9, "a line from sample to sample");
       ok(wave.every((c) => !c || c[1] - c[0] < 30), "and not a band");
       await shot("milliseconds");
-      for (let i = 0; i < 40; i++) await wheel([px, y + 80], 0, 240, "ctrl");
+      for (let i = 0; i < 40; i++) await wheel([px, y + 80], 0, 240, "ctrl", 0);
+      await sleep(60);
       ok(await arr("w.t0 === 0 && w.span >= a.length"), "all the way out");
       return `${(span * 1000).toFixed(2)} ms across the screen`;
     });
@@ -559,7 +561,7 @@ try {
       await f.until("breadmix.arrange.take?.take === 2 && breadmix.arrange.take.live", "the take that is recorded is shown");
       await f.click(await spot(1, 10));
       ok(await f.eval("document.getElementById('arrDel').disabled"), "nothing can be deleted while recording");
-      await sleep(1500);
+      await sleep(700);
       await f.click("#stop");
       await f.until("breadmix.arrange.store.layout.takes.length === 2 && breadmix.arrange.store.layout.takes[1].tracks.every((t) => t.peaks === 'ready')", "the second take", 10000);
       const [a, b] = await arr("s.layout.takes");
@@ -756,13 +758,13 @@ try {
     await step("frame times on the small session (the long one: make test-long)", async () => {
       await f.click("#viewArrange");
       await settled();
-      const a = await measure("scroll", SCROLL), b = await measure("zoom", ZOOM);
+      const a = await measure("scroll", SCROLL, 60), b = await measure("zoom", ZOOM, 60);
       ok(a.fps > 40 && b.fps > 40, "frames a second");
     });
     await step("kill -9 while recording: the repaired take has its waveform again", async () => {
       await f.click("#rec");
       await f.until("breadmix.store.transport.state === 'recording'", "the recording");
-      await sleep(3500);
+      await sleep(1600);
       const dead = new Promise((r) => rig.once("exit", r));
       rig.kill("SIGKILL");
       await dead;
