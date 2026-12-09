@@ -32,7 +32,13 @@ static bool fixture_open(fixture *f, bm_dummy_pace pace)
     bm_app_config cfg = { f->audio, NULL, "/nonexistent/breadmix-sessions", NULL };
     f->app = bm_app_create(&cfg);
     f->model = malloc(sizeof *f->model);
-    return f->audio && f->app && f->model;
+    if (!f->audio || !f->app || !f->model) return false;
+    bm_app_get_model(f->app, f->model);
+    bm_strlcpy(f->model->settings.master.id, "dummy:0", sizeof f->model->settings.master.id);
+    if (bm_app_set_settings(f->app, &f->model->settings) != BM_OK) return false;
+    bm_app_event ev[8];
+    while (bm_app_poll(f->app, ev, 8) > 0) {}
+    return true;
 }
 
 static void fixture_close(fixture *f)
@@ -360,7 +366,7 @@ BM_TEST(app_settings)
     BM_CHECK_EQ_I(bm_app_set_settings(f.app, &bad), BM_ERR_NOT_FOUND);
     BM_CHECK(bm_app_engine_running(f.app));
     bm_app_get_model(f.app, f.model);
-    BM_CHECK(f.model->settings.master.id[0] == '\0');
+    BM_CHECK_STR(f.model->settings.master.id, "dummy:0");
     BM_CHECK_EQ_U(f.model->settings.block_frames, 512);
     BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 3), 3);
 
@@ -634,6 +640,123 @@ BM_TEST(app_sessions_root)
     bm_test_rmtree(dir);
 }
 
+/* Engine running with no audio cards selected, selecting cards live, opening
+ * a session enables the engine by default (or notices on missing cards), and
+ * closing a session clears selected cards while keeping the engine running. */
+BM_TEST(app_no_cards_and_session_engine_lifecycle)
+{
+    char dir[BM_PATH_LEN], s_ok[BM_PATH_LEN], s_bad[BM_PATH_LEN];
+    BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "app-nocards"));
+    BM_REQUIRE(bm_path_join(s_ok, sizeof s_ok, dir, "ok"));
+    BM_REQUIRE(bm_path_join(s_bad, sizeof s_bad, dir, "missing"));
+
+    bm_dummy_options opt = { 0 };
+    opt.pace = BM_DUMMY_PACE_MANUAL;
+    opt.signal = BM_DUMMY_SIG_SINE;
+    bm_audio_backend *audio = bm_audio_dummy_create(&opt);
+    BM_REQUIRE(audio != NULL);
+    bm_app_config cfg = { audio, NULL, dir, NULL };
+    bm_app *app = bm_app_create(&cfg);
+    bm_model *model = malloc(sizeof *model);
+    BM_REQUIRE(app && model);
+
+    /* Fresh app has no audio cards selected and runs on the idle clock. */
+    bm_app_get_model(app, model);
+    BM_CHECK_STR(model->settings.master.id, "");
+    BM_CHECK_EQ_U(model->settings.n_extra, 0);
+    BM_CHECK_EQ_I(bm_app_engine_start(app), BM_OK);
+    BM_CHECK(bm_app_engine_running(app));
+    bm_audio_stream_info info;
+    bm_app_get_stream_info(app, &info);
+    BM_CHECK_EQ_U(info.n_devices, 0);
+    BM_CHECK_EQ_U(info.n_in, 0);
+    BM_CHECK_EQ_U(info.n_out, 0);
+    /* Dummy backend was not opened while no cards are selected. */
+    BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 1), BM_ERR_STATE);
+
+    /* Extra input cards require a clock master. */
+    bm_settings bad_extra = model->settings;
+    bad_extra.n_extra = 1;
+    bm_strlcpy(bad_extra.extra[0].id, "dummy:0", sizeof bad_extra.extra[0].id);
+    BM_CHECK_EQ_I(bm_app_set_settings(app, &bad_extra), BM_ERR_INVALID);
+    BM_CHECK(bm_app_engine_running(app));
+
+    /* Selecting an audio card switches the running engine onto it immediately. */
+    bm_settings with_card = model->settings;
+    bm_strlcpy(with_card.master.id, "dummy:0", sizeof with_card.master.id);
+    BM_CHECK_EQ_I(bm_app_set_settings(app, &with_card), BM_OK);
+    BM_CHECK(bm_app_engine_running(app));
+    bm_app_get_stream_info(app, &info);
+    BM_CHECK_EQ_U(info.n_devices, 1);
+    BM_CHECK_STR(info.device_ids[0], "dummy:0");
+    BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 2), 2);
+
+    /* Save a session with dummy:0, then close: closing clears selected cards
+     * and leaves the engine running on the idle clock. */
+    BM_REQUIRE(bm_app_session_new(app, s_ok, 48000, 24) == BM_OK);
+    BM_REQUIRE(bm_app_session_close(app) == BM_OK);
+    bm_app_get_model(app, model);
+    BM_CHECK_STR(model->session_dir, "");
+    BM_CHECK_STR(model->settings.master.id, "");
+    BM_CHECK_EQ_U(model->settings.n_extra, 0);
+    BM_CHECK(bm_app_engine_running(app));
+    bm_app_get_stream_info(app, &info);
+    BM_CHECK_EQ_U(info.n_devices, 0);
+
+    /* Save a session pointing at a missing card. */
+    BM_REQUIRE(bm_app_engine_stop(app) == BM_OK);
+    bm_settings missing = model->settings;
+    bm_strlcpy(missing.master.id, "dummy:9", sizeof missing.master.id);
+    BM_REQUIRE(bm_app_set_settings(app, &missing) == BM_OK);
+    BM_REQUIRE(bm_app_session_new(app, s_bad, 48000, 24) == BM_OK);
+    BM_REQUIRE(bm_app_session_close(app) == BM_OK);
+
+    /* Opening a session with a missing card reports a notice and leaves the
+     * engine stopped; opening a valid session right after starts it by default. */
+    bm_app_event ev[32];
+    while (bm_app_poll(app, ev, 32) > 0) {}
+    BM_REQUIRE(bm_app_session_open(app, s_bad) == BM_OK);
+    BM_CHECK(!bm_app_engine_running(app));
+    int n = bm_app_poll(app, ev, 32), err_notices = 0;
+    for (int i = 0; i < n; i++)
+        if (ev[i].type == BM_APP_EVT_NOTICE && ev[i].level == BM_LOG_ERROR) err_notices++;
+    BM_CHECK_EQ_I(err_notices, 1);
+
+    /* Opening s_ok enables the engine by default even though it was stopped. */
+    BM_REQUIRE(bm_app_session_open(app, s_ok) == BM_OK);
+    BM_CHECK(bm_app_engine_running(app));
+    bm_app_get_stream_info(app, &info);
+    BM_CHECK_EQ_U(info.n_devices, 1);
+    BM_CHECK_STR(info.device_ids[0], "dummy:0");
+    BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 2), 2);
+
+    /* Stopping explicitly, then opening s_ok again also enables it by default. */
+    BM_REQUIRE(bm_app_engine_stop(app) == BM_OK);
+    BM_CHECK(!bm_app_engine_running(app));
+    BM_REQUIRE(bm_app_session_open(app, s_ok) == BM_OK);
+    BM_CHECK(bm_app_engine_running(app));
+
+    /* Fixing a missing card via set_settings starts the engine automatically. */
+    BM_REQUIRE(bm_app_session_open(app, s_bad) == BM_OK);
+    BM_CHECK(!bm_app_engine_running(app));
+    BM_CHECK_EQ_I(bm_app_set_settings(app, &with_card), BM_OK);
+    BM_CHECK(bm_app_engine_running(app));
+
+    /* Deselecting all cards keeps the engine running with 0 devices. */
+    bm_settings empty = with_card;
+    empty.master.id[0] = '\0';
+    empty.n_extra = 0;
+    BM_CHECK_EQ_I(bm_app_set_settings(app, &empty), BM_OK);
+    BM_CHECK(bm_app_engine_running(app));
+    bm_app_get_stream_info(app, &info);
+    BM_CHECK_EQ_U(info.n_devices, 0);
+
+    bm_app_destroy(app);
+    audio->vt->destroy(audio);
+    free(model);
+    bm_test_rmtree(dir);
+}
+
 BM_TEST_MAIN("app",
              BM_CASE(app_create),
              BM_CASE(app_sessions_root),
@@ -642,6 +765,7 @@ BM_TEST_MAIN("app",
              BM_CASE(app_engine_lifecycle),
              BM_CASE(app_meter_rate),
              BM_CASE(app_settings),
+             BM_CASE(app_no_cards_and_session_engine_lifecycle),
              BM_CASE(app_transport_preconditions),
              BM_CASE(app_with_midi_backend),
              BM_CASE(app_event_overflow),

@@ -311,8 +311,15 @@ int main(int argc, char **argv)
     bm_model *model = malloc(sizeof *model);
     enum { MAX_LISTED = 64 };   /* a laptop alone has nine HDMI outputs */
     static bm_audio_device_info dev[MAX_LISTED];
-    int n_dev = bm_app_list_audio_devices(app, dev, MAX_LISTED);
-    if (n_dev > MAX_LISTED) n_dev = MAX_LISTED;
+    /* Interactive server launch without explicit audio options selects no
+     * audio cards until a project is opened or the user picks cards. */
+    const bool select_cards = o.device != NULL || o.n_extra > 0 || o.tracks > 0 ||
+                              total_frames > 0 || !o.server;
+    int n_dev = 0;
+    if (o.list_devices || select_cards) {
+        n_dev = bm_app_list_audio_devices(app, dev, MAX_LISTED);
+        if (n_dev > MAX_LISTED) n_dev = MAX_LISTED;
+    }
     if (o.list_devices) {
         for (int i = 0; i < n_dev; i++)
             printf("%-24s %2u in %2u out  %s%s%s\n", dev[i].id, (unsigned)dev[i].in_channels,
@@ -321,7 +328,12 @@ int main(int argc, char **argv)
                    (dev[i].flags & BM_AUDIO_DEV_BUSY) ? "  [busy]" : "");
         goto done;
     }
-    if (!model || n_dev < 1) {
+    if (!model) {
+        bm_log(BM_LOG_ERROR, "out of memory");
+        exit_code = 1;
+        goto done;
+    }
+    if (select_cards && n_dev < 1) {
         bm_log(BM_LOG_ERROR, "no audio device found by the \"%s\" backend", o.backend);
         exit_code = 1;
         goto done;
@@ -331,23 +343,28 @@ int main(int argc, char **argv)
     settings.sample_rate = o.rate;
     settings.block_frames = o.block;
 
-    /* The devices of this run: the master (as asked for, else the one the
-     * backend suggests, else the first), then the further input cards. */
+    /* The devices of this run when explicitly requested: the master (as asked
+     * for, else the one the backend suggests, else the first), then extras. */
     const bm_audio_device_info *used[BM_MAX_DEVICES];
     unsigned n_used = 0, total_in = 0;
-    for (int i = 0; i < n_dev && n_used == 0; i++)
-        if (o.device ? !strcmp(dev[i].id, o.device) : (dev[i].flags & BM_AUDIO_DEV_DEFAULT) != 0)
-            used[n_used++] = &dev[i];
-    if (n_used == 0 && !o.device) used[n_used++] = &dev[0];
-    if (o.device) bm_strlcpy(settings.master.id, o.device, sizeof settings.master.id);
-    settings.n_extra = o.n_extra;
-    for (unsigned k = 0; k < o.n_extra; k++) {
-        memset(&settings.extra[k], 0, sizeof settings.extra[k]);
-        bm_strlcpy(settings.extra[k].id, o.extra[k], sizeof settings.extra[k].id);
-        for (int i = 0; i < n_dev; i++)
-            if (!strcmp(dev[i].id, o.extra[k]) && n_used < BM_MAX_DEVICES) used[n_used++] = &dev[i];
+    if (select_cards) {
+        for (int i = 0; i < n_dev && n_used == 0; i++)
+            if (o.device ? !strcmp(dev[i].id, o.device)
+                         : (dev[i].flags & BM_AUDIO_DEV_DEFAULT) != 0)
+                used[n_used++] = &dev[i];
+        if (n_used == 0 && !o.device) used[n_used++] = &dev[0];
+        if (o.device) bm_strlcpy(settings.master.id, o.device, sizeof settings.master.id);
+        else if (n_used > 0) bm_strlcpy(settings.master.id, used[0]->id, sizeof settings.master.id);
+        settings.n_extra = o.n_extra;
+        for (unsigned k = 0; k < o.n_extra; k++) {
+            memset(&settings.extra[k], 0, sizeof settings.extra[k]);
+            bm_strlcpy(settings.extra[k].id, o.extra[k], sizeof settings.extra[k].id);
+            for (int i = 0; i < n_dev; i++)
+                if (!strcmp(dev[i].id, o.extra[k]) && n_used < BM_MAX_DEVICES)
+                    used[n_used++] = &dev[i];
+        }
+        for (unsigned k = 0; k < n_used; k++) total_in += used[k]->in_channels;
     }
-    for (unsigned k = 0; k < n_used; k++) total_in += used[k]->in_channels;
     int rc = bm_app_set_settings(app, &settings);
 
     /* None unless --tracks asks for them; then mono, one per input, master's
@@ -371,9 +388,15 @@ int main(int argc, char **argv)
     bm_audio_stream_info info;
     bm_app_get_stream_info(app, &info);
     if (rc == BM_OK) {
-        bm_log(BM_LOG_INFO, "%s backend, %s: %u Hz, block %u, %u in, %u out, %u tracks",
-               o.backend, dummy ? o.mode : "realtime", (unsigned)info.sample_rate,
-               (unsigned)info.block_frames, (unsigned)info.n_in, (unsigned)info.n_out, n_tracks);
+        if (info.n_devices == 0)
+            bm_log(BM_LOG_INFO, "%s backend, %s: %u Hz, block %u, no audio cards selected",
+                   o.backend, dummy ? o.mode : "realtime", (unsigned)info.sample_rate,
+                   (unsigned)info.block_frames);
+        else
+            bm_log(BM_LOG_INFO, "%s backend, %s: %u Hz, block %u, %u in, %u out, %u tracks",
+                   o.backend, dummy ? o.mode : "realtime", (unsigned)info.sample_rate,
+                   (unsigned)info.block_frames, (unsigned)info.n_in, (unsigned)info.n_out,
+                   n_tracks);
     } else if (o.server && total_frames == 0) {
         /* The sound card is held by another program, or is not the one
          * that was meant: the page is where that is seen and put right

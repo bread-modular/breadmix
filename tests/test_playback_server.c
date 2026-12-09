@@ -37,6 +37,9 @@ static bool setup(fixture *f)
     bm_app_config ac = { f->audio, NULL, f->root, NULL };
     f->app = bm_app_create(&ac);
     if (!f->audio || !f->app) return false;
+    bm_settings set = { .sample_rate = RATE, .bit_depth = 24, .block_frames = BM_DEFAULT_BLOCK_FRAMES,
+                        .master = { "dummy:0", 0 }, .out_left = 0, .out_right = 1 };
+    if (bm_app_set_settings(f->app, &set) != BM_OK) return false;
     if (bm_app_session_new(f->app, "s", RATE, 24) != BM_OK) return false;
     pbt_track tracks[4];
     for (int i = 0; i < 4; i++) {
@@ -55,7 +58,7 @@ static bool setup(fixture *f)
         return false;
     if (bm_app_session_save(f->app) != BM_OK || bm_app_session_open(f->app, session) != BM_OK)
         return false;
-    if (bm_app_engine_start(f->app) != BM_OK) return false;
+    if (!bm_app_engine_running(f->app)) return false;
 
     bm_server_config sc;
     memset(&sc, 0, sizeof sc);

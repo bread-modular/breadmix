@@ -708,6 +708,10 @@ try {
     await f.until(`!breadmix.store.state.session.open && document.getElementById("sessionName").textContent === "No session open"`);
     await f.until(`document.querySelectorAll("#tracks .strip").length === 0 && document.querySelectorAll("#buses .strip").length === 2`, "the default mixer");
     is(await f.eval(`[breadmix.store.state.tracks.length, breadmix.store.state.buses.map((b) => b.name), breadmix.store.state.master.gain]`), [0, ["Bus 1", "Bus 2"], 0], "no tracks, the default buses");
+    is(await f.eval(`[breadmix.store.state.engine.running, breadmix.store.state.engine.master.device, breadmix.store.state.engine.extra.length, breadmix.store.state.engine.inputs.length]`), [true, "", 0, 0], "closing a session clears audio cards while keeping engine running");
+    await f.click('.tab[data-tab="audio"]');
+    is(await f.eval(`[...document.querySelectorAll(".devcard")].map((c) => c.querySelector(".seg .sel").textContent)`), ["Off", "Off", "Off"], "no audio card selected when no session is open");
+    await f.click('.tab[data-tab="session"]');
   });
   await step("sessions folder: chosen on the daemon's disk, used by New and Open", async () => {
     const pick = "dialog:last-of-type", row = (path) => `${pick} .folders .slotrow[title="${path}"]`;

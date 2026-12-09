@@ -385,6 +385,10 @@ static inline bool ir_open_rig(irig *r, const char *root, const char *web, uint3
     bm_app_config ac = { &r->tap, r->midi, r->root, NULL };
     r->app = bm_app_create(&ac);
     if (!r->app) return false;
+    bm_settings set = { .sample_rate = BM_DEFAULT_SAMPLE_RATE, .bit_depth = BM_DEFAULT_BIT_DEPTH,
+                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .master = { "dummy:0", 0 },
+                        .out_left = 0, .out_right = 1 };
+    if (bm_app_set_settings(r->app, &set) != BM_OK) return false;
     for (uint32_t t = 0; make_tracks && t < n_tracks; t++) {
         char name[16];
         bm_input_ref in;

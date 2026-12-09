@@ -128,6 +128,11 @@ struct bm_app {
 
     /* the engine and its modules: all NULL while stopped */
     bool                 running;
+    bool                 engine_enabled;  /* true once started or session opened; false after stop */
+    bool                 idle_stream;     /* running without any audio cards selected */
+    bm_thread           *idle_thread;
+    atomic_bool          idle_run;
+    atomic_uint_fast64_t idle_frames;
     bool                 rt_open;   /* the control queue has the whole model: */
                                     /* changes go there from now on (vlock)   */
     bm_engine           *engine;
@@ -2042,7 +2047,7 @@ static void take_learned_locked(bm_app *a);
 static void watch_devices_locked(bm_app *a)
 {
     const uint64_t now = bm_time_ns();
-    if (!a->running || now < a->dev_watch_ns) return;
+    if (!a->running || a->idle_stream || now < a->dev_watch_ns) return;
     a->dev_watch_ns = now + 100u * 1000000u;
     bm_audio_stats st;
     a->cfg.audio->vt->get_stats(a->cfg.audio, &st);
@@ -2157,33 +2162,82 @@ static void close_rt_locked(bm_app *a)
     bm_mutex_unlock(a->vlock);
 }
 
+static uint64_t idle_frames_to_ns(uint64_t frames, uint32_t rate)
+{
+    return (frames / rate) * 1000000000ull + (frames % rate) * 1000000000ull / rate;
+}
+
+/* Software clock for a running engine with no audio cards selected. */
+static void idle_clock_thread(void *arg)
+{
+    bm_app *a = arg;
+    const uint32_t rate = a->info.sample_rate;
+    const uint32_t n = a->info.block_frames;
+    const uint64_t period_ns = idle_frames_to_ns(n, rate);
+    uint64_t start_ns = bm_time_ns();
+    uint64_t blocks_done = 0;
+
+    while (atomic_load_explicit(&a->idle_run, memory_order_acquire)) {
+        uint64_t deadline = start_ns + idle_frames_to_ns((blocks_done + 1) * n, rate);
+        bm_sleep_until_ns(deadline);
+        if (!atomic_load_explicit(&a->idle_run, memory_order_acquire)) break;
+        uint64_t now = bm_time_ns();
+        if (now > deadline + period_ns) start_ns += now - deadline;
+
+        const bm_frames_t frame = blocks_done * n;
+        bm_audio_block blk;
+        memset(&blk, 0, sizeof blk);
+        blk.frame = frame;
+        blk.time_ns = start_ns + idle_frames_to_ns(frame, rate);
+        blk.nframes = n;
+        bm_engine_process(a->engine, &blk);
+        blocks_done++;
+        atomic_store_explicit(&a->idle_frames, blocks_done * n, memory_order_release);
+    }
+}
+
 static int engine_start_locked(bm_app *a)
 {
     if (a->running) return BM_ERR_STATE;
     bm_audio_backend *b = a->cfg.audio;
     const bm_settings *s = &a->model.settings;
+    if (s->master.id[0] == '\0' && s->n_extra > 0) return BM_ERR_INVALID;
+    const bool no_cards = s->master.id[0] == '\0' && s->n_extra == 0;
 
     a->engine = bm_engine_create();
     if (!a->engine) return BM_ERR_NOMEM;
 
-    bm_audio_config cfg;
-    memset(&cfg, 0, sizeof cfg);
-    cfg.sample_rate = s->sample_rate;
-    cfg.block_frames = s->block_frames;
-    bm_strlcpy(cfg.master.id, s->master.id, sizeof cfg.master.id);
-    cfg.master.in_channels = s->master.in_channels;
-    cfg.n_extra = s->n_extra < BM_MAX_DEVICES - 1 ? s->n_extra : BM_MAX_DEVICES - 1;
-    for (uint32_t i = 0; i < cfg.n_extra; i++) {
-        bm_strlcpy(cfg.extra[i].id, s->extra[i].id, sizeof cfg.extra[i].id);
-        cfg.extra[i].in_channels = s->extra[i].in_channels;
-    }
-    cfg.process = bm_engine_process;
-    cfg.user = a->engine;
+    int rc = BM_OK;
+    if (no_cards) {
+        const uint32_t rate = s->sample_rate ? s->sample_rate : BM_DEFAULT_SAMPLE_RATE;
+        const uint32_t block = s->block_frames ? s->block_frames : BM_DEFAULT_BLOCK_FRAMES;
+        if (block > BM_MAX_BLOCK || rate < 1000 || rate > 768000) {
+            free_modules_locked(a);
+            return BM_ERR_UNSUPPORTED;
+        }
+        memset(&a->info, 0, sizeof a->info);
+        a->info.sample_rate = rate;
+        a->info.block_frames = block;
+    } else {
+        bm_audio_config cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.sample_rate = s->sample_rate;
+        cfg.block_frames = s->block_frames;
+        bm_strlcpy(cfg.master.id, s->master.id, sizeof cfg.master.id);
+        cfg.master.in_channels = s->master.in_channels;
+        cfg.n_extra = s->n_extra < BM_MAX_DEVICES - 1 ? s->n_extra : BM_MAX_DEVICES - 1;
+        for (uint32_t i = 0; i < cfg.n_extra; i++) {
+            bm_strlcpy(cfg.extra[i].id, s->extra[i].id, sizeof cfg.extra[i].id);
+            cfg.extra[i].in_channels = s->extra[i].in_channels;
+        }
+        cfg.process = bm_engine_process;
+        cfg.user = a->engine;
 
-    int rc = b->vt->open(b, &cfg, &a->info);
-    if (rc != BM_OK) {
-        free_modules_locked(a);
-        return rc;
+        rc = b->vt->open(b, &cfg, &a->info);
+        if (rc != BM_OK) {
+            free_modules_locked(a);
+            return rc;
+        }
     }
 
     bm_mixer_config mc = { a->info.sample_rate, a->info.block_frames };
@@ -2214,16 +2268,25 @@ static int engine_start_locked(bm_app *a)
         a->rt_open = true;
         bm_mutex_unlock(a->vlock);
         fx_commit_locked(a, &a->model);
-        rc = b->vt->start(b);
+        if (no_cards) {
+            atomic_store_explicit(&a->idle_frames, 0, memory_order_relaxed);
+            atomic_store_explicit(&a->idle_run, true, memory_order_release);
+            a->idle_thread = bm_thread_create("bm-idle", BM_PRIO_NORMAL, idle_clock_thread, a);
+            rc = a->idle_thread ? BM_OK : BM_ERR_IO;
+            if (rc != BM_OK) atomic_store_explicit(&a->idle_run, false, memory_order_release);
+        } else {
+            rc = b->vt->start(b);
+        }
     }
     if (rc != BM_OK) {
         close_rt_locked(a);
-        b->vt->close(b);
+        if (!no_cards) b->vt->close(b);
         fx_release_all_locked(a);       /* no block ran: they are all unused */
         free_modules_locked(a);
         return rc;
     }
 
+    a->idle_stream = no_cards;
     /* The settings now say what is really running. */
     bm_mutex_lock(a->vlock);
     if (a->model.settings.sample_rate != a->info.sample_rate ||
@@ -2252,6 +2315,7 @@ static void engine_stop_locked(bm_app *a)
 {
     if (!a->running) return;
     bm_audio_backend *b = a->cfg.audio;
+    const bool idle = a->idle_stream;
 
     /* Let the realtime thread end a take or a play in its own time, so the
      * take's length is the one it counted. */
@@ -2262,7 +2326,15 @@ static void engine_stop_locked(bm_app *a)
         drain_engine_events_locked(a);
     }
 
-    b->vt->stop(b);
+    if (idle) {
+        atomic_store_explicit(&a->idle_run, false, memory_order_release);
+        if (a->idle_thread) {
+            bm_thread_join(a->idle_thread);
+            a->idle_thread = NULL;
+        }
+    } else {
+        b->vt->stop(b);
+    }
     close_rt_locked(a);   /* nobody empties the control queue any more */
     /* Whatever the realtime thread reported last, including events it was
      * still holding for want of room in the queue. */
@@ -2284,10 +2356,11 @@ static void engine_stop_locked(bm_app *a)
          * recorded, and nothing stays. */
         abandon_take_locked(a);
     }
-    b->vt->close(b);
+    if (!idle) b->vt->close(b);
 
     bm_playback_close(a->playback);
     free_modules_locked(a);
+    a->idle_stream = false;
     a->running = false;
     /* The position survives an engine restart; what was under way does not. */
     const uint32_t take = a->tp.take;
@@ -2489,6 +2562,8 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     bm_tp_init(&a->tp);
     a->automation_replay = true;
     atomic_init(&a->midi_off, false);
+    atomic_init(&a->idle_run, false);
+    atomic_init(&a->idle_frames, 0);
     a->group = malloc(GROUP_MAX * sizeof *a->group);    /* without it: one by one */
     a->fx_live = calloc(BM_INSERT_CAPACITY, sizeof *a->fx_live);
     a->fx_plan = calloc(1, sizeof *a->fx_plan);
@@ -2583,6 +2658,7 @@ int bm_app_list_midi_ports(bm_app *a, bm_midi_port_info *out, int max)
 int bm_app_engine_start(bm_app *a)
 {
     bm_mutex_lock(a->lock);
+    a->engine_enabled = true;
     int rc = engine_start_locked(a);
     bm_mutex_unlock(a->lock);
     return rc;
@@ -2591,6 +2667,7 @@ int bm_app_engine_start(bm_app *a)
 int bm_app_engine_stop(bm_app *a)
 {
     bm_mutex_lock(a->lock);
+    a->engine_enabled = false;
     engine_stop_locked(a);
     bm_mutex_unlock(a->lock);
     return BM_OK;
@@ -2616,16 +2693,19 @@ static int apply_settings_locked(bm_app *a, const bm_settings *settings)
 {
     const bm_settings old = a->model.settings;
     const bool was_running = a->running;
+    const bool want_running = was_running || a->engine_enabled;
     if (was_running) engine_stop_locked(a);
     a->model.settings = *settings;
     int rc = BM_OK;
-    if (was_running) {
+    if (want_running) {
         rc = engine_start_locked(a);
         if (rc != BM_OK) {
             a->model.settings = old;
-            int back = engine_start_locked(a);
-            if (back != BM_OK)
-                notice_locked(a, BM_LOG_ERROR, "Audio engine stopped: %s", bm_strerror(back));
+            if (was_running) {
+                int back = engine_start_locked(a);
+                if (back != BM_OK)
+                    notice_locked(a, BM_LOG_ERROR, "Audio engine stopped: %s", bm_strerror(back));
+            }
         }
     }
     timeline_rebuild_locked(a);
@@ -2639,6 +2719,7 @@ int bm_app_set_settings(bm_app *a, const bm_settings *settings)
     if (!settings) return BM_ERR_INVALID;
     if (settings->bit_depth != 16 && settings->bit_depth != 24) return BM_ERR_INVALID;
     if (settings->n_extra > BM_MAX_DEVICES - 1) return BM_ERR_INVALID;
+    if (settings->master.id[0] == '\0' && settings->n_extra > 0) return BM_ERR_INVALID;
 
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
@@ -4618,8 +4699,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
 
         rc = bm_session_load(dir, loaded);
         if (rc == BM_OK) {
-            const bool was_running = a->running;
-            if (was_running) engine_stop_locked(a);
+            if (a->running) engine_stop_locked(a);
             mix_forget_locked(a);
             lanes_unmute_locked(a);
             loaded->revision = a->model.revision + 1;
@@ -4636,12 +4716,11 @@ int bm_app_session_open(bm_app *a, const char *dir)
                 arm_learn_locked(a, NULL);              /* it was for the other session */
                 bm_midi_control_learn(a->midi, NULL);
             }
-            if (was_running) {
-                int started = engine_start_locked(a);
-                if (started != BM_OK)
-                    notice_locked(a, BM_LOG_ERROR, "Audio engine not started: %s",
-                                  bm_strerror(started));
-            }
+            a->engine_enabled = true;
+            int started = engine_start_locked(a);
+            if (started != BM_OK)
+                notice_locked(a, BM_LOG_ERROR, "Audio engine not started: %s",
+                              bm_strerror(started));
             bm_session_trash_empty(dir);
             timeline_rebuild_locked(a);
             sources_follow_locked(a);
@@ -4736,13 +4815,16 @@ int bm_app_session_close(bm_app *a)
         rc = autosave_locked(a, "before closing it");
     }
     if (rc == BM_OK && a->model.session_dir[0]) {
-        /* The session's strips and bindings go with it: the default mixer
-         * (bm_model_init) on the sound cards the engine has now. */
+        /* The session's strips, bindings and audio cards go with it: no audio
+         * card is selected when no session is open, while format settings stay
+         * and the engine stays running. */
         bm_model_init(fresh);
-        fresh->settings = a->model.settings;
+        fresh->settings.sample_rate = a->model.settings.sample_rate;
+        fresh->settings.bit_depth = a->model.settings.bit_depth;
+        fresh->settings.block_frames = a->model.settings.block_frames;
         fresh->revision = a->model.revision + 1;
-        const bool was_running = a->running;
-        if (was_running) engine_stop_locked(a);
+        const bool want_running = a->running || a->engine_enabled;
+        if (a->running) engine_stop_locked(a);
         mix_forget_locked(a);
         lanes_unmute_locked(a);
         if (a->playback) bm_playback_close(a->playback);
@@ -4757,7 +4839,7 @@ int bm_app_session_close(bm_app *a)
             arm_learn_locked(a, NULL);              /* it was for a strip of the session */
             bm_midi_control_learn(a->midi, NULL);
         }
-        if (was_running) {
+        if (want_running) {
             int started = engine_start_locked(a);
             if (started != BM_OK)
                 notice_locked(a, BM_LOG_ERROR, "Audio engine not started: %s",
@@ -5025,7 +5107,13 @@ void bm_app_get_status(bm_app *a, bm_status *out)
     if (a->running) {
         bm_engine_get_stats(a->engine, &out->engine);
         bm_engine_reset_load_peak(a->engine);   /* "highest since the previous status" */
-        a->cfg.audio->vt->get_stats(a->cfg.audio, &out->audio);
+        if (a->idle_stream) {
+            out->audio.frames = atomic_load_explicit(&a->idle_frames, memory_order_acquire);
+            out->audio.realtime = false;
+            out->audio.n_devices = 0;
+        } else {
+            a->cfg.audio->vt->get_stats(a->cfg.audio, &out->audio);
+        }
         out->realtime = out->audio.realtime;
         bm_recorder_get_stats(a->recorder, &out->rec);
         bm_playback_get_stats(a->playback, &out->play);

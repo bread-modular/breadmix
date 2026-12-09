@@ -47,6 +47,10 @@ static bool setup(fixture *f)
     bm_app_config ac = { f->audio, f->midi, f->dir, NULL };
     f->app = bm_app_create(&ac);
     if (!f->app) return false;
+    bm_settings set = { .sample_rate = BM_DEFAULT_SAMPLE_RATE, .bit_depth = BM_DEFAULT_BIT_DEPTH,
+                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .master = { "dummy:0", 0 },
+                        .out_left = 0, .out_right = 1 };
+    if (bm_app_set_settings(f->app, &set) != BM_OK) return false;
     bm_input_ref k = { "dummy:0", 0 }, m = { "dummy:0", 1 };
     if (bm_app_track_add(f->app, "Kick", 1, &k, &f->kick) != BM_OK ||
         bm_app_track_add(f->app, "Music", 1, &m, &f->music) != BM_OK)

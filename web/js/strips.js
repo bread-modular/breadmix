@@ -286,10 +286,13 @@ class Strip {
     const e = state.engine, [l, r] = e.out, ch = `${l + 1}+${r + 1}`;
     const id = this.app.store.masterDevice(), dev = this.app.store.outputs().find((o) => o.device === id);
     const name = dev?.name ?? this.app.store.devices.audio.find((d) => d.id === id)?.name ?? id;
-    const missing = !dev || dev.missing || Math.max(l, r) >= dev.channels;
-    setText(this.subNode, name ? `${ch} ${name}` : `out ${ch}`);
+    const missing = id && (!dev || dev.missing || Math.max(l, r) >= dev.channels);
+    setText(this.subNode, id ? `${ch} ${name}` : "no output");
     this.outputBtn.classList.toggle("missing", !!missing);
-    setTitle(this.outputBtn, `Output L ${l + 1}, R ${r + 1}${name ? ` of ${name}` : ""}${missing ? ": not available now" : ""}`);
+    this.outputBtn.classList.toggle("none", !id);
+    setTitle(this.outputBtn, id
+      ? `Output L ${l + 1}, R ${r + 1}${name ? ` of ${name}` : ""}${missing ? ": not available now" : ""}`
+      : "No output: click to choose one");
     this.refreshOutput?.();
   }
 

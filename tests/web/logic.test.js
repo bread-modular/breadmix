@@ -581,6 +581,34 @@ test("store output helpers: device list, channel changes and switching cards", (
     engine: {
       running: true, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
       master: { device: "", in_channels: 0 },
+      extra: [],
+      out: [0, 1],
+      inputs: [],
+      outputs: 0,
+    },
+    tracks: [], buses: [], master: { gain: 0, mute: false, inserts: [] },
+  });
+
+  // When no card is selected, masterDevice() is "" and all output-capable cards are listed as closed.
+  assert.equal(s.masterDevice(), "");
+  assert.deepEqual(s.outputs().map((o) => [o.device, o.channels, o.open, o.busy, o.missing]), [
+    ["dev:a", 20, false, false, false],
+    ["dev:b", 8, false, false, false],
+    ["dev:spk", 2, false, false, false],
+    ["dev:busy", 2, false, true, false],
+  ], "capture-only mic excluded; all output-capable cards listed when none selected");
+  assert.deepEqual(s.outputSettings("dev:a", 0, 1), {
+    master: { device: "dev:a", in_channels: 0 },
+    extra: [],
+    out: [0, 1],
+  }, "selecting an initial output card sets master without pushing empty extra");
+
+  s.apply({
+    op: "state", rev: 2,
+    session: { open: true, name: "Show", dir: "/Show", root: "/" },
+    engine: {
+      running: true, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
+      master: { device: "dev:a", in_channels: 0 },
       extra: [{ device: "dev:b", in_channels: 4 }],
       out: [0, 1],
       inputs: [{ device: "dev:a", name: "Card A", channels: 18, latency: 256 }, { device: "dev:b", name: "Card B", channels: 4, latency: 612 }],
@@ -621,7 +649,7 @@ test("store output helpers: device list, channel changes and switching cards", (
 
   // Switching away from a virtual CoreAudio default pair does not push the pair into extra.
   s.devices.audio.unshift({ id: "coreaudio-pair:abc", name: "Default input + output", in: 1, out: 2, default: true, busy: false });
-  s.state.engine.master = { device: "", in_channels: 0 };
+  s.state.engine.master = { device: "coreaudio-pair:abc", in_channels: 0 };
   s.state.engine.extra = [];
   assert.equal(s.masterDevice(), "coreaudio-pair:abc");
   assert.deepEqual(s.outputSettings("dev:b", 0, 1), {
@@ -637,4 +665,38 @@ test("store output helpers: device list, channel changes and switching cards", (
   assert.deepEqual(s.outputs().find((o) => o.device === "dev:gone"), {
     device: "dev:gone", name: "dev:gone", channels: 0, busy: false, open: false, missing: true,
   });
+});
+
+test("audio engine: no cards selected without a project, running by default, cards become available on select and session open", async () => {
+  const server = new MockServer({ tracks: 0, session: false }), a = join(server);
+  try {
+    await until(() => a.client.link === "synced");
+    assert.equal(a.store.state.session.open, false);
+    assert.equal(a.store.state.engine.running, true);
+    assert.equal(a.store.state.engine.master.device, "");
+    assert.deepEqual(a.store.state.engine.extra, []);
+    assert.deepEqual(a.store.inputs(), []);
+
+    await assert.rejects(a.client.call("engine.set", { extra: [{ device: "mock:UMC1820:0", in_channels: 0 }] }), { code: "invalid" });
+
+    await a.client.call("engine.set", { master: { device: "mock:Scarlett18i20:0", in_channels: 0 }, extra: [] });
+    await until(() => a.store.state.engine.master.device === "mock:Scarlett18i20:0");
+    assert.equal(a.store.state.engine.running, true);
+    assert.deepEqual(a.store.inputs().map((i) => i.device), ["mock:Scarlett18i20:0"]);
+
+    await a.client.call("session.new", { name: "Fresh" });
+    await until(() => a.store.state.session.open);
+    await a.client.call("session.close");
+    await until(() => !a.store.state.session.open);
+    assert.equal(a.store.state.engine.running, true);
+    assert.equal(a.store.state.engine.master.device, "");
+    assert.deepEqual(a.store.inputs(), []);
+
+    await a.client.call("engine.stop");
+    await until(() => !a.store.state.engine.running);
+    assert.deepEqual(a.store.inputs(), []);
+    await a.client.call("session.open", { dir: "/home/user/BreadMix/Friday rehearsal" });
+    await until(() => a.store.state.session.open && a.store.state.engine.running);
+    assert.equal(a.store.state.engine.master.device, "mock:Scarlett18i20:0");
+  } finally { a.client.stop(); server.destroy(); }
 });

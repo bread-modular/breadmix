@@ -117,7 +117,7 @@ export class MockServer {
       session: session ? { open: true, name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, root: ROOT } : { open: false, name: "", dir: "", root: ROOT },
       engine: {
         running: false, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
-        master: { device: "", in_channels: 0 }, extra: [{ device: CARDS[1].id, in_channels: 0 }], out: [0, 1], inputs: [], outputs: 0,
+        master: { device: session ? CARDS[0].id : "", in_channels: 0 }, extra: session ? [{ device: CARDS[1].id, in_channels: 0 }] : [], out: [0, 1], inputs: [], outputs: 0,
       },
       tracks: [], buses: [], master: { gain: 0, mute: false, inserts: noInserts() },
     };
@@ -156,6 +156,7 @@ export class MockServer {
       { name: "Album sketches", dir: `${ROOT}/Album sketches`, mtime_ms: Date.now() - 9 * 86400e3 },
       { name: "Live at the bakery", dir: `${ROOT}/Live at the bakery`, mtime_ms: Date.now() - 41 * 86400e3 },
     ];
+    this.engineEnabled = engine;
     if (engine) this.#engineStart();
     this.meterTimer = setInterval(() => this.#tick(), 1000 / 30);
     this.statusTimer = setInterval(() => this.#broadcast(this.#status()), 1000);
@@ -570,7 +571,16 @@ export class MockServer {
   #stopped() { if (this.tr.state !== "stopped") throw new Fail("state", "the transport is not stopped"); }
 
   #engineStart() {
-    const e = this.state.engine, devs = [e.master, ...e.extra].map((d) => (d.device === "" ? CARDS.find((c) => c.default) : CARDS.find((c) => c.id === d.device)));
+    const e = this.state.engine;
+    if (!e.master.device && !e.extra.length) {
+      e.running = true;
+      e.inputs = [];
+      e.outputs = 0;
+      this.engineFrame = 0;
+      return;
+    }
+    if (!e.master.device) throw new Fail("invalid", "choose a clock master before adding input cards");
+    const devs = [e.master, ...e.extra].map((d) => CARDS.find((c) => c.id === d.device));
     devs.forEach((d, i) => {
       if (!d) throw new Fail("not_found", `no audio device ${[e.master, ...e.extra][i].device}`);
       if (d.busy) throw new Fail("busy", `${d.name} is in use by another program`);
@@ -773,16 +783,19 @@ export class MockServer {
     "devices.get": (m, c) => { this.#send(c, { op: "devices", audio: CARDS, midi: PORTS }); },
     "engine.set": (m) => {
       this.#stopped();
-      const e = this.state.engine, old = copy(e), was = e.running;
+      const e = this.state.engine, old = copy(e), was = e.running, want = was || this.engineEnabled;
+      const nextMaster = m.master !== undefined ? m.master : e.master;
+      const nextExtra = m.extra !== undefined ? m.extra : e.extra;
+      if (!nextMaster.device && nextExtra.length) throw new Fail("invalid", "choose a clock master before adding input cards");
       for (const k of ["sample_rate", "bit_depth", "block_frames", "master", "extra", "out"]) if (m[k] !== undefined) e[k] = m[k];
-      if (was) {
-        this.#engineStop();
+      if (want) {
+        if (was) this.#engineStop();
         try { this.#engineStart(); } catch (err) { this.state.engine = old; throw err; }
       }
       this.#changed();
     },
-    "engine.start": () => { if (this.state.engine.running) throw new Fail("state", "the engine is running"); this.#engineStart(); this.#changed(); },
-    "engine.stop": () => { this.#stop(); this.#engineStop(); this.#changed(); },
+    "engine.start": () => { if (this.state.engine.running) throw new Fail("state", "the engine is running"); this.engineEnabled = true; this.#engineStart(); this.#changed(); },
+    "engine.stop": () => { this.engineEnabled = false; this.#stop(); this.#engineStop(); this.#changed(); },
 
     "transport.record": () => {
       this.#stopped();
@@ -958,13 +971,18 @@ export class MockServer {
       const s = this.sessions.find((x) => x.dir === m.dir);
       if (!s) throw new Fail("not_found", `${m.dir} is not a session`);
       this.#clearSessionHistory();
+      if (this.state.engine.running) this.#engineStop();
       this.state.session = { open: true, name: s.name, dir: s.dir, root: this.root };
       if (s.snapshot) {
         Object.assign(this.state, copy(s.snapshot.mixer));
         this.nextId = s.snapshot.nextId;
         this.mappings = copy(s.snapshot.mappings);
-        Object.assign(this.state.engine, s.snapshot.settings);
+        Object.assign(this.state.engine, copy(s.snapshot.settings));
+      } else {
+        Object.assign(this.state.engine, { master: { device: CARDS[0].id, in_channels: 0 }, extra: [{ device: CARDS[1].id, in_channels: 0 }], out: [0, 1] });
       }
+      this.engineEnabled = true;
+      try { this.#engineStart(); } catch (err) { this.#notice("error", `Audio engine not started: ${err.message}`); }
       this.#refreshInsertInstances(this.state);
       this.takes = s.snapshot ? copy(s.snapshot.takes)
         : [{ take: 1, start_ms: s.mtime_ms, length: 48000 * 333, sample_rate: 48000, tracks: 4, recording: false, recovered: true }];
@@ -1001,7 +1019,13 @@ export class MockServer {
     "session.close": () => {
       this.#stopped();
       this.#clearSessionHistory();
+      const want = this.state.engine.running || this.engineEnabled;
+      if (this.state.engine.running) this.#engineStop();
       this.state.session = { open: false, name: "", dir: "", root: this.root };
+      this.state.engine.master = { device: "", in_channels: 0 };
+      this.state.engine.extra = [];
+      this.state.engine.out = [0, 1];
+      if (want) this.#engineStart();
       // The session's strips and bindings go with it: the default mixer, as the daemon's.
       Object.assign(this.state, { tracks: [], buses: [], master: { gain: 0, mute: false, inserts: noInserts() } });
       this.nextId = 1;

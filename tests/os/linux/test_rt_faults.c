@@ -85,6 +85,10 @@ BM_TEST(audio_thread_takes_no_page_fault_in_the_first_trip_round_the_recorder_ri
     bm_app_config ac = { audio, midi, dir, NULL };
     bm_app *app = bm_app_create(&ac);
     BM_REQUIRE(app != NULL);
+    bm_settings set = { .sample_rate = BM_DEFAULT_SAMPLE_RATE, .bit_depth = BM_DEFAULT_BIT_DEPTH,
+                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .master = { "dummy:0", 0 },
+                        .out_left = 0, .out_right = 1 };
+    BM_REQUIRE(bm_app_set_settings(app, &set) == BM_OK);
     uint32_t id[TRACKS];
     for (uint16_t i = 0; i < TRACKS; i++) {
         bm_input_ref in = { "dummy:0", i };

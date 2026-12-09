@@ -78,10 +78,10 @@ Node and Python are needed only for some tests and measuring tools.
 
 ## Build
 
-On macOS, `make build` creates `build/BreadMix.app`. Open it, click the BreadMix
-icon in the menu bar, and choose **Start**, then **Open UI**. The app bundles
-its engine, MP3 encoder, and web files. See [Mac setup](docs/MACOS.md) for
-signing and distribution.
+On macOS, `make build` creates `build/BreadMix.app`. Open it to start the
+engine automatically in the menu bar, then click the BreadMix icon and choose
+**Open UI**. The app bundles its engine, MP3 encoder, and web files. See [Mac
+setup](docs/MACOS.md) for signing and distribution.
 
 For the command-line build on either platform:
 
