@@ -177,7 +177,8 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
            "out":[0,1],
            "inputs":[{"device":"alsa:Scarlett18i20:0","name":"Scarlett 18i20 USB","channels":18,"latency":256},
                      {"device":"alsa:UMC1820:0","name":"UMC1820","channels":18,"latency":612}],
-           "outputs":20},
+           "outputs":20,
+           "outs":[{"device":"alsa:Scarlett18i20:0","name":"Scarlett 18i20 USB","channels":20}]},
  "tracks":[
    {"id":3,"name":"Kick","channels":1,
     "input":{"device":"alsa:Scarlett18i20:0","channel":0},
@@ -187,11 +188,15 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
     "inserts":[{"type":"filter","bypass":false,"params":[1,60,0.7071,1,0,16000,0.7071,0]},
                null,null,null]}
  ],
- "buses":[{"id":1,"name":"Bus 1","role":"return","gain":0,"pan":0,"mute":false,"solo":false,
+ "buses":[{"id":1,"name":"Bus 1","role":"return","channels":2,"output":{"device":"","channel":0},
+           "gain":0,"pan":0,"mute":false,"solo":false,
            "inserts":[null,null,null,null]},
-          {"id":2,"name":"Bus 2","role":"return","gain":0,"pan":0,"mute":false,"solo":false,
+          {"id":2,"name":"Cue","role":"return","channels":1,
+           "output":{"device":"alsa:Scarlett18i20:0","channel":2},
+           "gain":0,"pan":0,"mute":false,"solo":false,
            "inserts":[null,null,null,null]},
-          {"id":9,"name":"Drums","role":"group","gain":-2,"pan":0,"mute":false,"solo":false,
+          {"id":9,"name":"Drums","role":"group","channels":2,"output":{"device":"","channel":0},
+           "gain":-2,"pan":0,"mute":false,"solo":false,
            "inserts":[{"type":"glue","bypass":false,"params":[-10,0,5,6,0,40,100,20,0],
                        "sidechain":{"on":true,"track":3}},null,null,null]}],
  "master":{"gain":0,"mute":false,
@@ -210,6 +215,16 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
 - `engine.inputs` lists what is actually open while the engine runs (empty
   when it is stopped): the choices for a track's input. `latency` is in
   frames. `outputs` is the number of output channels of the master device.
+- `engine.outs` lists the cards a bus's direct out can play on while the
+  engine runs (empty when it is stopped), each with its number of output
+  `channels`: the one card the engine plays on, the clock master. (A
+  further card gives inputs only.)
+- `channels` of a bus or group: `2` (stereo, the default) or `1` (mono).
+  `output` says where it plays: `device` `""` = into the master (`channel`
+  is then 0); otherwise its direct out, output `channel` (from 0) of that
+  card, and `channel + 1` as well for a stereo bus. It is then not in the
+  master. A direct out on a card that is not in `engine.outs`, or beyond
+  its `channels`, is kept and silent (5.2.2).
 - `input.device` `""` = the track has no input. A stereo track takes
   `channel` and `channel + 1`.
 - `source`: `"live"` or `"take"`; it follows the selected take (5.4).
@@ -543,10 +558,10 @@ parameter; a send to a group).
 | `track.move` | `id`, `index` (new position from 0) | `bm_app_track_move` | `state` |
 | `bus.add` | `name`? | `bm_app_bus_add` | `ack` with `id`; `state` |
 | `bus.remove` | `id` | `bm_app_bus_remove` | `state`, `midi` if mappings went |
-| `bus.set` | `id`, `name` | `bm_app_bus_rename` | `state` |
+| `bus.set` | `id`, any of `name`, `channels` (1 or 2), `output` (`{"device","channel"}`, or `null` = the master) | `bm_app_bus_configure` | `state` |
 | `group_create` | `name`?, `tracks`? (array of track ids) | `bm_app_group_create` | `ack` with `id`; `state` |
 | `group_assign` | `group_id` (a group's id, or `0` / `null` = none: the master), `tracks` (array of track ids) | `bm_app_group_assign` | `state` if a track moved |
-| `group_set` | `id`, `name` | `bm_app_bus_rename` | `state` |
+| `group_set` | `id`, any of `name`, `channels`, `output` (as `bus.set`) | `bm_app_bus_configure` | `state` |
 | `group_remove` | `id` | `bm_app_group_remove` | `state`, `midi` if mappings went |
 
 All fail with `state` while recording, `full` at the limits, `not_found` for
@@ -601,6 +616,40 @@ they look (ARCHITECTURE.md 5.3 has the mixer's side).
   more than 64 entries in `tracks`. `state`: while recording. `full`.
 - **Undo.** `session.undo` and `session.redo` take group changes back like
   any change of structure.
+
+#### 5.2.2 Bus width and direct out
+
+`bus.set` (and `group_set`: a group is a bus) changes any of a bus's name,
+its width and where it plays; at least one of the three must be there
+(`bad_request` otherwise). ARCHITECTURE.md 5.4 has the mixer's side.
+
+- **Width.** `{"op":"bus.set","id":2,"channels":1}` makes the bus mono,
+  `2` stereo. A mono bus has one channel: what feeds it is taken before the
+  pan (a mono track whole, the two sides of a stereo track at half each),
+  its `pan` is a pan (constant power, like a mono track's) and no longer a
+  balance, its insert effects run on one channel, and its meter has one
+  level: `out_r` of its record in the meter frame is silence (section 6).
+  The values of the bus stay; its effects are made again for the new width.
+- **Output.** `{"op":"bus.set","id":2,"output":{"device":"alsa:Scarlett18i20:0","channel":2}}`
+  plays the bus on output 3 of that card (a stereo bus on 3 and 4) *instead
+  of* into the master: the master's inserts, fader and mute do not reach
+  it, and it is not in an export of the master. Its own fader, mute, solo
+  and (stereo) balance count as before; a mono bus's pan does not, on one
+  output. `"output":{"device":""}` or `"output":null` puts it back into the
+  master. The change crosses over in 20 ms. Several buses, and the master,
+  may share an output: they are added.
+- **Which outputs.** Those of `state.engine.outs`. Any `device` and
+  `channel` are accepted and kept, like a track's `input`: a card the
+  engine does not play on, or a channel it does not have, is silent until
+  it is there (a stereo bus whose `channel` is the card's last output plays
+  its left side only). `channel` is required with a `device`.
+- **Errors.** `bad_request`: none of the three members, `channels` or
+  `channel` not a whole number, `output` neither an object nor `null`, a
+  `device` without `channel`. `invalid`: `channels` other than 1 or 2, an
+  empty name, a `channel` out of range, a device id that is too long,
+  `group_set` on a bus that is no group. `not_found`, `state` (while
+  recording).
+- **Undo.** `session.undo` and `session.redo` take both back.
 
 ### 5.3 Engine and devices
 
@@ -1054,14 +1103,17 @@ Track record (8 bytes), four `i16` levels:
 | 6 | `out_r`: after fader and pan, right |
 
 Bus record and master record (4 bytes): `out_l`, `out_r` (after the strip's
-fader).
+fader). A mono bus (`state.buses[].channels` 1) has its one level in `out_l`
+and silence in `out_r`: show one bar for it, two for a stereo bus and for
+the master. The levels are the bus's own wherever it plays (the master or
+its direct out).
 
 A **level** is the peak since the previous frame in **hundredths of a dB**
 relative to full scale: `round(100 · 20·log10(peak))`, limited to
 −12000..+2400. `0` is full scale; a value above 0 means the signal exceeds
 full scale (it would clip a file or the converter). **−32768** means
 silence (no signal at all, or below −120 dB) and is also what the unused
-right channel of a mono track carries.
+right channel of a mono track or a mono bus carries.
 
 Rules for the page:
 

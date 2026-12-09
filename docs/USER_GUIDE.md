@@ -138,6 +138,33 @@ track ──> fader ──> pan ──> group ──> master        (a track in 
   inserts and MIDI mappings go with it. Nothing recorded is deleted.
 - Groups and buses together can be 8. Groups cannot be changed while recording.
 
+**Mono or stereo, and direct outs.** The line under a bus's or a group's name says
+how wide it is and where it plays: `→ master`, `mono → master`, `→ out 3+4`,
+`mono → out 3`. Click it (or **Width and output…** in the strip's menu) to change
+both:
+
+- **Width.** A bus is stereo to begin with. A **mono** bus has one channel: it
+  takes all of what is sent to it, wherever the track is panned (the two sides of a
+  stereo track are averaged), and its knob is a **Pan** that places it in the
+  master, not a balance. Its effects work on one channel. Use it for a mono
+  effect, a mono monitor mix or anything that leaves on one output.
+- **Output.** **Master** is where every bus plays to begin with. Choose the sound
+  card and a channel instead and the bus plays there, on one output if it is mono
+  and on two adjacent ones if it is stereo: a **direct out**. It is then *not* in
+  the master: the master's level, mute and effects do not reach it, and it is not
+  in an export of the master. Its own level, mute, solo and (stereo) balance work
+  as before. Use it for a headphone mix, a stage monitor or an outboard effect.
+- The outputs offered are those of the **clock master** card, the one card
+  BreadMix plays on ([Sound cards](SOUND_CARDS.md#2-choosing-cards)). Several
+  buses, and the master, can share an output: they are added.
+- A direct out is saved with the session. If its card or channel is not there
+  (another clock master, a smaller card), the line turns amber and the bus is
+  silent; it is not moved to the master behind your back.
+
+**Meters.** A stereo track, bus or group and the master show two bars beside the
+fader, left and right; a mono one shows one. A track has its input level left of
+the fader as well.
+
 **Master.** The sum of all tracks and buses. It goes to two outputs of the clock
 master card: choose them on the Audio tab ("Master out L" and "Master out R").
 It is not recorded.

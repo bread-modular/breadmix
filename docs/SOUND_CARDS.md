@@ -26,9 +26,11 @@ card's name, not its number, so it normally survives a reboot.
 In the page, each card on the **Audio** tab is one of:
 
 - **Off**: not used.
-- **Clock master**: exactly one card. It plays the master output, and its inputs can be
+- **Clock master**: exactly one card. It plays the master output and the direct outs
+  of buses and groups ([User guide](USER_GUIDE.md#2-the-mixer)), and its inputs can be
   used too.
-- **Input**: a further card. Only its inputs are used.
+- **Input**: a further card. Only its inputs are used: BreadMix does not play on it,
+  so a bus cannot have its direct out there.
 
 A menu under each card chooses how many of its inputs to open. Below the cards are the
 sample rate, the bit depth of the files, the block size and the two master
@@ -60,7 +62,8 @@ clock drives the engine, the recorded files and the automation. The master outpu
 played there.
 
 Choose the card whose outputs you listen to. If you have one good multi-channel
-interface, that is the one.
+interface, that is the one: its further outputs are where buses can be sent directly
+(monitor mixes, outboard effects).
 
 A card without inputs can be the clock master. A card without outputs cannot be
 chosen as clock master in the page.
