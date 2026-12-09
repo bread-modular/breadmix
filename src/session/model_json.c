@@ -161,6 +161,13 @@ void bm_json_put_bus(bm_json_out *o, const bm_model *m, const bm_bus_model *b, b
     put_key_uint(o, "id", b->id);
     put_key_str(o, "name", b->name);
     put_key_str(o, "role", bm_bus_role_name(b->role));
+    put_key_uint(o, "channels", b->channels == 1 ? 1 : 2);
+    /* where it plays: device "" = the master, else its direct out */
+    bm_json_key(o, "output");
+    bm_json_begin_object(o);
+    put_key_str(o, "device", b->output.device);
+    put_key_uint(o, "channel", b->output.channel);
+    bm_json_end_object(o);
     put_key_float(o, "gain", b->gain_db);
     put_key_float(o, "pan", b->pan);
     put_key_bool(o, "mute", b->mute);

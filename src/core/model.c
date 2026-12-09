@@ -93,6 +93,7 @@ int bm_model_add_bus(bm_model *m, const char *name)
     memset(b, 0, sizeof *b);
     b->id = m->next_id++;
     b->slot = slot;
+    b->channels = 2;
     if (name && *name) bm_strlcpy(b->name, name, sizeof b->name);
     else snprintf(b->name, sizeof b->name, "Bus %u", (unsigned)(m->n_buses + 1));
     b->gain_db = 0.0f;
@@ -102,6 +103,18 @@ int bm_model_add_bus(bm_model *m, const char *name)
     }
     m->revision++;
     return (int)m->n_buses++;
+}
+
+bool bm_output_ref_set(bm_output_ref *out, const char *device, uint16_t channel)
+{
+    memset(out, 0, sizeof *out);
+    if (!device || !*device) return true;
+    if (!bm_strlcpy(out->device, device, sizeof out->device)) {
+        memset(out, 0, sizeof *out);
+        return false;
+    }
+    out->channel = channel;
+    return true;
 }
 
 /* Drops the mappings for which `gone` says so, keeping the others' order. */

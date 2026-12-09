@@ -21,9 +21,11 @@ development machine).
 - **Tracks.** Each track takes one sound card input (mono) or two adjacent
   inputs (stereo) and has a fader, pan, mute, solo, an arm switch and one send
   per bus.
-- **Buses.** Sends feed virtual stereo buses (2 by default, up to 8); send *k*
-  of every track feeds bus *k*. Buses have a fader, balance, mute and solo and
-  feed the one **master**, which goes to two outputs of the clock-master card.
+- **Buses.** Sends feed virtual buses (2 by default, up to 8), stereo or
+  mono; send *k* of every track feeds bus *k*. Buses have a fader, balance
+  (a mono bus: pan), mute and solo and feed the one **master**, which goes
+  to two outputs of the clock-master card, or play straight to other
+  outputs of that card instead: their **direct out** (section 5.4).
 - **Groups.** A group is a bus with the role *group*: nothing sends to it,
   and the tracks that are its members send it their main output in place of
   the master (section 5.3). Flat (no group in a group), membership by track
@@ -139,8 +141,8 @@ them.
                                ├─> send k, pre-fader (centre pan) ──────────────────> send gate k ─────┤
                                └─> key: only to the detector of a bus / master insert keyed by it (12.1)
                                                                                                        ▼
- bus k:   sum of sends k ─> [inserts] ─> bus gate ─> fader ─> balance ─────────────────────────> master sum
- group g: sum of its members' outputs ─> [inserts] ─> bus gate ─> fader ─> balance ──────────> master sum
+ bus k:   sum of sends k ─> [inserts] ─> bus gate ─> fader ─> balance ──────> master sum, or its direct out
+ group g: sum of its members' outputs ─> [inserts] ─> bus gate ─> fader ─> balance ─> the same
  master:  sum ─> [inserts] ─> mute ─> fader ─> out_left, out_right
 ```
 
@@ -151,7 +153,8 @@ a level. The mixer (`src/mixer/mixer.c`, phase b) implements exactly this:
   the take, or silence. The recorder taps the live input before the inserts.
   The mixer never writes to a source buffer (it copies it before the
   inserts), so what is recorded cannot be changed by anything in the mixer.
-- **Channels**: a track is mono or stereo; buses and the master are stereo.
+- **Channels**: a track, a bus and a group are mono or stereo (5.4 for the
+  mono bus); the master is stereo.
 - **Fader and send levels** are in dB, `BM_GAIN_MIN_DB` (−60) to
   `BM_GAIN_MAX_DB` (+12). −60 is "off": the gain is exactly 0.
   `bm_db_to_gain` is the one conversion. At 0 dB everywhere a signal passes
@@ -160,12 +163,14 @@ a level. The mixer (`src/mixer/mixer.c`, phase b) implements exactly this:
   `L = cos(θ)`, `R = sin(θ)`, `θ = (pan + 1)·π/4`: −3.01 dB on both sides at
   the centre, exactly 1 and 0 at the ends. Stereo track and bus: balance,
   the channel on the far side is attenuated linearly to 0 at the extreme,
-  centre is unity on both.
+  centre is unity on both. A mono bus is panned into the master like a
+  mono track.
 - **Sends**, one per bus, are post-fader, post-pan by default (stereo into
   the stereo bus). A pre-fader send (`BM_PARAM_SEND_PRE`) takes the signal
   after the inserts, before the fader, at centre pan: a mono track at −3 dB
   to both sides, a stereo track left to left and right to right at unity.
-  Both kinds pass the send gate, so a muted track sends nothing.
+  Both kinds pass the send gate, so a muted track sends nothing. A send to
+  a mono bus is taken before the pan (5.4).
 - **`to_master`** (default on): the track's own post-fader output (its *main
   output*) feeds the master, or its group (5.3). Switched off, the track
   reaches the master only through buses.
@@ -183,8 +188,9 @@ a level. The mixer (`src/mixer/mixer.c`, phase b) implements exactly this:
   scale (clip detection; not zero exactly when the peak is above 1.0).
   Measured at: track input (the source, before the inserts: the level that
   is recorded), track output (after gate, fader and pan, whatever
-  `to_master` says), bus output (after the bus fader and balance), master
-  output (what goes to the card).
+  `to_master` says), bus output (after the bus fader and balance; of a
+  mono bus its one channel after the fader, the right side reads 0;
+  wherever the bus plays), master output (what goes to the card).
 - **What is a signal.** A sample whose magnitude is below `BM_MIX_FLOOR`
   (10⁻¹⁵, −300 dBFS) or above `BM_MIX_CEIL` (10⁹), or that is not a number,
   is silence: every strip's input maps it to 0 (the track's source, and
@@ -264,7 +270,8 @@ mixer). The solo switches themselves are automated like the faders.
 
 - **One coefficient per path.** Every way a signal can go (a track side to
   its output, that output to the master, a track side to a bus side, a bus
-  side to the master, the master) has one gain coefficient: the product of
+  side to its output, that output to the master or to its direct out, the
+  master) has one gain coefficient: the product of
   the gate, fader, pan and send level on it. A coefficient is recomputed
   from the parameter values whenever one of them changes, never updated
   incrementally, so the mixer's state cannot drift from the values however
@@ -273,7 +280,8 @@ mixer). The solo switches themselves are automated like the faders.
   per-sample linear ramp from the value it has to the new one. The *n*-th
   sample after the change has the gain `old + (new − old)·n / N`, the *N*-th
   is the new value exactly. *N* is 20 ms for fader, pan, send level, send
-  mode and `to_master`, 10 ms for mute, solo and a strip switched on or off
+  mode, `to_master` and a bus that changes between the master and its
+  direct out, 10 ms for mute, solo and a strip switched on or off
   (`bm_mixer_ramp_frames`). A new target during a ramp restarts it from
   where the gain is; the same target again does not. That is what prevents
   zipper noise and clicks.
@@ -329,6 +337,75 @@ feeds it.
 - **The renderer** (exports, section 19) configures the same groups. A
   member's stem is its own output as it enters its group.
 
+### 5.4 Bus width and direct outs
+
+Two properties of a bus slot, a group's as well (`bm_bus_model.channels` and
+`.output` in `bm_model.h`; `BM_CTL_BUS_CONFIG` `aux` and `BM_CTL_BUS_OUTPUT`
+in `bm_ctl.h`). Both are changes of structure: `bm_app_bus_configure`, not
+while recording, undo and redo, a `state`; saved with the session.
+
+**Width.** A bus is stereo (the default) or mono. A mono bus has one
+channel from its sum to its fader:
+
+- **What feeds it is taken before the pan.** A send to it carries a mono
+  track at unity and the two sides of a stereo track at half each
+  (`(L + R) / 2`), after the track's fader or before it as the send is set.
+  A mono group takes its members' main outputs the same way: after the
+  member's direct gate and fader (switched by `to_master`), before its pan.
+  So what a mono bus gets does not depend on where a track is panned, and
+  two equal sides come out at the level of one.
+- **Inserts** run on one channel; the processors are made for it. `bm_app`
+  makes a bus's effects again when its width changes and sends them after
+  the configuration, in the same block; the mixer runs a processor only on
+  the channel count the bus had when it was put in, as it does for a track.
+- **Into the master** it is panned with the mono track's law (constant
+  power, −3.01 dB on both sides at the centre): the bus's `pan` parameter is
+  a pan, not a balance. A mono track at the centre therefore arrives in the
+  master at the same level through a mono bus as through a stereo one.
+- **Meter**: one level, after the fader and before the pan.
+- **A change of width** keeps every value and happens with the block: the
+  signal moves to the other set of channels and, at the same sample, the
+  gains into the bus and out of it go to the other law (no ramp: a gain
+  half-way between the laws would mix the new channels wrongly, up to 6 dB
+  too loud). What was in the centre stays where it was, sample for sample;
+  what was at the side moves, as it must. During a play the bus stays the
+  take's: its automation goes on.
+
+**Direct out.** A bus plays into the master (the default) or to its direct
+out, never both:
+
+```
+ bus k: ... ─> fader ─> balance ─┬─> master sum                       (output: the master)
+                                 └─> outputs c, c + 1 of the card     (output: a direct out)
+```
+
+- **What plays there** is the bus after its gate, fader and, if stereo, its
+  balance: a stereo bus on two adjacent outputs, a mono bus on one (its pan
+  does not count there). It is then not in the master: the master's
+  inserts, fader and mute do not reach it. Its own mute and the solo rules
+  of 5.1 hold as before, and its meter shows it wherever it plays.
+- **Which outputs.** `bm_output_ref` names a sound card by its id and an
+  output channel, as `bm_input_ref` names an input. The engine plays on one
+  card, the clock master (section 10), so only its outputs can be resolved
+  (`resolve_output_locked` in `app.c`; the page lists them from
+  `state.engine.outs`). A direct out on another card, or beyond the card's
+  channels, is kept and silent, like a track whose input is not there; a
+  stereo bus on the card's last output plays its left side only. It comes
+  back by itself when an engine start finds the card and the channel.
+- **In the realtime path** the engine holds the output channels per bus
+  slot and hands the mixer one buffer per side (`bm_mix_io.bus_out`); the
+  mixer holds the switch. The master is written first; the direct outs are
+  **added** to what is in their buffers, so several buses and the master
+  may share an output.
+- **A change** between the master and the direct out crosses over in 20 ms
+  (two switch coefficients, one going down as the other comes up; thrown
+  unheard while nothing comes out of the bus, so a bus that starts on a
+  direct out never leaks into the master). Other channels for a direct out
+  that is on count from the next block.
+- **The renderer** (exports, section 19) has no such outputs: a bus on a
+  direct out is not in the render of the master, as it is not in the
+  master. A track's stem does not depend on its group's width or output.
+
 ## 6. The clock model
 
 There is one clock: the sample clock of the master card.
@@ -383,8 +460,8 @@ every block. The order is part of the contract.
 6. **Record.** If recording: gather the live inputs of the tracks that were
    armed when recording started and call `bm_recorder_rt_write` with the take
    frame. A refused block is counted.
-7. **Mix.** `bm_mixer_rt_process` with the sources and the two output
-   buffers.
+7. **Mix.** `bm_mixer_rt_process` with the sources, the two output buffers
+   of the master and those of the buses' direct outs (5.4).
 8. **Transport.** Advance the take-frame counter; stop by itself when the
    take has ended.
 9. **Meters.** About 30 times a second collect the mixer's peaks into a

@@ -70,6 +70,8 @@ typedef enum bm_ctl_type {
      * as a group (BM_BUS_CONFIG_GROUP: the main outputs of the tracks routed
      * to it by BM_CTL_TRACK_OUTPUT feed it; no track sends to it).  A slot
      * that is used already changes its role in place.
+     *   aux        its width: 1 = mono, 2 (or 0, as before widths) = stereo.
+     *              A slot that is used already changes its width in place.
      */
     BM_CTL_BUS_CONFIG = 3,
 
@@ -130,6 +132,21 @@ typedef enum bm_ctl_type {
     /* Meter watch: aux = watch index; strip_kind/strip/index = target;
      * data.u64 = stream cookie (0 disables the watch). */
     BM_CTL_INSERT_WATCH = 10,
+
+    /*
+     * Where a bus (or group) plays: into the master, or straight to
+     * outputs of the sound card (its direct out), never both.
+     *   strip      bus slot
+     *   value.u    BM_BUS_OUT_MASTER, or BM_BUS_OUT_DIRECT
+     *   aux        direct: low 16 bits = output channel of its left (or
+     *              only) channel, high 16 bits = of its right channel
+     *              (BM_NO_INPUT = none: that side plays nowhere)
+     * The engine keeps the channels, the mixer the switch: the bus crosses
+     * over from one place to the other in BM_MIX_RAMP_MS; other channels
+     * for a direct out that is on count from the next block.  A bus
+     * switched on by BM_CTL_BUS_CONFIG starts on the master.
+     */
+    BM_CTL_BUS_OUTPUT = 11,
 
     /*
      * Start recording at the next block (take frame 0 = its first frame).
@@ -249,6 +266,10 @@ typedef struct bm_ctl_msg {
 /* BM_CTL_BUS_CONFIG: what a used slot is (value.u). */
 #define BM_BUS_CONFIG_BUS   1u
 #define BM_BUS_CONFIG_GROUP 2u
+
+/* BM_CTL_BUS_OUTPUT: where the bus plays (value.u). */
+#define BM_BUS_OUT_MASTER 0u
+#define BM_BUS_OUT_DIRECT 1u
 
 /* BM_CTL_TRACK_OUTPUT: the track's main output goes to the master. */
 #define BM_NO_GROUP 0xFFFFu

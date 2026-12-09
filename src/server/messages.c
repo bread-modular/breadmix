@@ -232,6 +232,18 @@ void bm_msg_state(bm_server *s)
     }
     bm_json_end_array(o);
     key_uint(o, "outputs", info.n_out);
+    /* The cards a direct out can play on, with their output channels: the
+     * clock master, the one card the engine plays on. */
+    bm_json_key(o, "outs");
+    bm_json_begin_array(o);
+    if (info.n_devices && info.n_out) {
+        bm_json_begin_object(o);
+        key_str(o, "device", info.device_ids[0]);
+        key_str(o, "name", s->dev_names[0]);
+        key_uint(o, "channels", info.n_out);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
     bm_json_end_object(o);
 
     bm_json_key(o, "tracks");

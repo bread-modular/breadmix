@@ -76,6 +76,8 @@ struct bm_engine {
     /* ---- realtime thread only ---- */
     rt_track     track[BM_MAX_TRACKS];
     uint16_t     out_left, out_right;
+    uint16_t     bus_out[BM_MAX_BUSES][2]; /* direct outs: output channel or BM_NO_INPUT */
+    uint8_t      bus_role[BM_MAX_BUSES];   /* BM_BUS_CONFIG_* of the slot, 0 = unused */
     uint32_t     state;                    /* bm_transport_state */
     bm_frames_t  pos;                      /* take frame of the next block */
     uint32_t     epoch;                    /* of the current / last play */
@@ -143,6 +145,7 @@ bm_engine *bm_engine_create(void)
     }
     e->out_left = 0;
     e->out_right = 1;
+    memset(e->bus_out, 0xFF, sizeof e->bus_out);   /* BM_NO_INPUT */
     bm_mem_touch(e, sizeof *e);     /* calloc touches nothing */
     return e;
 }
@@ -224,6 +227,8 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
     rt_auto_reset(&e->auto_master);
     e->out_left = 0;
     e->out_right = 1;
+    memset(e->bus_out, 0xFF, sizeof e->bus_out);   /* BM_NO_INPUT */
+    memset(e->bus_role, 0, sizeof e->bus_role);
     e->state = BM_TRANSPORT_STOPPED;
     e->pos = 0;
     e->loop_next_start = e->loop_next_end = 0;
@@ -629,8 +634,9 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
 
     case BM_CTL_BUS_CONFIG:
         /* A bus that appears during a play is not the take's bus, and the
-         * sends to it are not the take's sends. */
-        if (m->strip < BM_MAX_BUSES && m->value.u) {
+         * sends to it are not the take's sends.  One that is there already
+         * and only changes its width stays the take's. */
+        if (m->strip < BM_MAX_BUSES && m->value.u && e->bus_role[m->strip] != (uint8_t)m->value.u) {
             const uint16_t send = (uint16_t)(1u << (AUTO_SEND + m->strip));
             rt_auto_reset(&e->auto_bus[m->strip]);
             e->auto_bus[m->strip].skip = AUTO_ALL;
@@ -640,6 +646,21 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
                 e->auto_track[s].replayed &= (uint16_t)~send;
                 e->auto_track[s].skip |= send;
             }
+        }
+        if (m->strip < BM_MAX_BUSES) {
+            e->bus_role[m->strip] = (uint8_t)m->value.u;
+            /* A slot that is given up has no direct out. */
+            if (!m->value.u) e->bus_out[m->strip][0] = e->bus_out[m->strip][1] = BM_NO_INPUT;
+        }
+        if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
+        break;
+
+    case BM_CTL_BUS_OUTPUT:
+        /* The channels are the engine's, the switch is the mixer's. */
+        if (m->strip < BM_MAX_BUSES) {
+            const bool direct = m->value.u == BM_BUS_OUT_DIRECT;
+            e->bus_out[m->strip][0] = direct ? (uint16_t)(m->aux & 0xFFFFu) : BM_NO_INPUT;
+            e->bus_out[m->strip][1] = direct ? (uint16_t)(m->aux >> 16) : BM_NO_INPUT;
         }
         if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
         break;
@@ -904,6 +925,9 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
     /* 5. The mix. */
     io->out_left = e->out_left < blk->n_out ? blk->out[e->out_left] : NULL;
     io->out_right = e->out_right < blk->n_out ? blk->out[e->out_right] : NULL;
+    for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
+        for (uint32_t c = 0; c < 2; c++)
+            io->bus_out[k][c] = e->bus_out[k][c] < blk->n_out ? blk->out[e->bus_out[k][c]] : NULL;
     if (e->mod.mixer) bm_mixer_rt_process(e->mod.mixer, io);
 
     /* 6. The transport moves on; a take that ended stops itself, and a

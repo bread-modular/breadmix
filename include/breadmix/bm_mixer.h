@@ -18,9 +18,21 @@
  *                            +-> send gate k (pre-fader) -+   |  send k
  *                                                         v   v
  *   bus k:    sum of sends k -> inserts -> mute/solo -> fader -> balance
- *                                                         --> master sum
+ *                                         --> master sum, or its direct out
  *   group g:  sum of its members' outputs -> (the same as a bus)
  *   master:   sum -> inserts -> mute -> fader --> out_left, out_right
+ *
+ * - Width: a bus or group is stereo or mono (BM_CTL_BUS_CONFIG, aux).  A
+ *   mono one has one channel: what feeds it is taken before the pan (a
+ *   mono track at unity, the two sides of a stereo track at half each), a
+ *   send after the fader or before it as it is set, a member's main output
+ *   after its fader.  Its inserts and its meter have one channel.  Into
+ *   the master it is panned like a mono track (constant power).
+ * - Direct out: a bus or group plays into the master or, switched by
+ *   BM_CTL_BUS_OUTPUT, to bm_mix_io.bus_out instead: after its fader and,
+ *   if stereo, its balance (a mono one's pan does not count there).  It is
+ *   then not in the master: the master's inserts, fader and mute do not
+ *   reach it.  Its mute and the solo rules hold as before.
  *
  * - Groups: a bus slot switched on as a group (BM_BUS_CONFIG_GROUP) takes
  *   no sends; the tracks routed to it (BM_CTL_TRACK_OUTPUT) feed it their
@@ -100,6 +112,15 @@ typedef struct bm_mix_io {
      */
     bm_sample_t *out_left;
     bm_sample_t *out_right;
+    /*
+     * Where the direct out of bus slot k goes: bus_out[k][0] its left or
+     * only channel, [k][1] the right channel of a stereo bus; nframes
+     * samples each, NULL = not connected.  Used only while the bus is
+     * switched to its direct out (BM_CTL_BUS_OUTPUT).  The bus is ADDED to
+     * what is there, after the master has been written: several buses and
+     * the master may share a buffer.
+     */
+    bm_sample_t *bus_out[BM_MAX_BUSES][2];
 } bm_mix_io;
 
 /* Control thread.  Allocates every strip up to the BM_MAX_* limits and
@@ -115,7 +136,7 @@ void bm_mixer_destroy(bm_mixer *m);
 /*
  * GLUE, RT.  Applies one control message: BM_CTL_PARAM,
  * BM_CTL_TRACK_CONFIG, BM_CTL_BUS_CONFIG, BM_CTL_TRACK_OUTPUT,
- * BM_CTL_INSERT_SET, BM_CTL_INSERT_BYPASS, BM_CTL_INSERT_PARAM,
+ * BM_CTL_BUS_OUTPUT, BM_CTL_INSERT_SET, BM_CTL_INSERT_BYPASS, BM_CTL_INSERT_PARAM,
  * BM_CTL_INSERT_KEY.  Other types, parameters the
  * mixer does not use (BM_PARAM_SOURCE, BM_PARAM_REC_ARM), parameters of a
  * strip that is switched off and out-of-range slots are ignored.
@@ -151,21 +172,27 @@ void bm_mixer_destroy(bm_mixer *m);
  * has gone takes every track's send to its slot with it; the members of a
  * group that has gone, or is no group any more, cross over to the master
  * (BM_MIX_RAMP_FAST_MS) while it fades.  A track's output moved to another
- * place (BM_CTL_TRACK_OUTPUT) crosses over in BM_MIX_RAMP_MS.  A track changed
+ * place (BM_CTL_TRACK_OUTPUT) crosses over in BM_MIX_RAMP_MS, and so does a
+ * bus between the master and its direct out (BM_CTL_BUS_OUTPUT; a bus
+ * switched on starts on the master, and one from which nothing comes is
+ * switched unheard).  A track changed
  * between mono and stereo keeps its values; its gains move to the other
- * pan law on a ramp, but the signal itself changes with the block.
+ * pan law on a ramp, but the signal itself changes with the block.  A bus
+ * changed between mono and stereo keeps its values as well, and changes
+ * with the block altogether: its signal and, at once, the gains into it
+ * and out of it, so that what was in the centre stays where it was.
  *
  * Inserts.  BM_CTL_INSERT_SET puts a prepared processor (bm_insert.h) into
  * a slot of a track, bus or the master, whether the strip is on or not;
  * BM_CTL_INSERT_BYPASS and _PARAM reach the processor in the slot.  Slots
  * run in order, in place, for every segment of a block (so with nframes
  * from 1 to block_frames), on silence as well while the strip is on (an
- * effect's tail), never while it is off.  A bus or the master gives its
- * processors 2 channels.  A track gives them its own count, and runs a
- * processor only while the track has the channel count it had when the
- * processor was put in: one that was there before a change between mono
- * and stereo is left out until it is replaced (bm_app sends the new ones
- * after the CONFIG, in the same group).  Switching a strip on or off does
+ * effect's tail), never while it is off.  The master gives its
+ * processors 2 channels.  A track or a bus gives them its own count, and
+ * runs a processor only while the strip has the channel count it had when
+ * the processor was put in: one that was there before a change between
+ * mono and stereo is left out until it is replaced (bm_app sends the new
+ * ones after the CONFIG, in the same group).  Switching a strip on or off does
  * not touch its slots: whoever removes a strip empties them.  The output
  * of the inserts is sanitised like every strip input (see the top).
  *
@@ -194,8 +221,8 @@ void bm_mixer_rt_process(bm_mixer *m, const bm_mix_io *io);
 /*
  * GLUE, RT.  Copies the levels gathered since the previous call into `out`
  * (the peak, RMS and clip arrays only; the engine fills the rest) and
- * restarts them.  Unused strips and the right input channel of a mono
- * track read 0.
+ * restarts them.  Unused strips, the right input channel of a mono
+ * track and the right channel of a mono bus read 0.
  */
 void bm_mixer_rt_collect_meters(bm_mixer *m, bm_meter_snapshot *out);
 
@@ -223,6 +250,7 @@ uint64_t bm_mixer_timed_overflows(const bm_mixer *m);
  * The pan law, for anyone who needs the same numbers (tests, a UI that
  * draws them): the gains a strip's pan position gives its left and right
  * side.  channels == 1: constant power; otherwise balance.  Pure function.
+ * A bus follows the same two laws as a track.
  */
 void bm_mixer_pan_gains(uint32_t channels, float pan, float *left, float *right);
 

@@ -374,6 +374,17 @@ static uint16_t resolve_input_locked(const bm_app *a, const bm_input_ref *in, ui
     return BM_NO_INPUT;
 }
 
+/* (device id, channel) -> output channel of the open stream.  The stream
+ * plays on the clock master only (device_ids[0]): the direct out of any
+ * other card resolves to nothing and is silent. */
+static uint16_t resolve_output_locked(const bm_app *a, const bm_output_ref *out, uint16_t offset)
+{
+    if (out->device[0] == '\0' || a->info.n_devices == 0) return BM_NO_INPUT;
+    if (strcmp(a->info.device_ids[0], out->device) != 0) return BM_NO_INPUT;
+    const uint32_t ch = (uint32_t)out->channel + offset;
+    return ch < a->info.n_out ? (uint16_t)ch : BM_NO_INPUT;
+}
+
 /* Where the track's main output goes: its group or the master.  After the
  * group's BM_CTL_BUS_CONFIG. */
 static void sync_output_v(bm_app *a, const bm_track_model *t)
@@ -435,7 +446,8 @@ static void sync_track_gone_v(bm_app *a, uint16_t slot)
     push_v(a, &m);
 }
 
-static void sync_bus_v(bm_app *a, uint16_t slot, const bm_bus_model *b)
+/* What a bus slot is: its role, its width, where it plays.  NULL = unused. */
+static void sync_bus_shape_v(bm_app *a, uint16_t slot, const bm_bus_model *b)
 {
     bm_ctl_msg m;
     memset(&m, 0, sizeof m);
@@ -444,7 +456,26 @@ static void sync_bus_v(bm_app *a, uint16_t slot, const bm_bus_model *b)
     m.strip_kind = BM_STRIP_BUS;
     m.strip = slot;
     m.value.u = !b ? 0u : b->role == BM_BUS_ROLE_GROUP ? BM_BUS_CONFIG_GROUP : BM_BUS_CONFIG_BUS;
+    m.aux = b && b->channels == 1 ? 1u : 2u;
     push_v(a, &m);
+    if (!b) return;
+
+    const bool direct = bm_bus_is_direct(b);
+    const uint16_t out_l = resolve_output_locked(a, &b->output, 0);
+    const uint16_t out_r = b->channels != 1 ? resolve_output_locked(a, &b->output, 1) : BM_NO_INPUT;
+    memset(&m, 0, sizeof m);
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_BUS_OUTPUT;
+    m.strip_kind = BM_STRIP_BUS;
+    m.strip = slot;
+    m.value.u = direct ? BM_BUS_OUT_DIRECT : BM_BUS_OUT_MASTER;
+    m.aux = (uint32_t)out_l | ((uint32_t)out_r << 16);
+    push_v(a, &m);
+}
+
+static void sync_bus_v(bm_app *a, uint16_t slot, const bm_bus_model *b)
+{
+    sync_bus_shape_v(a, slot, b);
     if (!b) return;
     push_param_v(a, BM_STRIP_BUS, slot, BM_PARAM_GAIN, 0, b->gain_db);
     push_param_v(a, BM_STRIP_BUS, slot, BM_PARAM_PAN, 0, b->pan);
@@ -632,6 +663,7 @@ static fx_want fx_wanted(const bm_model *m, uint32_t i)
         if (b < 0) return w;
         w.s = bm_model_insert_at(m, kind, (uint32_t)b, ins);
         w.strip_id = m->buses[b].id;
+        w.channels = m->buses[b].channels == 1 ? 1 : 2;
         w.name = m->buses[b].name;
     } else {
         w.s = bm_model_insert_at(m, kind, 0, ins);
@@ -2944,6 +2976,53 @@ int bm_app_bus_rename(bm_app *a, uint32_t id, const char *name)
     return rc;
 }
 
+int bm_app_bus_configure(bm_app *a, uint32_t id, const char *name, uint8_t channels,
+                         const bm_output_ref *output)
+{
+    if (channels > 2) return BM_ERR_INVALID;
+    bm_output_ref out;
+    if (output && !bm_output_ref_set(&out, output->device, output->channel)) return BM_ERR_INVALID;
+    structure_lock(a);
+    /* Mono <-> stereo: its insert effects are made again for the new
+     * channel count, before vlock is taken (as a track's are). */
+    bool fx = false;
+    const int found = bm_model_find_bus(&a->model, id);
+    if (found >= 0 && channels && channels != a->model.buses[found].channels &&
+        bm_tp_shown(&a->tp) != BM_TRANSPORT_RECORDING) {
+        uint32_t lo, hi;
+        fx_range(BM_STRIP_BUS, a->model.buses[found].slot, &lo, &hi);
+        fx_plan_locked(a, &a->model, lo, hi, channels);
+        fx = true;
+    }
+    int rc = structure_begin_v(a);
+    if (rc != BM_OK) {
+        if (fx) fx_discard_locked(a);
+    } else {
+        const int i = bm_model_find_bus(&a->model, id);
+        if (i < 0) {
+            rc = BM_ERR_NOT_FOUND;
+        } else {
+            bm_bus_model *b = &a->model.buses[i];
+            if (name && *name) bm_strlcpy(b->name, name, sizeof b->name);
+            if (channels) b->channels = channels;
+            if (output) b->output = out;
+            group_begin_v(a);
+            /* Its values stay: only what the slot is goes again. */
+            if (a->running && (channels || output)) sync_bus_shape_v(a, b->slot, b);
+            if (fx) {
+                fx_push_v(a, &a->model);      /* after the configuration */
+                keys_push_v(a, &a->model);    /* replacements reset to self */
+            }
+            group_end_v(a);
+            if (fx) fx_commit_locked(a, &a->model);
+            a->model.revision++;
+            emit_type_locked(a, BM_APP_EVT_STATE);
+        }
+    }
+    structure_end(a);
+    return rc;
+}
+
 /* ------------------------------------------------------------------------
  * Groups (bm_app.h): buses with BM_BUS_ROLE_GROUP that the main outputs of
  * their member tracks feed.  Changes of structure like the strips'.
@@ -3168,7 +3247,8 @@ static int insert_locate(bm_app *a, bm_strip_kind kind, uint32_t strip_id, uint3
     const int rc = locate_strip(a, kind, strip_id, index, rt_slot);
     if (rc != BM_OK) return rc;
     if (ins >= BM_MAX_INSERTS) return BM_ERR_INVALID;
-    *channels = kind == BM_STRIP_TRACK ? a->model.tracks[*index].channels : 2;
+    *channels = kind == BM_STRIP_TRACK ? a->model.tracks[*index].channels
+                : kind == BM_STRIP_BUS && a->model.buses[*index].channels == 1 ? 1 : 2;
     return BM_OK;
 }
 

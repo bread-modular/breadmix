@@ -5,9 +5,11 @@
  * How it is built
  *
  * Coefficients.  Every path a signal can take has one gain coefficient:
- * track side -> its post-fader output (2 per track), that output -> the
- * master (1) and -> group k (1 per group slot), track side -> bus k side
- * (2 per send), bus side -> master (2 per bus), master (1).  A
+ * track side -> its post-fader output (2 per track) and its mono
+ * post-fader output (2), those outputs -> the master (1) and -> group k (1
+ * per group slot), track side -> bus k side (2 per send), bus side -> its
+ * post-fader output (2 per bus), that output -> a master side (2) and ->
+ * its direct out (1), master (1).  A
  * coefficient is the product of everything on its path (gate x fader x
  * pan x send level ...), computed from the
  * parameter values whenever one of them changes; nothing is ever updated
@@ -37,7 +39,8 @@
  * every ramp (coef_set floors where a restarted ramp starts), so on a
  * ramp it is at least COEF_FLOOR / (ramp length).  Between two sane()
  * points a signal is multiplied by at most two coefficients (a track's
- * output gain and its switch to the master or to its group), and
+ * output gain and its switch to the master or to its group; a bus's
+ * output gain and its way to the master or to its direct out), and
  * FLOOR x COEF_FLOOR / (longest ramp) / (longest ramp) is far above the
  * smallest normal float, so no operation in here can produce or meet a
  * denormal, on any CPU, without touching the floating-point mode.  The
@@ -51,6 +54,17 @@
  * when it is processed.  `group` of a track is NO_GROUP or the slot of a
  * group that is on: a group that goes or stops being one lets its members
  * go to the master at once.
+ *
+ * Width.  A bus or group has one channel or two.  A mono one sums into
+ * bsum[k][0] only: a send to it goes there from both sides of the track
+ * (a mono track's second side with a gain of 0), a member's main output
+ * through a mono output of its own (`dirm`, the fader without the pan).
+ * Into the master it goes through `mst`, which holds its pan.
+ *
+ * Direct outs.  What a bus plays (after `out`) goes to the master through
+ * `mst` or to bm_mix_io.bus_out through `dir`: one of the two is 0, and a
+ * change crosses over on the ramps.  The direct outs are added after the
+ * master has been written, with the gains the segment was mixed with.
  *
  * Everything below bm_mixer_rt_* runs on the audio thread: no locks, no
  * allocation, no system calls.
@@ -375,8 +389,10 @@ typedef struct track {
     /* the paths */
     coef     trim;                     /* track input gain before the inserts */
     coef     dir[2];                   /* source side -> post-fader output */
+    coef     dirm[2];                  /* source side -> mono post-fader output */
     coef     to_mst;                   /* post-fader output -> master sum */
     coef     to_grp[BM_MAX_BUSES];     /* post-fader output -> group k's sum */
+                                       /* (the mono one for a mono group)    */
     coef     send[BM_MAX_BUSES][2];    /* source side -> bus side */
     bm_insert_chain chain;
     uint32_t key_users[KEY_TAPS];      /* pre/post tap listeners */
@@ -385,11 +401,17 @@ typedef struct track {
 
 typedef struct bus {
     uint8_t state;
+    uint8_t channels;                  /* 1 or 2 */
     bool    group;                     /* a group: fed by its members, not by sends */
+    bool    direct;                    /* plays to its direct out, not the master */
     bool    mute, solo;
     bool    moving;
+    float   pan;                       /* the position, for a change of channels */
     float   fader, bal_l, bal_r;
-    coef    out[2];                    /* bus side -> master sum */
+    coef    out[2];                    /* bus side -> its post-fader output */
+    coef    mst[2];                    /* that output -> master side (mono: */
+                                       /* from its one channel to both)     */
+    coef    dir;                       /* that output -> its direct out */
     bm_insert_chain chain;
     meter   mt[2];
 } bus;
@@ -418,6 +440,7 @@ struct bm_mixer {
     /* any_track_solo: a track that is soloed, or in a group that is */
     bool     any_track_solo, any_bus_solo;
     uint32_t bus_mask;                 /* bit k: bus k is not ST_OFF */
+    uint32_t mono_mask;                /* bit k: bus k has one channel */
 
     bm_insert_pool insert_pool;
     uint8_t key_ch[KEY_TAPS][BM_MAX_TRACKS]; /* 0: this segment has no signal */
@@ -437,6 +460,7 @@ struct bm_mixer {
     float *mem;
     float *tin[2];                     /* the track being mixed: its source */
     float *tout[2];                    /* ... and its post-fader output */
+    float *toutm;                      /* ... and the mono one, for mono groups */
     float *bsum[BM_MAX_BUSES][2];
     float *msum[2];
     float *kbuf[KEY_TAPS][BM_MAX_TRACKS][2];
@@ -562,7 +586,8 @@ static void track_update(bm_mixer *m, track *t, int32_t len)
      * other it crosses over on the ramps. */
     const float main_on = t->to_master ? 1.0f : 0.0f;
     const float to_mst = t->group == NO_GROUP ? main_on : 0.0f;
-    const bool quiet = coef_now(&t->dir[0]) == 0.0f && coef_now(&t->dir[1]) == 0.0f;
+    const bool quiet = coef_now(&t->dir[0]) == 0.0f && coef_now(&t->dir[1]) == 0.0f &&
+                       coef_now(&t->dirm[0]) == 0.0f && coef_now(&t->dirm[1]) == 0.0f;
     if (quiet) {
         memset(&t->to_mst, 0, sizeof t->to_mst);
         t->to_mst.target = to_mst;
@@ -584,6 +609,11 @@ static void track_update(bm_mixer *m, track *t, int32_t len)
     t->grp_live = glive;
     moving |= coef_set(&t->dir[0], coef_floor(direct * t->pan_l), len);
     moving |= coef_set(&t->dir[1], coef_floor(direct * t->pan_r), len);
+    /* The same output in mono, for a mono group: before the pan, a mono
+     * track at unity, the sides of a stereo track at half each. */
+    const float mono_l = t->channels == 1 ? 1.0f : 0.5f, mono_r = t->channels == 1 ? 0.0f : 0.5f;
+    moving |= coef_set(&t->dirm[0], coef_floor(direct * mono_l), len);
+    moving |= coef_set(&t->dirm[1], coef_floor(direct * mono_r), len);
 
     uint32_t live = 0;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
@@ -594,7 +624,12 @@ static void track_update(bm_mixer *m, track *t, int32_t len)
                           (!any_solo || soloed || b->solo);
         const float s = pass ? t->send_gain[k] : 0.0f;
         float l, r;
-        if (t->send_pre[k]) {
+        if (b->channels == 1) {
+            /* into the one channel of a mono bus, before the pan */
+            const float g = t->send_pre[k] ? s : s * t->fader;
+            l = g * mono_l;
+            r = g * mono_r;
+        } else if (t->send_pre[k]) {
             /* before the fader, at centre pan */
             l = r = t->channels == 1 ? s * SQRT1_2 : s;
         } else {
@@ -621,9 +656,30 @@ static void bus_update(bm_mixer *m, bus *b, int32_t len)
     const bool open = b->state == ST_ON && (!b->mute || b->solo) &&
                       (!any_solo || b->solo || m->any_track_solo);
     const float g = open ? b->fader : 0.0f;
+    const bool mono = b->channels == 1;
     bool moving = false;
-    moving |= coef_set(&b->out[0], coef_floor(g * b->bal_l), len);
-    moving |= coef_set(&b->out[1], coef_floor(g * b->bal_r), len);
+
+    /* Where it plays, alone: a bus that comes or goes fades on `out`.
+     * While nothing comes out of it the switches are thrown unheard, as a
+     * track's are (track_update).  A mono bus is panned into the master
+     * here; its direct out is its one channel as it is. */
+    const float to_mst = b->direct ? 0.0f : 1.0f;
+    const float want[3] = { coef_floor(mono ? to_mst * b->bal_l : to_mst),
+                            coef_floor(mono ? to_mst * b->bal_r : to_mst),
+                            b->direct ? 1.0f : 0.0f };
+    coef *const sw[3] = { &b->mst[0], &b->mst[1], &b->dir };
+    const bool quiet = coef_now(&b->out[0]) == 0.0f && coef_now(&b->out[1]) == 0.0f;
+    for (uint32_t i = 0; i < 3; i++) {
+        if (quiet) {
+            memset(sw[i], 0, sizeof *sw[i]);
+            sw[i]->target = want[i];
+        } else {
+            moving |= coef_set(sw[i], want[i], len);
+        }
+    }
+    moving |= coef_set(&b->out[0], coef_floor(mono ? g : g * b->bal_l), len);
+    if (mono) memset(&b->out[1], 0, sizeof b->out[1]);      /* it has no second channel */
+    else moving |= coef_set(&b->out[1], coef_floor(g * b->bal_r), len);
     b->moving = moving;
 }
 
@@ -720,28 +776,77 @@ static void group_release(bm_mixer *m, uint32_t slot)
         if (m->trk[i].group == slot) m->trk[i].group = NO_GROUP;
 }
 
-static void bus_config(bm_mixer *m, uint32_t slot, bool on, bool group)
+/* A bus's width: its pan law, and where the tracks' sends to it go. */
+static void bus_width(bm_mixer *m, uint32_t slot, uint32_t channels)
 {
     bus *b = &m->bus[slot];
+    b->channels = (uint8_t)channels;
+    bm_mixer_pan_gains(channels, b->pan, &b->bal_l, &b->bal_r);
+    if (channels == 1) m->mono_mask |= 1u << slot;
+    else m->mono_mask &= ~(1u << slot);
+}
+
+/* The bus has just changed its width: the gains into it and out of it are
+ * at their new values at once.  Its signal moves to the other set of
+ * channels with the block; a gain still on its way from the old law would
+ * mix the new channels wrongly meanwhile (both sides of a track at their
+ * stereo gains into the one channel: up to 6 dB too much).  Switched
+ * together, what was in the centre stays where it was, sample for sample.
+ * The `moving` flags put themselves right in the next segment. */
+static inline void coef_arrive(coef *c)
+{
+    c->pos = c->len = 0;
+}
+
+static void bus_snap(bm_mixer *m, uint32_t slot)
+{
+    bus *b = &m->bus[slot];
+    coef_arrive(&b->out[0]);
+    coef_arrive(&b->out[1]);
+    coef_arrive(&b->mst[0]);
+    coef_arrive(&b->mst[1]);
+    for (uint32_t i = 0; i < BM_MAX_TRACKS; i++) {
+        track *t = &m->trk[i];
+        if (t->state == ST_OFF) continue;
+        coef_arrive(&t->send[slot][0]);
+        coef_arrive(&t->send[slot][1]);
+        if (coef_silent(&t->send[slot][0]) && coef_silent(&t->send[slot][1]))
+            t->send_live &= ~(1u << slot);
+    }
+}
+
+static void bus_config(bm_mixer *m, uint32_t slot, bool on, bool group, uint32_t channels)
+{
+    bus *b = &m->bus[slot];
+    if (channels != 1) channels = 2;
     if (on) {
         if (b->state == ST_ON) {
-            if (b->group == group) return;
-            /* The same slot in another role (a restored mix): a group has
-             * no sends, a bus no members. */
-            b->group = group;
-            if (group) bus_forget_sends(m, slot);
-            else group_release(m, slot);
+            if (b->group == group && b->channels == channels) return;
+            if (b->group != group) {
+                /* The same slot in another role (a restored mix): a group
+                 * has no sends, a bus no members. */
+                b->group = group;
+                if (group) bus_forget_sends(m, slot);
+                else group_release(m, slot);
+            }
+            /* mono <-> stereo: same values, another pan law; what feeds it
+             * goes to the other set of channels with the block */
+            const bool wider = b->channels != channels;
+            if (wider) bus_width(m, slot, channels);
             solo_refresh(m);
             update_all(m, m->ramp_fast);
+            if (wider) bus_snap(m, slot);
             return;
         }
         if (b->state == ST_CLOSING) bus_forget_sends(m, slot);   /* it never got to off */
         group_release(m, slot);
         b->state = ST_ON;
         b->group = group;
+        b->direct = false;
         b->mute = b->solo = false;
         b->fader = 1.0f;
-        b->bal_l = b->bal_r = 1.0f;
+        b->pan = 0.0f;
+        bus_width(m, slot, channels);
         m->bus_mask |= 1u << slot;
         bus_update(m, b, m->ramp_fast);
         /* the tracks' sends to it open (those set while it was away) */
@@ -757,6 +862,15 @@ static void bus_config(bm_mixer *m, uint32_t slot, bool on, bool group)
     group_release(m, slot);
     solo_refresh(m);
     update_all(m, m->ramp_fast);
+}
+
+/* Where a bus plays (BM_CTL_BUS_OUTPUT): the master or its direct out. */
+static void bus_output(bm_mixer *m, uint32_t slot, bool direct)
+{
+    bus *b = &m->bus[slot];
+    if (b->state != ST_ON || b->direct == direct) return;
+    b->direct = direct;
+    bus_update(m, b, m->ramp);
 }
 
 /* Where a track's main output goes (BM_CTL_TRACK_OUTPUT). */
@@ -842,7 +956,8 @@ static void apply_param(bm_mixer *m, const bm_ctl_msg *msg)
             bus_update(m, b, m->ramp);
             break;
         case BM_PARAM_PAN:
-            bm_mixer_pan_gains(2, v, &b->bal_l, &b->bal_r);
+            b->pan = v;
+            bm_mixer_pan_gains(b->channels, v, &b->bal_l, &b->bal_r);
             bus_update(m, b, m->ramp);
             break;
         case BM_PARAM_MUTE:
@@ -916,7 +1031,7 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
     m->cfg = *cfg;
 
     const size_t n = cfg->block_frames;
-    const size_t bufs = 4 + 2 * BM_MAX_BUSES + 2 + 2 * KEY_TAPS * BM_MAX_TRACKS + 1;
+    const size_t bufs = 5 + 2 * BM_MAX_BUSES + 2 + 2 * KEY_TAPS * BM_MAX_TRACKS + 1;
     m->mem = malloc(bufs * n * sizeof *m->mem);
     if (!m->mem) {
         free(m);
@@ -927,6 +1042,8 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
     float *p = m->mem;
     for (uint32_t s = 0; s < 2; s++, p += n) m->tin[s] = p;
     for (uint32_t s = 0; s < 2; s++, p += n) m->tout[s] = p;
+    m->toutm = p;
+    p += n;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
         for (uint32_t s = 0; s < 2; s++, p += n) m->bsum[k][s] = p;
     for (uint32_t s = 0; s < 2; s++, p += n) m->msum[s] = p;
@@ -951,6 +1068,7 @@ bm_mixer *bm_mixer_create(const bm_mixer_config *cfg)
     }
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
         bus *b = &m->bus[k];
+        b->channels = 2;
         b->fader = b->bal_l = b->bal_r = 1.0f;
         bm_insert_chain_init(&b->chain, &m->insert_pool);
     }
@@ -1073,7 +1191,13 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
 
     case BM_CTL_BUS_CONFIG:
         if (msg->strip < BM_MAX_BUSES)
-            bus_config(m, msg->strip, msg->value.u != 0, msg->value.u == BM_BUS_CONFIG_GROUP);
+            bus_config(m, msg->strip, msg->value.u != 0, msg->value.u == BM_BUS_CONFIG_GROUP,
+                       msg->aux);
+        break;
+
+    case BM_CTL_BUS_OUTPUT:
+        if (msg->strip < BM_MAX_BUSES)
+            bus_output(m, msg->strip, msg->value.u == BM_BUS_OUT_DIRECT);
         break;
 
     case BM_CTL_TRACK_OUTPUT:
@@ -1100,7 +1224,8 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
         bm_processor *old = bm_insert_chain_set(c, msg->index, msg->data.ptr);
         if (msg->data.ptr && (s = bm_insert_chain_find(c, msg->index))) {
             s->key = BM_KEY_SELF;
-            s->channels = msg->strip_kind == BM_STRIP_TRACK ? m->trk[msg->strip].channels : 2;
+            s->channels = msg->strip_kind == BM_STRIP_TRACK ? m->trk[msg->strip].channels
+                          : msg->strip_kind == BM_STRIP_BUS ? m->bus[msg->strip].channels : 2;
         }
         return old;
     }
@@ -1146,6 +1271,8 @@ static void track_advance(bm_mixer *m, track *t, uint32_t n)
     bool moving = false;
     moving |= coef_advance(&t->dir[0], n);
     moving |= coef_advance(&t->dir[1], n);
+    moving |= coef_advance(&t->dirm[0], n);
+    moving |= coef_advance(&t->dirm[1], n);
     moving |= coef_advance(&t->to_mst, n);
     uint32_t live = 0, glive = 0;
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
@@ -1221,46 +1348,83 @@ static void mix_track(bm_mixer *m, uint32_t track_slot, const bm_sample_t *const
         path_set(m->tout[s], x[s], d, n);
         meter_acc(&t->out[s], m->tout[s], n);
         if (!coef_silent(&t->to_mst)) path_add(m->msum[s], m->tout[s], &t->to_mst, n);
-        for (uint32_t live = t->grp_live; live; live &= live - 1) {
+        for (uint32_t live = t->grp_live & ~m->mono_mask; live; live &= live - 1) {
             uint32_t k = 0;
             while (!((live >> k) & 1u)) k++;
             path_add(m->bsum[k][s], m->tout[s], &t->to_grp[k], n);
         }
     }
 
+    /* A mono group takes the main output in mono, before the pan. */
+    const uint32_t mono_grp = t->grp_live & m->mono_mask;
+    if (mono_grp && !(coef_silent(&t->dirm[0]) && coef_silent(&t->dirm[1]))) {
+        path_set(m->toutm, x[0], &t->dirm[0], n);
+        if (!coef_silent(&t->dirm[1])) path_add(m->toutm, x[1], &t->dirm[1], n);
+        for (uint32_t live = mono_grp; live; live &= live - 1) {
+            uint32_t k = 0;
+            while (!((live >> k) & 1u)) k++;
+            path_add(m->bsum[k][0], m->toutm, &t->to_grp[k], n);
+        }
+    }
+
     for (uint32_t live = t->send_live; live; live &= live - 1) {
         uint32_t k = 0;
         while (!((live >> k) & 1u)) k++;
+        const bool mono = (m->mono_mask >> k) & 1u;
         for (uint32_t s = 0; s < 2; s++) {
             const coef *c = &t->send[k][s];
-            if (!coef_silent(c)) path_add(m->bsum[k][s], x[s], c, n);
+            if (!coef_silent(c)) path_add(m->bsum[k][mono ? 0 : s], x[s], c, n);
         }
     }
 }
 
-/* Bus and master inserts run after the tracks have filled the post taps. */
-static void chain_run(bm_mixer *m, bm_insert_chain *c, bm_sample_t *const *io, uint32_t n)
+/* Bus and master inserts run after the tracks have filled the post taps.
+ * Like a track's, a bus's processor runs on the channel count the bus had
+ * when it was put in. */
+static void chain_run(bm_mixer *m, bm_insert_chain *c, bm_sample_t *const *io, uint32_t nch,
+                      uint32_t n)
 {
     for (bm_insert_slot *s = c->head; s; s = s->next)
-        if (!s->bypass) run_slot(m, c, s, io, 2, KEY_POST, n);
+        if (!s->bypass && s->channels == nch) run_slot(m, c, s, io, nch, KEY_POST, n);
 }
 
-static void mix_bus(bm_mixer *m, bus *b, uint32_t k, uint32_t n)
+/* What a segment's direct outs need once the master has been written: the
+ * buses that play there (bit 2k + s: side s of bus k has a signal in
+ * bsum), with the gain each had in this segment. */
+typedef struct direct_outs {
+    uint32_t sides;
+    coef     gain[BM_MAX_BUSES];
+} direct_outs;
+
+static void mix_bus(bm_mixer *m, bus *b, uint32_t k, uint32_t n, direct_outs *dout)
 {
-    chain_run(m, &b->chain, m->bsum[k], n);
-    for (uint32_t s = 0; s < 2; s++) {
+    const uint32_t nch = b->channels;
+    chain_run(m, &b->chain, m->bsum[k], nch, n);
+    const bool direct = !coef_silent(&b->dir);
+    if (direct) dout->gain[k] = b->dir;
+    for (uint32_t s = 0; s < nch; s++) {
         float *x = m->bsum[k][s];
         const coef *c = &b->out[s];
         if (coef_silent(c)) continue;
         k_sanitize(x, n);
         path_scale(x, c, n);
         meter_acc(&b->mt[s], x, n);
-        k_add(m->msum[s], x, 1.0f, n);
+        if (nch == 2) {
+            if (!coef_silent(&b->mst[s])) path_add(m->msum[s], x, &b->mst[s], n);
+        } else {
+            /* its one channel to both sides of the master, panned */
+            for (uint32_t d = 0; d < 2; d++)
+                if (!coef_silent(&b->mst[d])) path_add(m->msum[d], x, &b->mst[d], n);
+        }
+        if (direct) dout->sides |= 1u << (2 * k + s);
     }
     if (b->moving) {
         bool moving = false;
         moving |= coef_advance(&b->out[0], n);
         moving |= coef_advance(&b->out[1], n);
+        moving |= coef_advance(&b->mst[0], n);
+        moving |= coef_advance(&b->mst[1], n);
+        moving |= coef_advance(&b->dir, n);
         b->moving = moving;
     }
 }
@@ -1289,6 +1453,8 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
     }
 
     bool closed = false;
+    direct_outs dout;
+    dout.sides = 0;
     for (uint32_t i = 0; i < BM_MAX_TRACKS; i++) {
         track *t = &m->trk[i];
         if (t->state == ST_OFF) continue;
@@ -1302,7 +1468,7 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
         bus *b = &m->bus[k];
         if (b->state == ST_OFF) continue;
-        mix_bus(m, b, k, n);
+        mix_bus(m, b, k, n, &dout);
         if (b->state == ST_CLOSING && !b->moving) {
             b->state = ST_OFF;          /* faded out */
             m->bus_mask &= ~(1u << k);
@@ -1312,7 +1478,7 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
     }
     if (closed) update_all(m, m->ramp_fast);   /* sends to a bus that is gone */
 
-    chain_run(m, &m->mst.chain, m->msum, n);
+    chain_run(m, &m->mst.chain, m->msum, 2, n);
     bm_sample_t *const out[2] = { io->out_left, io->out_right };
     for (uint32_t s = 0; s < 2; s++) {
         float *x = m->msum[s];
@@ -1322,6 +1488,15 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
         if (out[s]) memcpy(out[s] + off, x, bytes);
     }
     coef_advance(&m->mst.out, n);
+
+    /* The direct outs, on top of whatever shares their buffers. */
+    for (uint32_t sides = dout.sides; sides; sides &= sides - 1) {
+        uint32_t i = 0;
+        while (!((sides >> i) & 1u)) i++;
+        const uint32_t k = i / 2, s = i % 2;
+        bm_sample_t *d = io->bus_out[k][s];
+        if (d) path_add(d + off, m->bsum[k][s], &dout.gain[k], n);
+    }
 }
 
 void bm_mixer_rt_process(bm_mixer *m, const bm_mix_io *io)

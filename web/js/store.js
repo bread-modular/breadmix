@@ -198,4 +198,15 @@ export class Store {
     }
     return list;
   }
+
+  // Where a bus's direct out can play: [{ device, name, channels, open }], the cards the engine plays
+  // on (the clock master).  With the engine stopped: the card of the settings, if it is known.
+  outputs() {
+    const e = this.state?.engine;
+    if (!e) return [];
+    const outs = e.outs ?? [];
+    if (outs.length || e.running) return outs.map((o) => ({ ...o, open: true }));
+    const known = this.devices.audio, dev = e.master.device === "" ? known.find((k) => k.default) : known.find((k) => k.id === e.master.device);
+    return dev?.out ? [{ device: dev.id, name: dev.name, channels: dev.out, open: false }] : [];
+  }
 }
