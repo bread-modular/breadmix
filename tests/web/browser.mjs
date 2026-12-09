@@ -224,6 +224,56 @@ try {
     await f.click("dialog .btn.active");
     await f.until(`document.querySelectorAll("#buses .strip").length === 2 && document.querySelectorAll("#tracks .strip:first-of-type .send").length === 2`);
   });
+  await step("buses: mono or stereo, into the master or a direct out; one meter bar or two", async () => {
+    const bus = await daemon("buses[0].id"), strip = `#strip-bus-${bus}`, card = "mock:Scarlett18i20:0";
+    const view = `(() => { const s = document.querySelector("${strip}"), o = s.querySelector(".sout"), c = s.querySelector(".fadrow canvas.vmeter");
+      return [o.textContent, s.querySelector(".pansec .cap").textContent, c.dataset.bars, c.width, o.classList.contains("missing")]; })()`;
+    const set = () => f.eval(`breadmix.mock.received.filter((m) => m?.op === "bus.set").map(({ op, seq, ...m }) => m)`);
+    const choose = (label, value) => f.eval(`(() => { const s = document.querySelector('.popover select[aria-label="${label}"]'); s.value = ${JSON.stringify(String(value))}; s.dispatchEvent(new Event("change")); return [...s.options].map((o) => o.text); })()`);
+    await shows(view, ["→ master", "Balance", "2", 18, false], "a bus is stereo on the master: two bars, a balance");
+    is(await f.eval(`[...document.querySelectorAll(".strip.master .fadrow canvas.vmeter")].map((c) => c.dataset.bars)`), ["2"], "the master has two bars");
+    ok((await f.eval(`document.querySelector("${strip} .sout").title`)).startsWith("Stereo, into the master"), "its title says so");
+
+    // the line under the name: mono, on outputs of the card
+    await f.click(`${strip} .sout`);
+    await f.until(`!!document.querySelector(".popover.form")`, "the form");
+    is(await f.eval(`[...document.querySelectorAll(".popover .seg button")].map((b) => [b.textContent, b.classList.contains("sel")])`), [["Mono", false], ["Stereo", true]], "its width now");
+    is(await f.eval(`document.querySelector('.popover select[aria-label="Channel"]').closest(".fld").hidden`), true, "the master has no channel");
+    await f.click(".popover .seg button:first-child");
+    is(await choose("Output", card), ["Master", "Scarlett 18i20 USB"], "the master, or the card that plays");
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Channel"]').options].length`), 20, "mono: one output each");
+    await choose("Channel", 2);
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.buses[0].channels === 1 && breadmix.mock.state.buses[0].output.device === "${card}"`, "the daemon has it");
+    is((await set()).at(-1), { id: bus, channels: 1, output: { device: card, channel: 2 } }, "one bus.set with the width and the output");
+    await shows(view, ["mono → out 3", "Pan", "1", 8, false], "mono on output 3: one bar, a pan");
+    ok((await f.eval(`document.querySelector("${strip} .sout").title`)).includes("direct out 3 of Scarlett 18i20 USB, not in the master"), "the card is in its title");
+    await sleep(300);
+    await f.shot(join(shots, "bus-mono-direct.png"));
+
+    // the header's menu: stereo, a pair of outputs
+    await f.click(`${strip} .shead`);
+    is(await f.eval(`[...document.querySelectorAll(".popover .mitem")].map((n) => n.textContent)`), ["Rename…", "Width and output…", "Remove bus…"], "the bus's menu");
+    await f.click(".popover .mitem:nth-of-type(2)");
+    await f.until(`!!document.querySelector(".popover.form")`, "the form again");
+    is(await f.eval(`[document.querySelector('.popover select[aria-label="Output"]').value, document.querySelector('.popover select[aria-label="Channel"]').value]`), [card, "2"], "it shows what the bus has");
+    await f.click(".popover .seg button:last-child");
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Channel"]').options].map((o) => o.text).slice(0, 3).concat([...document.querySelector('.popover select[aria-label="Channel"]').options].length)`), ["1 + 2", "2 + 3", "3 + 4", 19], "stereo: pairs of outputs");
+    await choose("Channel", 4);
+    await f.click(".popover .btn.primary");
+    await shows(view, ["→ out 5+6", "Balance", "2", 18, false], "stereo on outputs 5 and 6");
+
+    // a card the engine does not play on: kept, marked, silent
+    await f.eval(`breadmix.client.call("bus.set", { id: ${bus}, output: { device: "alsa:Gone:0", channel: 0 } })`);
+    await shows(view, ["→ out 1+2", "Balance", "2", 18, true], "a direct out that is not there");
+    await f.click(`${strip} .sout`);
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output"]').options].map((o) => o.text)`), ["Master", "Scarlett 18i20 USB", "alsa:Gone:0 (not available)"], "it is still listed");
+    await choose("Output", "");
+    await f.click(".popover .btn.primary");
+    await shows(view, ["→ master", "Balance", "2", 18, false], "back on the master");
+    is((await set()).at(-1), { id: bus, channels: 2, output: { device: "", channel: 0 } }, "the master is the empty device");
+    is(await f.eval(`!!document.querySelector(".popover")`), false, "the form is closed");
+  });
 
   // ---- insert slots and their editor at the bottom of the mixer (inserts.js); the mock offers the 32bit Master's effects
   const slot = (strip, i) => `${strip} .fxslot[data-slot='${i - 1}']`, kickSlot = (i) => slot("#tracks .strip:first-of-type", i);
@@ -816,6 +866,7 @@ try {
     const g = await group(), sel = (p) => `#tracks .strip.group [data-map="bus:${g}:${p}"]`;
     is(await f.eval(`[...document.querySelectorAll("#tracks .strip.group .pansec .cap, #tracks .strip.group .fad .cap > span:first-child")].map((n) => n.textContent)`), ["Balance", "Level"], "a bus's sections");
     ok(await f.eval(`!!document.querySelector("#tracks .strip.group .inserts") && !document.querySelector("#tracks .strip.group .sendsec, #tracks .strip.group .mb.arm, #tracks .strip.group .sinput")`), "inserts; no sends, arm or input");
+    is(await f.eval(`[document.querySelector("#tracks .strip.group .sout").textContent, document.querySelector("#tracks .strip.group .fadrow canvas.vmeter").dataset.bars]`), ["→ master", "2"], "its output line, as a bus's: stereo on the master, two bars");
     await f.drag(sel("gain"), 0, -30, { steps: 10 }); await flushed();
     ok(await daemon(`buses.find((b) => b.id === ${g}).gain`) > 0, "level");
     await f.click(`#tracks .strip.group .fadfoot input`); await f.type("-4"); await f.key("Enter"); await flushed();
@@ -897,7 +948,7 @@ try {
   await step("groups: rename, choose the tracks in the dialog; the group's menu", async () => {
     const g = await group();
     await f.click("#tracks .strip.group .shead");
-    is(await items(), ["Hide its tracks", "Tracks…", "Rename…", "Ungroup…"], "a group's menu");
+    is(await items(), ["Hide its tracks", "Tracks…", "Width and output…", "Rename…", "Ungroup…"], "a group's menu");
     is(await item("Tracks…"), true);
     await f.until(`document.querySelectorAll("dialog .gpick input:checked").length === 3`, "its tracks are ticked");
     is(await f.eval(`document.querySelector("dialog .dtitle").textContent`), "Tracks of Drums");

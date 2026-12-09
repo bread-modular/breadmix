@@ -24,6 +24,7 @@ typedef struct rig {
     float      *src[BM_MAX_TRACKS][2];       /* NULL = silent */
     float      *out[2];
     bool        no_out[2];                   /* hand the mixer NULL instead */
+    float      *bout[BM_MAX_BUSES][2];       /* direct outs; NULL = not connected */
     bm_mix_io   io;
 } rig;
 
@@ -45,6 +46,8 @@ static inline void rig_close(rig *r)
     bm_mixer_destroy(r->m);
     for (uint32_t s = 0; s < BM_MAX_TRACKS; s++)
         for (uint32_t c = 0; c < 2; c++) free(r->src[s][c]);
+    for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
+        for (uint32_t c = 0; c < 2; c++) free(r->bout[k][c]);
     free(r->out[0]);
     free(r->out[1]);
     memset(r, 0, sizeof *r);
@@ -54,6 +57,13 @@ static inline float *rig_buf(rig *r, uint32_t slot, uint32_t ch)
 {
     if (!r->src[slot][ch]) r->src[slot][ch] = calloc(r->cap, sizeof(float));
     return r->src[slot][ch];
+}
+
+/* Connects side `ch` of bus `slot`'s direct out to a buffer of its own. */
+static inline float *rig_bout(rig *r, uint32_t slot, uint32_t ch)
+{
+    if (!r->bout[slot][ch]) r->bout[slot][ch] = calloc(r->cap, sizeof(float));
+    return r->bout[slot][ch];
 }
 
 /* A constant: with 1.0 the output IS the gain the signal went through. */
@@ -87,6 +97,9 @@ static inline void rig_run(rig *r, uint32_t frames)
                 r->io.track_in[s][c] = r->src[s][c] ? r->src[s][c] + r->pos : NULL;
         r->io.out_left = r->no_out[0] ? NULL : r->out[0] + r->pos;
         r->io.out_right = r->no_out[1] ? NULL : r->out[1] + r->pos;
+        for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
+            for (uint32_t c = 0; c < 2; c++)
+                r->io.bus_out[k][c] = r->bout[k][c] ? r->bout[k][c] + r->pos : NULL;
         bm_mixer_rt_process(r->m, &r->io);
         r->pos += n;
     }
@@ -136,6 +149,33 @@ static inline void rig_bus(rig *r, uint16_t slot, bool on)
     m.strip_kind = BM_STRIP_BUS;
     m.strip = slot;
     m.value.u = on ? 1u : 0u;
+    bm_mixer_rt_apply(r->m, &m);
+}
+
+/* A bus or group (role BM_BUS_CONFIG_*) of 1 or 2 channels. */
+static inline void rig_bus_wide(rig *r, uint16_t slot, uint32_t role, uint32_t channels)
+{
+    bm_ctl_msg m;
+    memset(&m, 0, sizeof m);
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_BUS_CONFIG;
+    m.strip_kind = BM_STRIP_BUS;
+    m.strip = slot;
+    m.value.u = role;
+    m.aux = channels;
+    bm_mixer_rt_apply(r->m, &m);
+}
+
+/* Where the bus plays: its direct out, or the master. */
+static inline void rig_bus_direct(rig *r, uint16_t slot, bool direct)
+{
+    bm_ctl_msg m;
+    memset(&m, 0, sizeof m);
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_BUS_OUTPUT;
+    m.strip_kind = BM_STRIP_BUS;
+    m.strip = slot;
+    m.value.u = direct ? BM_BUS_OUT_DIRECT : BM_BUS_OUT_MASTER;
     bm_mixer_rt_apply(r->m, &m);
 }
 

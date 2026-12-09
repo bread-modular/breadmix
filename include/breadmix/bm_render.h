@@ -13,8 +13,10 @@
  *     take's last BM_PLAYBACK_TAIL_MS faded with the same functions
  *     (bm_playback_fade_cuts, _fade_tail);
  *   - through a mixer of its own (bm_mixer.h) configured from the model:
- *     the tracks, the buses, the groups and their members, sends,
- *     pre/post, to_master, fader, pan, mute and solo, and the insert
+ *     the tracks, the buses, the groups and their members, their widths
+ *     (mono, stereo), sends, pre/post, to_master, fader, pan, mute and
+ *     solo (a bus or group on a direct out is not in the master, so it
+ *     is not in the render of the master either), and the insert
  *     effects of the model's strips (bm_fx.h: made, prepared for the
  *     take's rate and BM_RENDER_BLOCK, set to the model's values; a
  *     bypassed one is left out); an effect that cannot be made fails the
@@ -51,7 +53,7 @@
  * So the stem of a track is silent while another track or a bus is
  * soloed, and a soloed track is heard even when it is muted (section 5.1).  It does not go through the
  * buses (its sends are left out), nor through its group's fader, balance,
- * mute and inserts (a soloed group still solos it), nor through the
+ * mute, inserts, width and direct out (a soloed group still solos it), nor through the
  * master's inserts, fader and mute, and its to_master switch does not
  * matter: the stems of the tracks that go to the master add up to the
  * master's direct part before its inserts and fader, those of a group's

@@ -128,6 +128,48 @@ static int get_input(cmd *k, bm_input_ref *out)
     return rc;
 }
 
+/* "output" of a bus: {"device": "", ...} or null = the master, else its
+ * direct out. */
+static int get_output(cmd *k, bm_output_ref *out)
+{
+    const bm_json *v = bm_json_get(k->msg, "output");
+    char device[BM_ID_LEN] = "";
+    int64_t ch = 0;
+    memset(out, 0, sizeof *out);
+    if (bm_json_typeof(v) == BM_JSON_NULL) return BM_OK;
+    if (bm_json_typeof(v) != BM_JSON_OBJECT)
+        return explain(k, CMD_BAD_REQUEST, "\"output\" must be an object or null");
+    int rc = get_device_id(k, v, device);
+    if (rc == BM_OK && (device[0] || bm_json_get(v, "channel")))
+        rc = get_int(k, v, "channel", 0, BM_NO_INPUT - 1, &ch);
+    if (rc == BM_OK) bm_output_ref_set(out, device, (uint16_t)ch);
+    return rc;
+}
+
+/* What bus.set and group_set change: any of the name, the width and where
+ * it plays, at least one of them.  *asked: the message was in order and
+ * the result is bm_app's. */
+static int bus_configure(cmd *k, uint32_t id, bool *asked)
+{
+    *asked = false;
+    char name[BM_NAME_LEN];
+    int64_t channels = 0;
+    bm_output_ref out;
+    const bool has_name = bm_json_get(k->msg, "name") != NULL;
+    const bool has_channels = bm_json_get(k->msg, "channels") != NULL;
+    const bool has_output = bm_json_get(k->msg, "output") != NULL;
+    if (!has_name && !has_channels && !has_output)
+        return explain(k, CMD_BAD_REQUEST, "\"name\" is missing");
+    int rc = get_name(k, name);
+    if (rc == BM_OK && has_name && !name[0]) rc = explain(k, BM_ERR_INVALID, "a name must not be empty");
+    if (rc == BM_OK && has_channels) rc = get_int(k, k->msg, "channels", 1, 2, &channels);
+    if (rc == BM_OK && has_output) rc = get_output(k, &out);
+    if (rc != BM_OK) return rc;
+    *asked = true;
+    return bm_app_bus_configure(k->s->app, id, name[0] ? name : NULL, (uint8_t)channels,
+                                has_output ? &out : NULL);
+}
+
 /* t, id, p, bus: which parameter of which strip. */
 static int get_target(cmd *k)
 {
@@ -394,13 +436,11 @@ static int cmd_bus_remove(cmd *k)
 static int cmd_bus_set(cmd *k)
 {
     uint32_t id;
-    char name[BM_NAME_LEN];
+    bool asked;
     int rc = get_id(k, "id", &id);
-    if (rc == BM_OK && !bm_json_get(k->msg, "name"))
-        rc = explain(k, CMD_BAD_REQUEST, "\"name\" is missing");
-    if (rc == BM_OK) rc = get_name(k, name);
-    if (rc == BM_OK && !name[0]) rc = explain(k, BM_ERR_INVALID, "a name must not be empty");
-    return rc != BM_OK ? rc : explain_strip(k, bm_app_bus_rename(k->s->app, id, name), "bus", id);
+    if (rc != BM_OK) return rc;
+    rc = bus_configure(k, id, &asked);
+    return asked ? explain_strip(k, rc, "bus", id) : rc;
 }
 
 /* ------------------------------------------------------------------------
@@ -472,22 +512,22 @@ static int cmd_group_remove(cmd *k)
     return explain_group(k, rc, id);
 }
 
-/* A group's name; bus.set does the same. */
+/* A group's name, width and output; bus.set does the same. */
 static int cmd_group_set(cmd *k)
 {
     uint32_t id;
-    char name[BM_NAME_LEN];
     int rc = get_id(k, "id", &id);
-    if (rc == BM_OK && !bm_json_get(k->msg, "name"))
-        rc = explain(k, CMD_BAD_REQUEST, "\"name\" is missing");
-    if (rc == BM_OK) rc = get_name(k, name);
-    if (rc == BM_OK && !name[0]) rc = explain(k, BM_ERR_INVALID, "a name must not be empty");
     if (rc != BM_OK) return rc;
+    if (!bm_json_get(k->msg, "name") && !bm_json_get(k->msg, "channels") &&
+        !bm_json_get(k->msg, "output"))
+        return explain(k, CMD_BAD_REQUEST, "\"name\" is missing");
     bm_app_get_model(k->s->app, k->s->model);
     const int b = bm_model_find_bus(k->s->model, id);
     if (b < 0) return explain(k, BM_ERR_NOT_FOUND, "no group with id %u", (unsigned)id);
     if (k->s->model->buses[b].role != BM_BUS_ROLE_GROUP) return explain_group(k, BM_ERR_INVALID, id);
-    rc = bm_app_bus_rename(k->s->app, id, name);
+    bool asked;
+    rc = bus_configure(k, id, &asked);
+    if (!asked) return rc;
     if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "no group with id %u", (unsigned)id);
     return explain_group(k, rc, id);
 }

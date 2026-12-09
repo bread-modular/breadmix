@@ -130,6 +130,17 @@ int bm_app_bus_add(bm_app *app, const char *name, uint32_t *id_out);
 int bm_app_bus_remove(bm_app *app, uint32_t id);
 /* Also renames a group. */
 int bm_app_bus_rename(bm_app *app, uint32_t id, const char *name);
+/*
+ * Changes any of a bus's (or group's) name (NULL = keep), width (channels
+ * 1 or 2; 0 = keep) and where it plays (NULL = keep; device "" = the
+ * master, else its direct out: bm_output_ref in bm_model.h).  A change of
+ * width makes its insert effects again for the new channel count.  A
+ * direct out on a card or channel the engine has no output for is kept
+ * and silent, like a track's input that is not there.  BM_ERR_INVALID for
+ * more than 2 channels, BM_ERR_NOT_FOUND for an unknown id.
+ */
+int bm_app_bus_configure(bm_app *app, uint32_t id, const char *name, uint8_t channels,
+                         const bm_output_ref *output);
 
 /* ---- groups ---------------------------------------------------------------
  *

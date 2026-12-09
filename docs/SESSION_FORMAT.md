@@ -130,11 +130,15 @@ the server's code for them is shared.
                  null, null, null]}
   ],
   "buses": [
-    {"id": 1, "name": "Bus 1", "role": "return", "gain": 0, "pan": 0, "mute": false, "solo": false,
+    {"id": 1, "name": "Bus 1", "role": "return", "channels": 2, "output": {"device": "", "channel": 0},
+     "gain": 0, "pan": 0, "mute": false, "solo": false,
      "inserts": [null, null, null, null]},
-    {"id": 2, "name": "Bus 2", "role": "return", "gain": 0, "pan": 0, "mute": false, "solo": false,
+    {"id": 2, "name": "Cue", "role": "return", "channels": 1,
+     "output": {"device": "alsa:Scarlett18i20:0", "channel": 2},
+     "gain": 0, "pan": 0, "mute": false, "solo": false,
      "inserts": [null, null, null, null]},
-    {"id": 9, "name": "Drums", "role": "group", "gain": -2, "pan": 0, "mute": false, "solo": false,
+    {"id": 9, "name": "Drums", "role": "group", "channels": 2, "output": {"device": "", "channel": 0},
+     "gain": -2, "pan": 0, "mute": false, "solo": false,
      "inserts": [{"type": "glue", "bypass": false, "params": [-10, 0, 5, 6, 0, 40, 100, 20, 0],
                   "sidechain": {"on": true, "track": 3}},
                  null, null, null]}
@@ -167,6 +171,8 @@ Member by member (`bm_model.h` holds the same data):
 | `settings.out` | output channels of the master device for master left, right |
 | `tracks[]`, `buses[]` | in display order; members as in PROTOCOL.md 4.2. Sends and mappings name a bus by its **id**. |
 | `buses[].role` | `"return"` (an ordinary bus, fed by sends) or `"group"` (ARCHITECTURE.md 5.3); absent = `"return"`, as in files written before groups. Anything else: the file is damaged. |
+| `buses[].channels` | the width of a bus or group: `1` (mono) or `2` (stereo); absent = `2`, as in files written before widths. Anything else: the file is damaged. |
+| `buses[].output` | where it plays (ARCHITECTURE.md 5.4): `device` `""` = into the master; otherwise its direct out, output `channel` (from 0, and `channel + 1` for a stereo bus) of that sound card. Absent, or without `device` = the master. Not an object, or a `channel` that is no whole number from 0 to 65534: the file is damaged. |
 | `tracks[].group_id` | id of the group the track's main output feeds; `0` or absent = the master. A track names its group, so membership does not depend on the order of `tracks`. |
 | `inserts` | of every track, bus (a group too) and the master: the effects in its insert slots, slot 0 first; `null` = empty. `type` names the effect (`bm_fx.h`, PROTOCOL.md 4.1 `fx`), `bypass` whether it is switched out, `params` its parameter values in the effect's order, `sidechain` its external side-chain (PROTOCOL.md 4.2, 5.9): `on` and the keying track's `track` id; written only for an effect that has one, when it is not off with no track. Written through the last occupied position, with a minimum of four entries. Earlier holes stay `null`. |
 | `midi.mappings[]` | as in PROTOCOL.md 4.5 |
@@ -182,6 +188,11 @@ Rules:
   bus's slot (`bm_send_model` and `bm_midi_mapping.index` are indexed by
   slot in memory).
 - A track whose `input.device` is not open keeps its setting and is silent.
+  So does a bus whose `output.device` is not the card the engine plays on,
+  or whose `channel` that card does not have: it is not moved to the master.
+- Widths and outputs did not change `format`: a reader from before them
+  loads every bus as stereo on the master, and does not keep `channels` and
+  `output` when it saves.
 - Groups are buses: they take a slot of `buses` and an id like any strip.
   No `sends` entry names a group; one that does (an edited file) is left out
   with a warning, and so is a MIDI mapping of a send to a group. A `group_id`

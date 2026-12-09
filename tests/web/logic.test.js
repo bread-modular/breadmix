@@ -591,7 +591,7 @@ test("store output helpers: device list, channel changes and switching cards", (
 
   // When no card is selected, masterDevice() is "" and all output-capable cards are listed as closed.
   assert.equal(s.masterDevice(), "");
-  assert.deepEqual(s.outputs().map((o) => [o.device, o.channels, o.open, o.busy, o.missing]), [
+  assert.deepEqual(s.masterOutputs().map((o) => [o.device, o.channels, o.open, o.busy, o.missing]), [
     ["dev:a", 20, false, false, false],
     ["dev:b", 8, false, false, false],
     ["dev:spk", 2, false, false, false],
@@ -618,7 +618,7 @@ test("store output helpers: device list, channel changes and switching cards", (
   });
 
   assert.equal(s.masterDevice(), "dev:a");
-  assert.deepEqual(s.outputs().map((o) => [o.device, o.channels, o.open, o.busy, o.missing]), [
+  assert.deepEqual(s.masterOutputs().map((o) => [o.device, o.channels, o.open, o.busy, o.missing]), [
     ["dev:a", 20, true, false, false],
     ["dev:b", 8, true, false, false],
     ["dev:spk", 2, false, false, false],
@@ -662,7 +662,7 @@ test("store output helpers: device list, channel changes and switching cards", (
   s.state.engine.running = false;
   s.state.engine.outputs = 0;
   s.state.engine.master = { device: "dev:gone", in_channels: 0 };
-  assert.deepEqual(s.outputs().find((o) => o.device === "dev:gone"), {
+  assert.deepEqual(s.masterOutputs().find((o) => o.device === "dev:gone"), {
     device: "dev:gone", name: "dev:gone", channels: 0, busy: false, open: false, missing: true,
   });
 });
@@ -676,6 +676,7 @@ test("audio engine: no cards selected without a project, running by default, car
     assert.equal(a.store.state.engine.master.device, "");
     assert.deepEqual(a.store.state.engine.extra, []);
     assert.deepEqual(a.store.inputs(), []);
+    assert.deepEqual(a.store.outputs(), []);
 
     await assert.rejects(a.client.call("engine.set", { extra: [{ device: "mock:UMC1820:0", in_channels: 0 }] }), { code: "invalid" });
 
@@ -683,6 +684,7 @@ test("audio engine: no cards selected without a project, running by default, car
     await until(() => a.store.state.engine.master.device === "mock:Scarlett18i20:0");
     assert.equal(a.store.state.engine.running, true);
     assert.deepEqual(a.store.inputs().map((i) => i.device), ["mock:Scarlett18i20:0"]);
+    assert.deepEqual(a.store.outputs().map((o) => o.device), ["mock:Scarlett18i20:0"]);
 
     await a.client.call("session.new", { name: "Fresh" });
     await until(() => a.store.state.session.open);
@@ -691,12 +693,15 @@ test("audio engine: no cards selected without a project, running by default, car
     assert.equal(a.store.state.engine.running, true);
     assert.equal(a.store.state.engine.master.device, "");
     assert.deepEqual(a.store.inputs(), []);
+    assert.deepEqual(a.store.outputs(), []);
 
     await a.client.call("engine.stop");
     await until(() => !a.store.state.engine.running);
     assert.deepEqual(a.store.inputs(), []);
+    assert.deepEqual(a.store.outputs(), []);
     await a.client.call("session.open", { dir: "/home/user/BreadMix/Friday rehearsal" });
     await until(() => a.store.state.session.open && a.store.state.engine.running);
     assert.equal(a.store.state.engine.master.device, "mock:Scarlett18i20:0");
+    assert.deepEqual(a.store.outputs().map((o) => o.device), ["mock:Scarlett18i20:0"]);
   } finally { a.client.stop(); server.destroy(); }
 });

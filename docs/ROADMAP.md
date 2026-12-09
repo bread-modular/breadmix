@@ -231,6 +231,14 @@ From the phase notes. Each note has the reason.
   undo works; only deleting the take frees the space. (SESSION_FORMAT.md, section 12)
 - A notification when a sound card is plugged in. The list is read when the Audio tab is
   opened. (a-alsa.md)
+- Direct outs on a further card. A bus's direct out (ARCHITECTURE.md 5.4) names a card and a
+  channel, but the engine plays on the clock master only: a further card gives inputs. Playing
+  on one needs the drift path the other way round in the backends (`bm_drift` between the audio
+  thread and the card's own thread, playback streams for the further ALSA cards, their latency),
+  more than one device in `bm_audio_block.out`, and `state.engine.outs` listing them; the
+  model, the session file, the protocol and the page already carry the card's id. On macOS an
+  Aggregate Device as clock master has the outputs of all its cards today.
+- Direct outs for tracks, and a choice of card for the master's own two outputs.
 
 ## 6. Known problems
 

@@ -72,6 +72,12 @@ static float take_value(uint32_t slot, uint32_t ch)
     return 0.125f * (float)(slot + 1) + 0.01f * (float)ch;
 }
 
+/* 1/64 and 1/1024 steps: sums of them and of 0.5 are exact in a float. */
+static float bus_mark(uint32_t slot, uint32_t ch)
+{
+    return 0.015625f * (float)(slot + 1) + 0.0009765625f * (float)ch;
+}
+
 void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
 {
     (void)m;
@@ -121,6 +127,11 @@ void bm_mixer_rt_process(bm_mixer *m, const bm_mix_io *io)
         if (io->out_left) io->out_left[i] = 0.5f;
         if (io->out_right) io->out_right[i] = 0.25f;
     }
+    /* Every direct out it is handed gets a mark of its own, on top. */
+    for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
+        for (uint32_t c = 0; c < 2; c++)
+            if (io->bus_out[k][c])
+                for (uint32_t i = 0; i < io->nframes; i++) io->bus_out[k][c][i] += bus_mark(k, c);
 }
 
 void bm_mixer_rt_collect_meters(bm_mixer *m, bm_meter_snapshot *out)
@@ -409,6 +420,93 @@ BM_TEST(engine_routes_sources_and_outputs)
     BM_REQUIRE(bm_engine_read_meters(f.engine, &sn));
     BM_CHECK(sn.master_out[0] == 0.5f && sn.master_out[1] == 0.25f);
     BM_CHECK(spy.meter_calls >= 1);
+    fixture_close(&f);
+}
+
+static void push_bus(fixture *f, uint16_t slot, uint32_t role)
+{
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_BUS_CONFIG;
+    m.strip_kind = BM_STRIP_BUS;
+    m.strip = slot;
+    m.value.u = role;
+    m.aux = 2;
+    push(f, &m);
+}
+
+static void push_bus_output(fixture *f, uint16_t slot, bool direct, uint16_t out_l, uint16_t out_r)
+{
+    bm_ctl_msg m = { 0 };
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_BUS_OUTPUT;
+    m.strip_kind = BM_STRIP_BUS;
+    m.strip = slot;
+    m.value.u = direct ? BM_BUS_OUT_DIRECT : BM_BUS_OUT_MASTER;
+    m.aux = (uint32_t)out_l | ((uint32_t)out_r << 16);
+    push(f, &m);
+}
+
+/* The value output `ch` had in the block that was stepped last. */
+static float out_now(fixture *f, uint32_t ch)
+{
+    const bm_sample_t *o = bm_audio_dummy_captured(f->backend, ch, NULL);
+    return o ? o[spy.blk_frame] : -1.0f;
+}
+
+BM_TEST(engine_routes_direct_outs)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    opt.out_channels = 4;
+    opt.capture_frames = BLOCK * 64;
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+
+    /* Nothing is a direct out until a bus is switched to one. */
+    push_bus(&f, 1, BM_BUS_CONFIG_BUS);
+    push_bus(&f, 2, BM_BUS_CONFIG_GROUP);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 0) == 0.5f && out_now(&f, 1) == 0.25f);
+    BM_CHECK(out_now(&f, 2) == 0.0f && out_now(&f, 3) == 0.0f);
+
+    /* Bus 2 on outputs 2 and 3; the message reaches the mixer as well. */
+    const unsigned applied = atomic_load(&spy.applied);
+    push_bus_output(&f, 2, true, 2, 3);
+    step(&f, 1);
+    BM_CHECK_EQ_U(atomic_load(&spy.applied), applied + 1);
+    BM_CHECK(out_now(&f, 2) == bus_mark(2, 0) && out_now(&f, 3) == bus_mark(2, 1));
+    BM_CHECK(out_now(&f, 0) == 0.5f && out_now(&f, 1) == 0.25f);
+
+    /* Bus 1 mono on the master's left output: on top of the master.  Its
+     * other side, and an output the card does not have, go nowhere. */
+    push_bus_output(&f, 1, true, 0, BM_NO_INPUT);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 0) == 0.5f + bus_mark(1, 0) && out_now(&f, 1) == 0.25f);
+    push_bus_output(&f, 1, true, 40, 3);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 0) == 0.5f);
+    BM_CHECK(out_now(&f, 3) == bus_mark(2, 1) + bus_mark(1, 1));
+
+    /* Back on the master: the channels are forgotten. */
+    push_bus_output(&f, 2, false, 2, 3);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 2) == 0.0f && out_now(&f, 3) == bus_mark(1, 1));
+    /* A slot that is given up has no direct out, nor has its next bus. */
+    push_bus(&f, 1, 0);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 3) == 0.0f);
+    push_bus(&f, 1, BM_BUS_CONFIG_BUS);
+    step(&f, 1);
+    for (uint32_t c = 2; c < 4; c++) BM_CHECK(out_now(&f, c) == 0.0f);
+
+    /* A new stream starts without any. */
+    push_bus_output(&f, 2, true, 2, 3);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 2) == bus_mark(2, 0));
+    fixture_close(&f);
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 0) == 0.5f && out_now(&f, 2) == 0.0f && out_now(&f, 3) == 0.0f);
     fixture_close(&f);
 }
 
@@ -837,6 +935,45 @@ static uint32_t count_param_events(fixture *f, float *last)
 #define TRK BM_STRIP_TRACK
 #define HAS(slot, param) spy.has[BM_STRIP_TRACK][slot][param]
 #define SEND(bus) (8 + (bus))
+
+BM_TEST(engine_keeps_the_takes_bus_when_it_is_configured_again)
+{
+    fixture f;
+    bm_dummy_options opt = manual_options();
+    BM_REQUIRE(fixture_open(&f, &opt, true));
+    push_track_config(&f, 4, 1, 2, BM_NO_INPUT);
+    push_bus(&f, 3, BM_BUS_CONFIG_BUS);
+    spy.play_length = 100000 * BLOCK;
+    step(&f, 1);
+    push_timed_param(&f, BM_STRIP_BUS, 3, BM_PARAM_GAIN, 0, 0, 1, -10.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_SEND, 3, 0, 1, -11.0f);
+    push_transport(&f, BM_CTL_TRANSPORT_PLAY, 0, 1);
+    step(&f, 1);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 2);
+    BM_CHECK_NEAR(spy.has[BM_STRIP_BUS][3][BM_PARAM_GAIN], -10.0, 0);
+
+    /* The same bus again (another width, another output: bm_app sends its
+     * configuration again): it is still the take's, with the sends to it. */
+    push_bus(&f, 3, BM_BUS_CONFIG_BUS);
+    push_bus_output(&f, 3, true, 0, 1);
+    bm_ctl_msg m = bm_ctl_param(BM_STRIP_BUS, 3, BM_PARAM_GAIN, 0, -1.0f, BM_ORIGIN_UI);
+    push(&f, &m);
+    push_timed_param(&f, BM_STRIP_BUS, 3, BM_PARAM_GAIN, 0, 3 * BLOCK, 1, -20.0f);
+    push_timed_param(&f, TRK, 4, BM_PARAM_SEND, 3, 3 * BLOCK, 1, -21.0f);
+    step(&f, 1);
+    BM_CHECK_NEAR(spy.has[BM_STRIP_BUS][3][BM_PARAM_GAIN], -10.0, 0);   /* held: the hand waits */
+    step(&f, 3);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 2);
+    BM_CHECK_NEAR(spy.has[BM_STRIP_BUS][3][BM_PARAM_GAIN], -20.0, 0);
+    BM_CHECK_NEAR(HAS(4, SEND(3)), -21.0, 0);
+
+    /* Another role in the slot is another strip: not the take's any more. */
+    push_bus(&f, 3, BM_BUS_CONFIG_GROUP);
+    push_timed_param(&f, BM_STRIP_BUS, 3, BM_PARAM_GAIN, 0, 8 * BLOCK, 1, -30.0f);
+    step(&f, 6);
+    BM_CHECK_EQ_U(count_param_events(&f, NULL), 0);
+    fixture_close(&f);
+}
 
 BM_TEST(engine_take_holds_its_parameters_until_the_stop)
 {
@@ -1349,6 +1486,8 @@ BM_TEST_MAIN("engine",
              BM_CASE(engine_prepare_validates),
              BM_CASE(engine_runs_without_modules),
              BM_CASE(engine_routes_sources_and_outputs),
+             BM_CASE(engine_routes_direct_outs),
+             BM_CASE(engine_keeps_the_takes_bus_when_it_is_configured_again),
              BM_CASE(engine_records_armed_tracks_with_automation),
              BM_CASE(engine_plays_take_and_replays_automation),
              BM_CASE(engine_reports_take_frames_of_a_loop),

@@ -25,6 +25,11 @@
  * they are.  Membership is by id, so it does not depend on the display
  * order, and flat: a group is never in a group.  Groups and buses share
  * the BM_MAX_BUSES slots and the id space of the strips.
+ *
+ * Bus width and output.  A bus or group is stereo (the default) or mono
+ * (`channels`), and plays into the master (the default) or straight to
+ * outputs of a sound card, its "direct out" (`output`): then it is not in
+ * the master at all.  docs/ARCHITECTURE.md, section 5.4.
  */
 #ifndef BREADMIX_BM_MODEL_H
 #define BREADMIX_BM_MODEL_H
@@ -42,6 +47,18 @@ typedef struct bm_input_ref {
     uint16_t channel;             /* first channel on that device, from 0; */
                                   /* a stereo track also takes channel + 1 */
 } bm_input_ref;
+
+/*
+ * Where a bus plays.  device "" = into the master.  Otherwise its direct
+ * out: output `channel` of that sound card (a stereo bus also takes
+ * channel + 1).  Only a card whose outputs the engine has open can play
+ * (the clock master); the direct out of any other card is kept and silent.
+ * Zero-filled after the id, so that two of them compare with memcmp.
+ */
+typedef struct bm_output_ref {
+    char     device[BM_ID_LEN];   /* audio device id; "" = the master */
+    uint16_t channel;             /* first output channel on that device, from 0 */
+} bm_output_ref;
 
 /*
  * One insert slot of a strip (docs/ARCHITECTURE.md, section 12): the effect
@@ -101,9 +118,11 @@ typedef struct bm_bus_model {
     uint32_t id;
     uint16_t slot;
     uint8_t  role;                /* bm_bus_role; fixed when it is added */
+    uint8_t  channels;            /* 1 or 2 (the default) */
     char     name[BM_NAME_LEN];
+    bm_output_ref output;         /* the master, or its direct out */
     float    gain_db;
-    float    pan;                 /* balance */
+    float    pan;                 /* balance; of a mono bus its pan */
     bool     mute;
     bool     solo;
     bm_fx_slot_model inserts[BM_INLINE_INSERTS];
@@ -193,10 +212,21 @@ void bm_model_init(bm_model *m);
 int bm_model_add_track(bm_model *m, const char *name, uint8_t channels,
                        const bm_input_ref *input);
 
-/* Appends a bus (every insert slot empty); returns its index or
- * BM_ERR_FULL.  The matching send of every track is reset to "off,
- * post-fader". */
+/* Appends a bus (stereo, into the master, every insert slot empty); returns
+ * its index or BM_ERR_FULL.  The matching send of every track is reset to
+ * "off, post-fader". */
 int bm_model_add_bus(bm_model *m, const char *name);
+
+/* Whether the bus plays to a direct out instead of the master. */
+static inline bool bm_bus_is_direct(const bm_bus_model *b)
+{
+    return b->output.device[0] != '\0';
+}
+
+/* An output reference from its parts, zero-filled (see bm_output_ref).
+ * NULL or "" = the master (the channel is then 0).  False when the id does
+ * not fit. */
+bool bm_output_ref_set(bm_output_ref *out, const char *device, uint16_t channel);
 
 /* Removes a strip, keeping the order of the others, and drops the MIDI
  * mappings that pointed at it.  BM_ERR_NOT_FOUND for an unknown id.  A

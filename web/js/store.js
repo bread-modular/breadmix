@@ -205,8 +205,20 @@ export class Store {
     return this.state?.engine?.master?.device ?? "";
   }
 
-  // Audio cards that can play the master output: [{ device, name, channels, busy, open, missing }]
+  // Where a bus's direct out can play: [{ device, name, channels, open }], the cards the engine plays
+  // on (the clock master).  With the engine stopped: the card of the settings, if it is known.
   outputs() {
+    const e = this.state?.engine;
+    if (!e) return [];
+    const outs = e.outs ?? [];
+    if (outs.length || e.running) return outs.map((o) => ({ ...o, open: true }));
+    if (!e.master.device) return [];
+    const dev = this.devices.audio.find((k) => k.id === e.master.device);
+    return dev?.out ? [{ device: dev.id, name: dev.name, channels: dev.out, open: false }] : [];
+  }
+
+  // Audio cards that can play the master output: [{ device, name, channels, busy, open, missing }]
+  masterOutputs() {
     const e = this.state?.engine;
     if (!e) return [];
     const cur = this.masterDevice(), list = [];
@@ -218,7 +230,7 @@ export class Store {
     }
     if (cur && !list.some((x) => x.device === cur)) {
       const known = this.devices.audio.find((d) => d.id === cur);
-      const name = e.inputs.find((i) => i.device === cur)?.name ?? known?.name ?? cur;
+      const name = e.outs?.find((o) => o.device === cur)?.name ?? e.inputs.find((i) => i.device === cur)?.name ?? known?.name ?? cur;
       const channels = e.running ? (e.outputs || 0) : 0;
       list.push({ device: cur, name, channels, busy: !!known?.busy, open: e.running, missing: !e.running || !channels });
     }

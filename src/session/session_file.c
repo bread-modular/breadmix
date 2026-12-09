@@ -437,6 +437,20 @@ static bool read_buses(reader *r, const bm_json *v)
                                (unsigned)id);
             b->role = (uint8_t)br;
         }
+        /* absent: stereo, into the master (format 1 before widths) */
+        uint32_t channels = 2;
+        if (!read_uint(r, bv, "channels", 1, 2, &channels)) return false;
+        b->channels = (uint8_t)channels;
+        const bm_json *ov = bm_json_get(bv, "output");
+        if (ov) {
+            uint32_t channel = 0;
+            char device[BM_ID_LEN] = "";
+            if (!want(r, ov, BM_JSON_OBJECT, "\"output\"") ||
+                !read_device_id(r, ov, "device", device) ||
+                !read_uint(r, ov, "channel", 0, 0xFFFE, &channel))
+                return false;
+            bm_output_ref_set(&b->output, device, (uint16_t)channel);
+        }
         if (!read_name(r, bv, b->name) || !read_level(r, bv, "gain", BM_PARAM_GAIN, &b->gain_db) ||
             !read_level(r, bv, "pan", BM_PARAM_PAN, &b->pan) ||
             !read_bool(r, bv, "mute", &b->mute) || !read_bool(r, bv, "solo", &b->solo) ||
