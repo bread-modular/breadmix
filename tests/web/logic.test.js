@@ -561,3 +561,80 @@ test("global history: the mock retains exactly 500 accepted edits", async () => 
     assert.equal(a.store.history.canRedo, true);
   } finally { a.client.stop(); server.destroy(); }
 });
+
+test("store output helpers: device list, channel changes and switching cards", () => {
+  const s = new Store();
+  s.apply({
+    op: "devices",
+    audio: [
+      { id: "dev:a", name: "Card A", in: 18, out: 20, default: true, busy: false },
+      { id: "dev:b", name: "Card B", in: 8, out: 8, default: false, busy: false },
+      { id: "dev:mic", name: "USB Mic", in: 2, out: 0, default: false, busy: false },
+      { id: "dev:spk", name: "Speakers", in: 0, out: 2, default: false, busy: false },
+      { id: "dev:busy", name: "HDMI", in: 0, out: 2, default: false, busy: true },
+    ],
+    midi: [],
+  });
+  s.apply({
+    op: "state", rev: 1,
+    session: { open: false, name: "", dir: "", root: "/" },
+    engine: {
+      running: true, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
+      master: { device: "", in_channels: 0 },
+      extra: [{ device: "dev:b", in_channels: 4 }],
+      out: [0, 1],
+      inputs: [{ device: "dev:a", name: "Card A", channels: 18, latency: 256 }, { device: "dev:b", name: "Card B", channels: 4, latency: 612 }],
+      outputs: 20,
+    },
+    tracks: [], buses: [], master: { gain: 0, mute: false, inserts: [] },
+  });
+
+  assert.equal(s.masterDevice(), "dev:a");
+  assert.deepEqual(s.outputs().map((o) => [o.device, o.channels, o.open, o.busy, o.missing]), [
+    ["dev:a", 20, true, false, false],
+    ["dev:b", 8, true, false, false],
+    ["dev:spk", 2, false, false, false],
+    ["dev:busy", 2, false, true, false],
+  ], "capture-only mic excluded; all output-capable cards listed");
+
+  assert.equal(s.outputSettings("dev:a", 0, 1), null, "no-op returns null");
+  assert.deepEqual(s.outputSettings("dev:a", 2, 3), { out: [2, 3] }, "same card only sends out");
+  assert.deepEqual(s.outputSettings("dev:b", 4, 5), {
+    master: { device: "dev:b", in_channels: 4 },
+    extra: [{ device: "dev:a", in_channels: 0 }],
+    out: [4, 5],
+  }, "promoting an extra card keeps its in_channels and keeps old master as input");
+  assert.deepEqual(s.outputSettings("dev:spk", 0, 1), {
+    master: { device: "dev:spk", in_channels: 0 },
+    extra: [{ device: "dev:b", in_channels: 4 }, { device: "dev:a", in_channels: 0 }],
+    out: [0, 1],
+  }, "switching to an unused output-only card keeps existing inputs");
+
+  // Switching away from an output-only master does not add it to extra.
+  s.state.engine.master = { device: "dev:spk", in_channels: 0 };
+  s.state.engine.extra = [{ device: "dev:b", in_channels: 4 }];
+  assert.deepEqual(s.outputSettings("dev:a", 0, 1), {
+    master: { device: "dev:a", in_channels: 0 },
+    extra: [{ device: "dev:b", in_channels: 4 }],
+    out: [0, 1],
+  });
+
+  // Switching away from a virtual CoreAudio default pair does not push the pair into extra.
+  s.devices.audio.unshift({ id: "coreaudio-pair:abc", name: "Default input + output", in: 1, out: 2, default: true, busy: false });
+  s.state.engine.master = { device: "", in_channels: 0 };
+  s.state.engine.extra = [];
+  assert.equal(s.masterDevice(), "coreaudio-pair:abc");
+  assert.deepEqual(s.outputSettings("dev:b", 0, 1), {
+    master: { device: "dev:b", in_channels: 0 },
+    extra: [],
+    out: [0, 1],
+  });
+
+  // A disconnected master card still appears as missing.
+  s.state.engine.running = false;
+  s.state.engine.outputs = 0;
+  s.state.engine.master = { device: "dev:gone", in_channels: 0 };
+  assert.deepEqual(s.outputs().find((o) => o.device === "dev:gone"), {
+    device: "dev:gone", name: "dev:gone", channels: 0, busy: false, open: false, missing: true,
+  });
+});

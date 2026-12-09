@@ -200,7 +200,13 @@ class Strip {
       this.inputBtn.append(this.subNode);
       this.root.append(this.inputBtn);
       this.#headerDrag();
-    } else if (kind === "bus") { this.head.append(this.subNode); } else { this.subNode.textContent = "out"; this.head.append(this.subNode); }
+    } else if (kind === "bus") {
+      this.head.append(this.subNode);
+    } else {
+      this.outputBtn = btn("sinput soutput", "", () => this.#outputMenu());
+      this.outputBtn.append(this.subNode);
+      this.root.append(this.outputBtn);
+    }
 
     // switches
     const row = el("div", "mbtns");
@@ -273,10 +279,18 @@ class Strip {
       this.#updateSends(m, state);
     } else if (this.group) setTitle(this.head, `${m.name}: click to rename, choose its tracks or ungroup`);
     else if (this.kind === "bus") setText(this.subNode, `send ${busLetter(sendBuses(state).indexOf(m))}`);
-    else {
-      const [l, r] = state.engine.out;
-      setText(this.subNode, `out ${l + 1}+${r + 1}`);
-    }
+    else this.#updateOutput(state);
+  }
+
+  #updateOutput(state) {
+    const e = state.engine, [l, r] = e.out, ch = `${l + 1}+${r + 1}`;
+    const id = this.app.store.masterDevice(), dev = this.app.store.outputs().find((o) => o.device === id);
+    const name = dev?.name ?? this.app.store.devices.audio.find((d) => d.id === id)?.name ?? id;
+    const missing = !dev || dev.missing || Math.max(l, r) >= dev.channels;
+    setText(this.subNode, name ? `${ch} ${name}` : `out ${ch}`);
+    this.outputBtn.classList.toggle("missing", !!missing);
+    setTitle(this.outputBtn, `Output L ${l + 1}, R ${r + 1}${name ? ` of ${name}` : ""}${missing ? ": not available now" : ""}`);
+    this.refreshOutput?.();
   }
 
   #updateInput(m) {
@@ -475,5 +489,57 @@ class Strip {
       const ok = btn("btn primary", "Set", () => send(chan.value === "" ? m.input : { device, channel: Number(chan.value) }));
       box.append(el("div", "dbtns", btn("btn", "No input", () => send({ device: "", channel: 0 })), ok));
     }, "form");
+  }
+
+  #outputMenu() {
+    const { store } = this.app;
+    if (store.transport.state !== "stopped") { toast("Stop the transport before changing the output", "warning"); return; }
+    const e = store.state.engine, curMaster = store.masterDevice();
+    let device = curMaster || store.outputs()[0]?.device || "";
+    popover(this.outputBtn, (box) => {
+      box.append(el("div", "mhead", "Master: output"));
+      const dev = el("select", "vsel"), outL = el("select", "vsel"), outR = el("select", "vsel");
+      dev.setAttribute("aria-label", "Output card");
+      outL.setAttribute("aria-label", "Left output");
+      outR.setAttribute("aria-label", "Right output");
+      const ok = btn("btn primary", "Set", () => {
+        if (outL.value === "" || outR.value === "") return;
+        const patch = store.outputSettings(device, Number(outL.value), Number(outR.value));
+        closePopover();
+        if (patch) this.#run("engine.set", patch, "Output");
+      });
+      const fillChannels = (reset) => {
+        const info = store.outputs().find((o) => o.device === device), n = info?.channels ?? 0;
+        const list = Array.from({ length: n }, (_, i) => [i, `Output ${i + 1}`]);
+        const opts = list.length ? list : [["", "–"]];
+        const wantL = !reset && outL.value !== "" && Number(outL.value) < n ? Number(outL.value)
+          : device === curMaster && e.out[0] < n ? e.out[0] : 0;
+        const wantR = !reset && outR.value !== "" && Number(outR.value) < n ? Number(outR.value)
+          : device === curMaster && e.out[1] < n ? e.out[1] : Math.min(1, n - 1);
+        fillSelect(outL, opts, n ? wantL : "");
+        fillSelect(outR, opts, n ? wantR : "");
+        ok.disabled = !n;
+      };
+      const fillDevices = (reset) => {
+        const outputs = store.outputs();
+        const options = outputs.map((o) => [o.device, o.missing ? `${o.name} (not available)` : o.busy && !o.open ? `${o.name} (in use)` : o.name]);
+        if (device && !outputs.some((o) => o.device === device)) options.push([device, `${device} (not available)`]);
+        if (!device && outputs.length) device = outputs[0].device;
+        fillSelect(dev, options.length ? options : [["", "no output card found"]], device);
+        fillChannels(reset);
+      };
+      dev.addEventListener("change", () => { device = dev.value; fillChannels(true); });
+      fillDevices(true);
+      box.append(el("label", "fld", "Card", dev), el("label", "fld", "Left", outL), el("label", "fld", "Right", outR));
+      box.append(el("div", "hint", e.running
+        ? "Applying restarts the audio engine."
+        : "The engine is stopped: these are the cards of the settings."));
+      box.append(el("div", "dbtns", btn("btn", "Cancel", () => closePopover()), ok));
+      this.refreshOutput = () => {
+        if (!box.isConnected) { this.refreshOutput = null; return; }
+        fillDevices(false);
+      };
+    }, "form");
+    if (this.app.client?.link === "synced") this.app.client.call("devices.get").catch(() => {});
   }
 }

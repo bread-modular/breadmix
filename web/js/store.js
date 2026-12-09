@@ -198,4 +198,51 @@ export class Store {
     }
     return list;
   }
+
+  // Resolved device id of the current master output card ("" -> backend default).
+  masterDevice() {
+    const e = this.state?.engine;
+    if (!e) return "";
+    if (e.master.device) return e.master.device;
+    return this.devices.audio.find((k) => k.default)?.id ?? e.inputs[0]?.device ?? "";
+  }
+
+  // Audio cards that can play the master output: [{ device, name, channels, busy, open, missing }]
+  outputs() {
+    const e = this.state?.engine;
+    if (!e) return [];
+    const cur = this.masterDevice(), list = [];
+    for (const d of this.devices.audio) {
+      if (!(d.out > 0)) continue;
+      const open = e.running && (d.id === cur || e.inputs.some((i) => i.device === d.id));
+      const channels = d.id === cur && e.running && e.outputs > 0 ? e.outputs : d.out;
+      list.push({ device: d.id, name: d.name, channels, busy: !!d.busy, open, missing: false });
+    }
+    if (cur && !list.some((x) => x.device === cur)) {
+      const known = this.devices.audio.find((d) => d.id === cur);
+      const name = e.inputs.find((i) => i.device === cur)?.name ?? known?.name ?? cur;
+      const channels = e.running ? (e.outputs || 0) : 0;
+      list.push({ device: cur, name, channels, busy: !!known?.busy, open: e.running, missing: !e.running || !channels });
+    }
+    return list;
+  }
+
+  // `engine.set` payload for choosing a master output card and left/right channels, or null if unchanged.
+  outputSettings(device, left, right) {
+    const e = this.state?.engine;
+    if (!e) return null;
+    const cur = this.masterDevice(), out = [left, right];
+    if (!device || device === cur) {
+      return e.out[0] === left && e.out[1] === right ? null : { out };
+    }
+    const was = e.extra.find((x) => x.device === device);
+    const extra = e.extra.filter((x) => x.device !== device).map((x) => ({ device: x.device, in_channels: x.in_channels ?? 0 }));
+    const master = { device, in_channels: was?.in_channels ?? 0 };
+    const oldDev = this.devices.audio.find((x) => x.id === cur);
+    const maxExtra = (this.limits.devices ?? 8) - 1;
+    if (cur && !cur.startsWith("coreaudio-pair:") && oldDev?.in && !extra.some((x) => x.device === cur) && extra.length < maxExtra) {
+      extra.push({ device: cur, in_channels: e.master.in_channels ?? 0 });
+    }
+    return { master, extra, out };
+  }
 }
