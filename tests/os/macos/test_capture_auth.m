@@ -46,6 +46,33 @@ BM_TEST(foreground_consent)
     BM_CHECK_EQ_I(capture_preflight(AVAuthorizationStatusNotDetermined, foreground, refuse, 0), BM_ERR_ACCESS);
 }
 
+BM_TEST(prompt_contexts)
+{
+    @autoreleasepool {
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        NSString *app = [root stringByAppendingPathComponent:@"Moved BreadMix.app"];
+        NSString *contents = [app stringByAppendingPathComponent:@"Contents"];
+        NSString *bin = [contents stringByAppendingPathComponent:@"MacOS"];
+        NSString *launcher = [bin stringByAppendingPathComponent:@"BreadMix"];
+        NSString *daemon = [bin stringByAppendingPathComponent:@"breadmixd"];
+        BM_REQUIRE([fm createDirectoryAtPath:bin withIntermediateDirectories:YES attributes:nil error:NULL]);
+        NSDictionary *plist = @{@"CFBundleIdentifier": @"org.breadmix.desktop", @"CFBundleExecutable": @"BreadMix",
+                                @"CFBundlePackageType": @"APPL"};
+        BM_CHECK([plist writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"] atomically:YES]);
+        BM_CHECK([fm createFileAtPath:launcher contents:[NSData data] attributes:nil]);
+        BM_CHECK(capture_prompt_allowed(true, false, false, daemon, launcher));
+        BM_CHECK(capture_prompt_allowed(true, false, true, nil, nil));
+        BM_CHECK(!capture_prompt_allowed(false, false, true, nil, nil));
+        BM_CHECK(!capture_prompt_allowed(false, false, false, daemon, launcher));
+        BM_CHECK(!capture_prompt_allowed(true, true, false, daemon, launcher));
+        BM_CHECK(!capture_prompt_allowed(true, false, false, daemon, @"/bin/sh"));
+        BM_CHECK(!capture_prompt_allowed(true, false, false, @"/tmp/breadmixd", launcher));
+        BM_CHECK(!capture_prompt_allowed(true, false, false, nil, nil));
+        BM_CHECK([fm removeItemAtPath:root error:NULL]);
+    }
+}
+
 BM_TEST(timeout_with_late_reply)
 {
     BM_CHECK_EQ_I(capture_preflight(AVAuthorizationStatusNotDetermined, foreground, delay, 0), BM_ERR_TIMEOUT);
@@ -56,4 +83,4 @@ BM_TEST(timeout_with_late_reply)
 
 BM_TEST_MAIN("capture_auth", BM_CASE(determined_does_not_request),
              BM_CASE(undetermined_background_does_not_request), BM_CASE(foreground_consent),
-             BM_CASE(timeout_with_late_reply))
+             BM_CASE(prompt_contexts), BM_CASE(timeout_with_late_reply))

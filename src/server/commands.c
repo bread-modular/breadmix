@@ -208,9 +208,16 @@ static int explain_device(cmd *k, int rc)
         return explain(k, rc, "another program is using the sound card. If it is the desktop's "
                               "sound server (PipeWire), stop what plays there or set the card's "
                               "profile to Off in its mixer");
-    case BM_ERR_ACCESS:
-        return explain(k, rc, "no permission to open the sound card (on Linux the user has to be "
-                              "in the group audio, or logged in at the machine itself)");
+    case BM_ERR_ACCESS: {
+        const char *native = bm_audio_backend_native_name();
+        if (!strcmp(native, "coreaudio"))
+            return explain(k, rc, "macOS microphone access is required. Allow BreadMix (or its terminal app) "
+                                  "in System Settings > Privacy & Security > Microphone, then retry");
+        if (!strcmp(native, "alsa"))
+            return explain(k, rc, "no permission to open the sound card (the user has to be in the group "
+                                  "audio, or logged in at the machine itself)");
+        return explain(k, rc, "no permission to open the sound card");
+    }
     case BM_ERR_NOT_FOUND:
         return explain(k, rc, "a sound card of the settings is not there");
     case BM_ERR_UNSUPPORTED:

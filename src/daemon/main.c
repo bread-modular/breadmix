@@ -43,6 +43,7 @@ typedef struct options {
     const char *bind_ip;       /* the address to listen on */
     const char *midi_file;     /* dummy backend: bytes appended to it are MIDI input */
     bool        server;
+    bool        print_ready;
     bool        exercise;
     bool        verbose;
     bool        quiet;
@@ -71,6 +72,7 @@ static void usage(FILE *f)
         "  --bind IP          address to listen on; 0.0.0.0 = every one, so that other\n"
         "                     machines can open the page, WITHOUT a password  (default: 127.0.0.1)\n"
         "  --no-server        do not start the web server\n"
+        "  --print-ready      write ready PORT to stdout once the web server is listening\n"
         "  --web DIR          directory with the web UI          (default: web)\n"
         "  --sessions DIR     where sessions are kept            (default: the folder chosen\n"
         "                     in the page, else ~/BreadMix)\n"
@@ -115,6 +117,7 @@ static int parse_args(int argc, char **argv, options *o)
         if (!strcmp(a, "--help") || !strcmp(a, "-h")) { usage(stdout); return 1; }
         else if (!strcmp(a, "--version")) { puts("breadmixd " BM_VERSION_STRING); return 1; }
         else if (!strcmp(a, "--no-server")) o->server = false;
+        else if (!strcmp(a, "--print-ready")) o->print_ready = true;
         else if (!strcmp(a, "--exercise")) o->exercise = true;
         else if (!strcmp(a, "--verbose")) o->verbose = true;
         else if (!strcmp(a, "--quiet")) o->quiet = true;
@@ -395,7 +398,12 @@ int main(int argc, char **argv)
         server = bm_server_create(&sc);
         rc = server ? bm_server_start(server) : BM_ERR_NOMEM;
         if (rc == BM_OK) {
-            log_addresses(o.bind_ip, (unsigned)bm_server_port(server));
+            unsigned port = bm_server_port(server);
+            log_addresses(o.bind_ip, port);
+            if (o.print_ready) {
+                printf("ready %u\n", port);
+                fflush(stdout);
+            }
         } else {
             bm_log(BM_LOG_ERROR, "cannot start the web server on %s port %u: %s", o.bind_ip,
                    o.port, bm_strerror(rc));

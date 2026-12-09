@@ -2,6 +2,7 @@
 # The upstream LAME configure step runs offline from the checked-in archive.
 #
 #   make            build build/libbreadmix.a, build/breadmixd and the tests
+#   make build      build the macOS menu bar app in build/BreadMix.app
 #   make dist       build a relocatable tarball in build/dist/
 #   make check      after a fix: lint, the smoke suite (seconds) and the tests
 #                   of what changed in the working tree (docs/TESTING.md).
@@ -129,6 +130,23 @@ $(LAME_LIB): $(LAME_INPUTS)
 
 $(BUILD)/obj/src/export/export_mp3.o: $(LAME_LIB)
 $(BUILD)/obj/src/export/export_mp3.o: BACKEND_FLAGS += -I$(LAME_HEADER)
+
+# Keep the desktop build separate so a normal CLI build cannot accidentally
+# supply binaries compiled for a different macOS deployment target.
+.PHONY: build test-macos-app
+ifeq ($(UNAME_S),Darwin)
+MACOS_APP_MIN := 13.0
+MACOS_APP_NATIVE := $(BUILD)/macos-native
+MACOS_SIGN_IDENTITY ?= -
+build:
+	+MACOSX_DEPLOYMENT_TARGET=$(MACOS_APP_MIN) $(MAKE) BUILD="$(MACOS_APP_NATIVE)" SAN= "$(MACOS_APP_NATIVE)/breadmixd"
+	sh tools/build/macos-app.sh "$(BUILD)" "$(MACOS_APP_NATIVE)" "$(MACOS_APP_MIN)" "$(MACOS_SIGN_IDENTITY)"
+test-macos-app: build
+	sh tools/test/macos-app.sh "$(BUILD)"
+else
+build test-macos-app:
+	@echo 'make build creates the macOS app and must run on macOS; use make or make dist here.' >&2; exit 1
+endif
 
 DIST_NAME := breadmix-$(UNAME_S)-$(shell uname -m)
 dist: $(DAEMON) $(LAME_LIB)

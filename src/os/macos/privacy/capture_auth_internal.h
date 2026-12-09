@@ -4,7 +4,36 @@
 #include "breadmix/bm_util.h"
 
 #import <AVFoundation/AVCaptureDevice.h>
+#import <Foundation/Foundation.h>
 #include <dispatch/dispatch.h>
+
+/* Use the executable paths of the live processes, not a launch argument or
+ * an inherited environment variable. The .app may have been moved/renamed. */
+static inline bool capture_desktop_parent(NSString *helper, NSString *parent)
+{
+    NSString *directory = parent.stringByDeletingLastPathComponent;
+    NSString *contents = directory.stringByDeletingLastPathComponent;
+    if (![parent.lastPathComponent isEqualToString:@"BreadMix"] ||
+        ![directory.lastPathComponent isEqualToString:@"MacOS"] ||
+        ![contents.lastPathComponent isEqualToString:@"Contents"] ||
+        ![helper isEqualToString:[directory stringByAppendingPathComponent:@"breadmixd"]])
+        return false;
+    /* NSBundle can return the helper's embedded Info.plist for the outer
+     * bundle path. Read the parent app's own metadata from disk instead. */
+    if (@available(macOS 10.13, *)) {
+        NSURL *url = [NSURL fileURLWithPath:[contents stringByAppendingPathComponent:@"Info.plist"]];
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:url error:NULL];
+        return [@"org.breadmix.desktop" isEqual:info[@"CFBundleIdentifier"]] &&
+               [@"BreadMix" isEqual:info[@"CFBundleExecutable"]];
+    }
+    return false; /* The desktop app itself requires macOS 13. */
+}
+
+static inline bool capture_prompt_allowed(bool local_graphical, bool root, bool foreground_tty,
+                                          NSString *helper, NSString *parent)
+{
+    return local_graphical && !root && (foreground_tty || capture_desktop_parent(helper, parent));
+}
 
 /* Private policy and wait, shared with the prompt-free test. */
 static inline int capture_preflight(AVAuthorizationStatus status, int (*check_prompt)(void),
