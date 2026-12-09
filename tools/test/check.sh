@@ -237,6 +237,11 @@ route_path() {
         module "$p" playback bm_playback.h -- 'test_playback*' ;;
     src/transport/*|include/breadmix/bm_transport.h|include/breadmix/bm_source_fade.h)
         module "$p" transport bm_transport.h bm_source_fade.h -- 'test_transport*' 'test_source_fade*' ;;
+    src/os/macos/desktop/*|tests/os/macos/desktop/*|tools/build/macos-app.sh|tools/build/macos-icons.swift)
+        case "$HOST_OS" in
+        Darwin) route "$p" "macOS desktop bundle: also run make test-macos-app" ;;
+        *) route "$p" "macOS desktop bundle: not built here" ;;
+        esac ;;
     src/os/linux/audio/*|src/os/linux/midi/*|src/os/macos/audio/*|src/os/macos/midi/*|src/os/macos/privacy/*)
         case "$HOST_OS:$p" in
         Linux:src/os/linux/audio/*)

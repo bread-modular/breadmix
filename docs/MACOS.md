@@ -1,9 +1,61 @@
 # Running BreadMix on macOS
 
-## Build and start
+## Menu bar app
 
-Install Apple's Command Line Tools for Clang and `make` (`xcode-select --install`
-if needed). [source](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)
+Install Apple's Command Line Tools (`xcode-select --install` if needed).
+[source](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)
+
+```sh
+make build
+open build/BreadMix.app
+```
+
+The app opens in the menu bar without a Dock icon. Click the loaf icon and
+choose **Start** to launch the BreadMix engine with CoreAudio. Once it is
+running, choose **Open UI** to open `http://127.0.0.1:8686/` in the default
+browser. **Stop** shuts down the engine without quitting the menu bar app;
+**Quit BreadMix** does both. Closing the browser does not stop the engine.
+
+The desktop app only listens on this Mac. If port 8686 is already in use
+(for example, by `make run`), stop that server before starting from the menu.
+**Show Engine Log** reveals the most recent run's log. The app writes its
+log and folder preference under `~/Library/Application Support/BreadMix/`,
+not into the bundle. Sessions still default to `~/BreadMix` and can be moved
+from the web UI.
+
+### Distribute the app
+
+The entire `BreadMix.app` can be moved; it contains `breadmixd`, its LAME
+encoder, both icons, and the web files. The build targets macOS 13 or later and
+uses the build Mac's architecture. `make test-macos-app` verifies a relocated
+copy and exercises Start, Stop, and restart with the dummy audio backend.
+
+The default signature is ad-hoc for local testing. For distribution, build
+with a Developer ID Application identity, then notarize and staple the app.
+[source](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+With notarization credentials already stored in a keychain profile:
+
+```sh
+make build MACOS_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)'
+ditto -c -k --keepParent build/BreadMix.app build/BreadMix-notary.zip
+xcrun notarytool submit build/BreadMix-notary.zip --keychain-profile 'YOUR_PROFILE' --wait
+# Once the submission is Accepted:
+xcrun stapler staple build/BreadMix.app
+ditto -c -k --keepParent build/BreadMix.app build/BreadMix-macOS-$(uname -m).zip
+```
+
+Before shipping, open the signed build from Finder on a fresh test account.
+Start with an input route and check that **Allow** enables capture. On a
+separate fresh account, check that **Don’t Allow** still leaves **Open UI**
+usable.
+
+The LAME source, license and rebuild script are in
+`Contents/Resources/third_party/lame/`. To test a compatible replacement,
+replace `Contents/Frameworks/libbreadmix-lame.0.dylib` in a local copy and
+re-sign the nested library, helper and bundle ad-hoc (the Developer ID
+signature and notarization do not carry over to a modified bundle).
+
+## Command-line build and run
 
 MP3 export uses the bundled LAME library. `make` builds it offline and
 `make dist` packages its dylib and source. Keep the `lib/` directory beside
@@ -38,17 +90,20 @@ Running `build/breadmixd` directly without `--backend` uses the dummy backend
 
 ## Microphone permission and privacy
 
-The daemon, not the browser, requests macOS microphone access when you start
-an audio route with inputs. Listing devices does not request access. For a
-first-time prompt, launch from a local foreground terminal on the Mac desktop,
-not via SSH, `sudo`, or a background job. The daemon waits up to 30 seconds
-for consent. If it times out, respond to the prompt and retry the route.
+BreadMix, not the browser, requests macOS microphone access when you start
+an audio route with inputs. Listing devices does not request access. For the
+menu bar app, start BreadMix from its menu on the Mac desktop. For command-line
+use, start it in a local foreground terminal, not via SSH, `sudo`, or a
+background job. BreadMix waits up to 30 seconds for consent. If it times out,
+respond to the prompt and retry the route. If you deny consent, **Open UI**
+still works, but routes that need microphone access won't start.
 
-If capture was denied, check **System Settings → Privacy & Security →
-Microphone** for BreadMix or the terminal app that launched it. Allow access
-only if you want to use the input, then restart the daemon or retry the route.
-You can revoke access in the same settings. Browser microphone permission does
-not grant the daemon access. [source](https://support.apple.com/guide/mac-help/control-access-to-the-microphone-on-mac-mchla1b1e1fe/mac)
+A device can appear in the **Audio** tab before BreadMix has microphone
+permission. If capture was denied, check **System Settings → Privacy &
+Security → Microphone** for BreadMix or the terminal app that launched it.
+Allow access only if you want to use the input, then restart the daemon or
+retry the route. You can revoke access in the same settings. Browser microphone
+permission does not grant the daemon access. [source](https://support.apple.com/guide/mac-help/control-access-to-the-microphone-on-mac-mchla1b1e1fe/mac)
 
 ## Choose input and output
 
