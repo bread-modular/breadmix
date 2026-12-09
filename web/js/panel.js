@@ -362,8 +362,12 @@ export class Panel {
       const was = s.extra.find((x) => x.device === id);
       s.extra = s.extra.filter((x) => x.device !== id);
       s.master = { device: id, in_channels: was?.in_channels ?? 0 };
-      if (old.device && this.app.store.devices.audio.find((x) => x.id === old.device)?.in) s.extra.push(old);       // the old master goes on as an input
-      s.out = [0, 1];
+      const maxExtra = (this.app.store.limits.devices ?? 8) - 1;
+      if (old.device && !old.device.startsWith("coreaudio-pair:") && this.app.store.devices.audio.find((x) => x.id === old.device)?.in
+          && !s.extra.some((x) => x.device === old.device) && s.extra.length < maxExtra)
+        s.extra.push(old);       // the old master goes on as an input
+      const n = this.app.store.devices.audio.find((x) => x.id === id)?.out ?? 2;
+      s.out = [0, n > 1 ? 1 : 0];
     } else {
       s.extra = s.extra.filter((x) => x.device !== id);
       if (role === "input") s.extra.push({ device: id, in_channels: 0 });

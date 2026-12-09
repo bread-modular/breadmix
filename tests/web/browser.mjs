@@ -184,6 +184,36 @@ try {
     await f.click("dialog .btn.active");
     await f.until(`document.querySelectorAll("#tracks .strip").length === 8`);
   });
+  await step("master: output card and left/right channels from the mixer strip", async () => {
+    await shows(`document.querySelector("#master .soutput .ssub").textContent`, "1+2 Scarlett 18i20 USB", "initial master output");
+    await f.click("#master .soutput");
+    await f.until(`document.querySelectorAll(".popover select").length === 3`, "output card, left and right selects");
+    is(await f.eval(`[...document.querySelectorAll(".popover select")[0].options].map((o) => o.value)`), ["mock:Scarlett18i20:0", "mock:UMC1820:0", "mock:PCH:0"], "every output card is offered");
+    await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[1].value = "2"; s[2].value = "3"; })()`);
+    await f.shot(join(shots, "output-menu.png"));
+    await f.click(".popover .btn.primary");
+    await f.until(`JSON.stringify(breadmix.mock.state.engine.out) === "[2,3]"`, "left and right channels updated");
+    await shows(`document.querySelector("#master .soutput .ssub").textContent`, "3+4 Scarlett 18i20 USB", "subtitle after channel change");
+    // switch to another audio card with arbitrary left and right channels
+    await f.click("#master .soutput");
+    await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[0].value = "mock:UMC1820:0"; s[0].dispatchEvent(new Event("change")); s[1].value = "5"; s[2].value = "4"; })()`);
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.engine.master.device === "mock:UMC1820:0" && JSON.stringify(breadmix.mock.state.engine.out) === "[5,4]"`, "switched output card and channels");
+    is(await daemon("engine.extra.map((x) => x.device)"), ["mock:Scarlett18i20:0"], "previous master kept as input");
+    await shows(`document.querySelector("#master .soutput .ssub").textContent`, "6+5 UMC1820", "subtitle after card switch");
+    // refusing a busy card keeps the current output
+    await f.click("#master .soutput");
+    await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[0].value = "mock:PCH:0"; s[0].dispatchEvent(new Event("change")); })()`);
+    await f.click(".popover .btn.primary");
+    await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("in use by another program"))`, "busy output card rejected");
+    is(await daemon("engine.master.device"), "mock:UMC1820:0", "previous output kept after error");
+    // restore default card and 1+2 for the rest of the suite
+    await f.click("#master .soutput");
+    await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[0].value = "mock:Scarlett18i20:0"; s[0].dispatchEvent(new Event("change")); })()`);
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.engine.master.device === "mock:Scarlett18i20:0" && JSON.stringify(breadmix.mock.state.engine.out) === "[0,1]"`, "restored default output");
+    await shows(`document.querySelector("#master .soutput .ssub").textContent`, "1+2 Scarlett 18i20 USB", "restored subtitle");
+  });
   await step("buses: adding one adds a send to every track", async () => {
     await f.click("#addBus");
     await f.until(`document.querySelectorAll("#buses .strip").length === 3 && document.querySelectorAll("#tracks .strip:first-of-type .send").length === 3`);
