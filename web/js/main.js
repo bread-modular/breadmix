@@ -162,7 +162,7 @@ document.addEventListener("keydown", (e) => {
       !e.target.closest?.("input, select, textarea, dialog, .popover") && !document.querySelector("dialog[open]")) {
     if (app.store.midi.learn) app.learn.cancel(); else if (app.learn.mode) app.learn.setMode(false);
     else if (document.body.classList.contains("drawer") && app.panel.isOpen) app.panel.open(false);
-    else if (app.fx.isOpen && (app.views.current === "mixer" || app.arrange.sel.empty)) app.fx.escape(e);   // in the arrangement after its selection
+    else if (app.fx.isOpen && app.views.current === "mixer") app.fx.escape(e);
   }
   // T: LIVE / TAKE.  Tab (or V) switches between the mixer and the arrangement in a take and while recording;
   // in LIVE, which is the mixer only, Tab does nothing.  In a field, a dialog or a menu Tab stays the way from
@@ -254,7 +254,7 @@ function onMessage(r, m) {
       const only = shape === shapeSeen && inserts !== insertsSeen && mixer.strips.size > 0;
       shapeSeen = shape;
       insertsSeen = inserts;
-      if (only) { mixer.inserts(); app.fx.update(); arrange.inserts(); break; }
+      if (only) { mixer.inserts(); app.fx.update(); break; }
       mixer.update(m);
       app.fx.update();
       arrange.update(m);

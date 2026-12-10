@@ -14,6 +14,7 @@ export class Mixer {
     this.strips = new Map();                     // "track:3" -> Strip
     this.order = { tracks: [], buses: [], groups: [], meters: [] };
     this.lastFrame = 0;
+    this.minHeight = 0;
     this.root = $("mixer");
     this.tracks = $("tracks");
     this.buses = $("buses");
@@ -22,7 +23,9 @@ export class Mixer {
     this.seen = new IntersectionObserver((list) => {
       for (const e of list) if (e.target.strip) e.target.strip.meters.visible = e.isIntersecting;
     }, { root: this.root, rootMargin: "60px" });
-    new ResizeObserver(() => this.layout()).observe(this.root);
+    const ro = new ResizeObserver(() => this.layout());
+    ro.observe(this.root);
+    if (this.root.parentElement) ro.observe(this.root.parentElement);
     this.tracks.addEventListener("scroll", (e) => this.#syncSends(e), true);
   }
 
@@ -94,16 +97,50 @@ export class Mixer {
     if (this.tracks.style.getPropertyValue("--track-fx-height") !== h)
       this.tracks.style.setProperty("--track-fx-height", h);
     // Strips have different sections above the fader (sends on a track, outputs on a bus): every
-    // fader gets the room the fullest strip has left, so all scales line up.  The tracks are alike:
-    // one of them stands for all.
-    const room = (s) => {
-      const above = s.fadrow.parentNode.previousElementSibling;           // the strip is its offset parent
-      return s.root.clientHeight - (above ? above.offsetTop + above.offsetHeight : 0);
-    };
-    const first = this.order.tracks.find((s) => !s.root.hidden);
-    const shown = [first, ...this.order.groups, ...this.order.buses, this.order.master].filter((s) => s && !s.root.hidden && s.root.clientHeight > 0);
-    const fad = shown.length ? Math.max(100, Math.min(...shown.map(room))) : 0;
-    if (fad) this.root.style.setProperty("--fad-h", `${fad}px`); else this.root.style.removeProperty("--fad-h");
+    // fader gets the room the fullest strip has left, so all scales line up, and every strip stays
+    // at least as tall as the tallest strip's content so its border never cuts across its controls.
+    const cs = getComputedStyle(this.root);
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+    const avail = this.root.clientHeight - padY;
+    const floor = parseFloat(cs.getPropertyValue("--strip-floor")) || 330;
+    const shown = [...this.strips.values()].filter((s) => !s.root.hidden && s.root.clientHeight > 0);
+    if (shown.length) {
+      const aboveOf = (s) => {
+        const above = s.fadrow.parentNode.previousElementSibling;         // the strip is its offset parent
+        return above ? above.offsetTop + above.offsetHeight : 0;
+      };
+      const fadMinOf = (s) => {
+        const sec = s.fadrow.parentNode, fcs = getComputedStyle(sec), rcs = getComputedStyle(s.fadrow);
+        const cap = sec.firstElementChild, foot = sec.lastElementChild;
+        const capH = cap.offsetHeight + (parseFloat(getComputedStyle(cap).marginBottom) || 0);
+        const rowMin = (parseFloat(rcs.minHeight) || 50) + (parseFloat(rcs.marginTop) || 0) + (parseFloat(rcs.marginBottom) || 0);
+        return Math.max(100, Math.ceil((parseFloat(fcs.borderTopWidth) || 0) + (parseFloat(fcs.paddingTop) || 0) + (parseFloat(fcs.paddingBottom) || 0) + capH + rowMin + foot.offsetHeight));
+      };
+      const borderY = Math.max(...shown.map((s) => s.root.offsetHeight - s.root.clientHeight));
+      const maxAbove = Math.max(...shown.map(aboveOf));
+      const maxFadMin = Math.max(...shown.map(fadMinOf));
+      const minStripH = Math.ceil(Math.max(floor, maxAbove + maxFadMin + borderY));
+      const stripH = Math.max(avail, minStripH);
+      const fad = Math.max(maxFadMin, Math.floor(stripH - borderY - maxAbove));
+      const hbar = Math.max(0, this.root.offsetHeight - this.root.clientHeight);
+      this.minHeight = minStripH + padY + hbar;
+      this.root.style.setProperty("--fad-min", `${maxFadMin}px`);
+      this.root.style.setProperty("--strip-min-h", `${minStripH}px`);
+      this.root.style.setProperty("--fad-h", `${fad}px`);
+      // Cap the compact FX bar height so scaling it upward never squeezes or cuts off channel strips.
+      const workH = this.root.parentElement?.clientHeight || 0;
+      if (workH > 0) {
+        const fxMax = `${Math.max(0, Math.floor(workH - 10 - this.minHeight))}px`;
+        if (document.documentElement.style.getPropertyValue("--fx-max-h") !== fxMax)
+          document.documentElement.style.setProperty("--fx-max-h", fxMax);
+      }
+    } else {
+      this.minHeight = 0;
+      this.root.style.removeProperty("--fad-min");
+      this.root.style.removeProperty("--strip-min-h");
+      this.root.style.removeProperty("--fad-h");
+      document.documentElement.style.removeProperty("--fx-max-h");
+    }
     const pinned = this.buses.offsetWidth + this.masterBox.offsetWidth;
     this.root.style.setProperty("--master-w", `${this.masterBox.offsetWidth}px`);
     this.root.style.setProperty("--pinned-w", `${pinned}px`);

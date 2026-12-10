@@ -528,11 +528,8 @@ the automation lanes. The header's lower edge is a grip for the lane height
 (28–260 px; default 66, buses and master 32); below 50 px the header is one
 row. Its buttons are 24 px wide (a width, not only a flex basis, so the row of
 buttons is as wide as they are) and end clear of the meters: 26 px are kept
-for a track's two, 18 px for a bus's one. Groups, buses and the master have
-**FX** after M and S: it opens the insert editor under the lanes (the same
-`#fxEditor`, which stays open across the two views), its text in `--accent`
-when the strip has an effect, `--surface-3` with an `--accent` edge while
-the editor shows the strip (`aria-expanded`).
+for a track's two, 18 px for a bus's one. Inserts are edited in the mixer
+view only; switching to the arrangement view closes `#fxEditor`.
 
 **Clips.** `--surface-2` with a 13 px title bar (`--surface-3`: "Take 3 ·
 20:14", 10 px) and 1 px edges in `--text-muted`. Waveform in `--level`: sound
@@ -596,7 +593,9 @@ shown in the editor has the reference's selected look (`--accent` border,
 **The editor** is the reference's `#detail`: under the mixer, `--surface-1`,
 radius 8, margin `0 12px 10px`, `clamp(240px, 38vh, 400px)` high; its upper
 edge is a grip for the height (kept in the browser; double-click: back to
-the default). The mixer above it scrolls when the strips need more room. The
+the default) capped so it cannot squeeze the channel strips below their
+minimum height (use the expand button for full-workspace height). The mixer
+above it still scrolls vertically if the window itself is too short for both. The
 header (`.dhead`) starts with **Bypass**: a pressed toggle means the insert is
 bypassed, not enabled. The effect's name follows **Bypass** in the header,
 without channel or slot text. Select another insert from the

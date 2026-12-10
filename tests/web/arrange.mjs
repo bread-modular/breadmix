@@ -713,23 +713,15 @@ try {
       is(await f.eval(folds), ["false", "true"], "the two folds apart");
       await shot("groups");
       is(await sent(), [], "folding sends nothing");
-      // its header's S, clear of the meter; FX: the group's inserts in the editor under the arrangement
-      ok(await f.eval(`(() => { const h = document.querySelector("${gh}"), m = h.querySelector(".ameter").getBoundingClientRect(), b = [...h.querySelectorAll(".abtns .mb")].map((x) => x.getBoundingClientRect()); return h.classList.contains("low") && b.length === 3 && b.every((r) => r.width >= 20 && r.right <= m.left); })()`), "one row: M, S and FX clear of the meter");
+      // its header's M and S clear of the meter; Arrange has no FX button and cannot open FX
+      ok(await f.eval(`(() => { const h = document.querySelector("${gh}"), m = h.querySelector(".ameter").getBoundingClientRect(), b = [...h.querySelectorAll(".abtns .mb")].map((x) => x.getBoundingClientRect()); return h.classList.contains("low") && b.length === 2 && b.every((r) => r.width >= 20 && r.right <= m.left); })()`), "one row: M and S clear of the meter");
+      is(await f.eval(`document.querySelectorAll("#arrange .fxb").length`), 0, "no FX buttons in the arrangement");
       await f.click(`${gh} [data-map="bus:${g}:solo"]`);
       await f.until(`!!breadmix.store.value("bus:${g}:solo")`, "soloed from its header");
       await f.click(`${gh} [data-map="bus:${g}:solo"]`);
       await f.until(`!breadmix.store.value("bus:${g}:solo")`, "and not");
-      await f.eval(`breadmix.run("insert_set", { strip: "bus", id: ${g}, slot: 0, type: ${JSON.stringify(type)} }, "Insert")`);
-      await f.until(`document.querySelector("${gh} .fxb").classList.contains("used")`, "FX lit: the group has an effect");
-      await f.click(`${gh} .fxb`);
-      await f.until(`!document.getElementById("fxEditor").hidden && document.getElementById("fxEditor").getBoundingClientRect().top >= document.getElementById("arrange").getBoundingClientRect().bottom`, "the editor under the arrangement");
-      is(await f.eval(`[document.getElementById("mixer").hidden, breadmix.fx.sel, document.querySelector("#fxEditor .fxtitle").textContent]`),
-        [true, { t: "bus", id: g, slot: 0 }, await f.eval(`breadmix.store.fx.get(${JSON.stringify(type)}).label`)], "the group's effect, the mixer not shown");
-      await shot("groups-fx");
-      await f.click("#fxEditor .fxclose");
-      await f.until(`document.getElementById("fxEditor").hidden`, "closed");
-      await f.eval(`breadmix.run("insert_set", { strip: "bus", id: ${g}, slot: 0, type: "" }, "Insert")`);
-      await f.until(`!breadmix.store.insert("bus", ${g}, 0)`, "the slot empty again");
+      await f.eval(`breadmix.fx.open({ t: "bus", id: ${g}, slot: 0 })`);
+      ok(await f.eval(`document.getElementById("fxEditor").hidden && !breadmix.fx.isOpen`), "cannot open FX in the arrangement");
       await sent();
 
       // one track out of it, from its menu: group_assign to 0

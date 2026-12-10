@@ -1164,48 +1164,20 @@ try {
     is(await f.eval(folds), ["false", "true", "true"], "folding the group's lanes leaves its tracks and their lanes");
     is(await f.eval(`document.querySelectorAll(".ahead.member:not([hidden])").length`), 3, "its tracks stay");
   });
-  await step("groups: the arrangement's headers: S clear of the meter; FX opens the group's inserts under the view, without the mixer", async () => {
-    const g = await group(), gh = ".ahead.group", fxb = `${gh} .mb.fxb`, ed = `document.getElementById("fxEditor")`;
+  await step("groups: the arrangement's headers: S clear of the meter; no FX button or editor in Arrange", async () => {
+    const g = await group(), gh = ".ahead.group", ed = `document.getElementById("fxEditor")`;
     // one row or two: every button inside its header and clear of its meter
     const clash = `[...document.querySelectorAll(".ahead:not([hidden])")].flatMap((h) => { const m = h.querySelector(".ameter").getBoundingClientRect(), a = h.querySelector(".amain").getBoundingClientRect();
       return [...h.querySelectorAll(".abtns .mb")].filter((b) => { const r = b.getBoundingClientRect(); return r.width < 20 || r.right > m.left || r.right > a.right; }).map((b) => h.id + " " + b.textContent); })`;
     ok(await f.eval(`document.querySelector("${gh}").classList.contains("low") && document.querySelector(".ahead.master").classList.contains("low")`), "the headers of the group and the master have one row");
     is(await f.eval(clash), [], "buttons under a meter or cut off");
-    is(await f.eval(`[...document.querySelectorAll(".ahead")].filter((h) => h.querySelector(".fxb")).map((h) => h.classList.contains("group") ? "group" : h.classList[1])`), ["group", "bus", "bus", "master"], "FX on the group's, the buses' and the master's headers");
+    is(await f.eval(`document.querySelectorAll(".ahead .fxb").length`), 0, "no FX buttons in the arrangement");
     await f.click(`${gh} [data-map="bus:${g}:solo"]`);                                  // where it shows: not under the meter
     await f.until(`!!breadmix.store.value("bus:${g}:solo")`, "the group soloed from its header");
     await f.click(`${gh} [data-map="bus:${g}:solo"]`);
     await f.until(`!breadmix.store.value("bus:${g}:solo")`, "and not");
-    is(await f.eval(`[document.querySelector("${fxb}").getAttribute("aria-controls"), document.querySelector("${fxb}").getAttribute("aria-expanded"), document.querySelector("${fxb}").classList.contains("used"), ${ed}.hidden]`), ["fxEditor", "false", false, true], "FX: no effect yet, the editor closed");
-    // an effect in the group's second slot: FX lights, and opens that slot under the arrangement
-    const type = await f.eval("[...breadmix.store.fx.keys()][1]"), label = await f.eval(`breadmix.store.fx.get("${type}").label`);
-    await f.eval(`breadmix.run("insert_set", { strip: "bus", id: ${g}, slot: 1, type: "${type}" }, "Insert")`);
-    await f.until(`document.querySelector("${fxb}").classList.contains("used")`, "FX lit");
-    is(await f.eval(`document.querySelector("${fxb}").title`), `Kit: ${label}. Click to edit the inserts below`, "its title lists the effects");
-    await f.click(fxb);
-    await f.until(`!${ed}.hidden && ${ed}.getBoundingClientRect().height > 150`, "the editor");
-    is(await f.eval(`(() => { const e = ${ed}.getBoundingClientRect(), a = document.getElementById("arrange").getBoundingClientRect(); return [document.body.classList.contains("view-arrange"), document.getElementById("mixer").hidden, e.top >= a.bottom, breadmix.fx.sel, document.querySelector("#fxEditor .fxtitle").textContent, document.querySelector("${fxb}").getAttribute("aria-expanded")]; })()`),
-      [true, true, true, { t: "bus", id: g, slot: 1 }, label, "true"], "under the arrangement, the group's effect, the mixer not shown");
-    ok(await f.eval(`breadmix.arrange.rows.length > 0 && document.getElementById("arrScroll").clientHeight > 150`), "the lanes above it");
-    await f.click("#fxEditor .fxclose");
-    await f.until(`${ed}.hidden && document.querySelector("${fxb}").getAttribute("aria-expanded") === "false"`, "closed");
-    // the keyboard: FX opens it with the focus inside; Esc closes it and the focus is on FX again
-    await f.eval(`(document.querySelector("${fxb}").focus(), document.querySelector("${fxb}").click(), 1)`);   // a click with no pointer: Enter, Space
-    await f.until(`!${ed}.hidden && ${ed}.contains(document.activeElement)`, "the focus in the editor");
-    await f.key("Escape");
-    await f.until(`${ed}.hidden && document.activeElement === document.querySelector("${fxb}")`, "Esc: closed, the focus on FX");
-    // FX twice: open, closed; open, it stays open in the mixer, on the group's strip
-    await f.click(fxb);
-    await f.until(`!${ed}.hidden`, "open");
-    await f.click(fxb);
-    await f.until(`${ed}.hidden`, "FX again closes it");
-    await f.click(fxb);
-    await f.click("#viewMixer");
-    await f.until(`!${ed}.hidden && document.querySelector("#tracks .strip.group .fxslot.sel")?.dataset.slot === "1"`, "the same editor in the mixer, on the group's slot");
-    await f.click("#fxEditor .fxclose");
-    await f.click("#viewArrange");
-    await f.eval(`breadmix.run("insert_set", { strip: "bus", id: ${g}, slot: 1, type: "" }, "Insert")`);
-    await f.until(`!document.querySelector("${fxb}").classList.contains("used") && document.querySelector("${fxb}").getAttribute("aria-expanded") === "false"`, "the slot empty again");
+    await f.eval(`breadmix.fx.open({ t: "bus", id: ${g}, slot: 1 })`);
+    ok(await f.eval(`${ed}.hidden && !breadmix.fx.isOpen`), "cannot open FX in the arrangement");
   });
   await step("groups: the arrangement's selection and headers offer grouping", async () => {
     const tid = await f.eval(`breadmix.store.state.tracks.find((t) => t.name === "Tom 1").id`), oid = await f.eval(`breadmix.store.state.tracks.find((t) => t.name === "Overheads").id`);
@@ -1322,14 +1294,14 @@ try {
     await f.key("Escape");
   });
   await step("inserts on a laptop: the editor fits under the mixer; its top edge sets its height, a double-click the default", async () => {
-    await load("tracks=8", 1366, 700);
+    await load("tracks=8", 1366, 768);
     await f.eval("new Promise(requestAnimationFrame)");
     is(await f.eval(`[...document.querySelectorAll("#master .fxslot")].map((n) => n.classList.contains("free") ? "-" : "x").join("")`), "xx-", "folded: the marks and one add control");
     await f.click(`${slot("#master", 1)} .fxopen`);
     await f.until(`!document.getElementById("fxEditor").hidden && document.querySelector("#fxEditor .fxtitle").textContent === "Glue compressor"`, "the master's glue");
     await f.eval("new Promise(requestAnimationFrame)");
     const ed = await rect("#fxEditor"), fad = `document.querySelector("#tracks .strip .fader").offsetHeight`, f0 = await f.eval(fad);
-    ok(ed.bottom <= 700 && ed.top >= 350 && f0 >= 40, `editor ${ed.top}..${ed.bottom}, fader ${f0}`);
+    ok(ed.bottom <= 768 && ed.top >= 350 && f0 >= 40, `editor ${ed.top}..${ed.bottom}, fader ${f0}`);
     is(await f.eval("document.documentElement.scrollWidth"), 1366, "page width");
     await f.shot(join(shots, "insert-laptop.png"));
     await f.drag("#fxEditor .fxgrip", 0, 30, { steps: 8 });
@@ -1420,30 +1392,92 @@ try {
     await f.until(`document.getElementById('fxEditor').hidden && ${fxLayout} === 'compact' && ${active('#viewMixer')}`, "removing the selected strip closes FX and returns focus to the view switch");
     is(await f.eval(`getComputedStyle(document.getElementById('mixer')).visibility`), "visible", "mixer uncovered after removal");
   });
-  await step("Arrange FX launch: expand in place, restore on view switch, return to its FX button", async () => {
+  await step("Arrange has no FX button and cannot access the insert editor", async () => {
     await load("tracks=3", 1600, 900);
     await f.until(`!document.getElementById('modeTake').disabled`, "TAKE button enabled");
     await f.click("#modeTake");
     await f.until(`!document.getElementById('viewArrange').disabled`, "a take for Arrange");
+    // Open FX in Mixer (compact and expanded), then switch to Arrange: FX must close.
+    await f.click(`${slot("#master", 1)} .fxopen`);
+    await f.until(`!document.getElementById('fxEditor').hidden && breadmix.fx.sel?.t === 'master'`, "FX open in Mixer");
     await f.click("#viewArrange");
-    const launch = ".ahead.master .fxb";
-    await f.until(`document.querySelector('${launch}')`, "master header FX button");
-    await f.eval(`(document.querySelector('${launch}').focus(), document.activeElement.click())`);
-    await f.until(`breadmix.fx.sel?.t === 'master' && document.activeElement.closest('#fxEditor')`, "launch from Arrange");
-    const compact = await rect("#fxEditor"), arrange = await rect("#arrange");
-    ok(arrange.bottom <= compact.top, "compact editor sits below Arrange");
-    await f.click(fxExpand);
-    is((await rect("#fxEditor")).top, arrange.top, "expanded editor takes only the Arrange workspace");
-    ok(await f.eval(`document.getElementById('mixer').hidden && getComputedStyle(document.getElementById('arrange')).visibility === 'hidden'`), "no switch to Mixer on expand");
+    await f.until(`document.getElementById('fxEditor').hidden && !breadmix.fx.isOpen && !document.body.classList.contains('fxed-open')`, "switching to Arrange closes compact FX");
+    is(await f.eval(`document.querySelectorAll('#arrange .fxb').length`), 0, "no FX buttons in Arrange");
+    await f.eval(`breadmix.fx.open({ t: 'master', id: 0, slot: 0 })`);
+    ok(await f.eval(`document.getElementById('fxEditor').hidden && !breadmix.fx.isOpen`), "cannot open FX in Arrange");
     await f.click("#viewMixer");
-    await f.until(`${fxLayout} === 'compact' && !document.getElementById('mixer').hidden`, "changing views reveals Mixer");
-    is(await f.eval(`breadmix.fx.sel`), {t: "master", id: 0, slot: 0}, "same selection after the view switch");
+    await f.click(`${slot("#master", 1)} .fxopen`);
+    await f.click(fxExpand);
+    await f.until(`${fxLayout} === 'expanded'`, "expanded in Mixer");
     await f.click("#viewArrange");
-    await f.click(fxExpand);
-    await f.key("Escape");
-    await f.key("Escape");
-    ok(await f.eval(`document.getElementById('fxEditor').hidden && ${active(launch)}`), "focus restored to Arrange FX button");
+    await f.until(`document.getElementById('fxEditor').hidden && !breadmix.fx.isOpen && ${fxLayout} === 'compact'`, "switching to Arrange closes expanded FX");
     await f.click("#viewMixer");
+  });
+  await step("scaling the bottom FX bar stops at the channel strip minimum and never cuts across strips", async () => {
+    await load("tracks=8", 1440, 900);
+    await f.until(`!document.getElementById('modeTake').disabled`, "TAKE button enabled");
+    const check = async (label) => {
+      await f.eval("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+      const r = await f.eval(`(() => {
+        const strips = [...document.querySelectorAll('#mixer .strip:not([hidden])')];
+        const bad = strips.filter((s) => {
+          const sr = s.getBoundingClientRect();
+          const fad = s.querySelector('.sec.fad').getBoundingClientRect();
+          const foot = s.querySelector('.fadfoot').getBoundingClientRect();
+          return fad.bottom > sr.bottom + 0.5 || foot.bottom > sr.bottom + 0.5;
+        }).map((s) => ({
+          id: s.id,
+          strip: Math.round(s.getBoundingClientRect().bottom),
+          fad: Math.round(s.querySelector('.sec.fad').getBoundingClientRect().bottom),
+          foot: Math.round(s.querySelector('.fadfoot').getBoundingClientRect().bottom),
+        }));
+        const heights = strips.map((s) => Math.round(s.getBoundingClientRect().height));
+        const boxes = ['tracks', 'buses', 'master'].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().height));
+        const m = document.getElementById('mixer'), ed = document.getElementById('fxEditor');
+        return { bad, minH: Math.min(...heights), maxH: Math.max(...heights), boxes,
+          mixerH: m.clientHeight, mixerScrollH: m.scrollHeight, minMixer: breadmix.mixer.minHeight,
+          edH: Math.round(ed.getBoundingClientRect().height) };
+      })()`);
+      is(r.bad, [], `${label}: every strip border wraps its fader and value box`);
+      ok(r.maxH - r.minH <= 1, `${label}: all strips keep equal height (${r.minH}..${r.maxH})`);
+      ok(r.boxes.every((h) => h >= r.maxH - 1), `${label}: strip containers match strip height (${JSON.stringify(r.boxes)} vs ${r.maxH})`);
+      return r;
+    };
+    for (const mode of ["live", "take"]) {
+      if (mode === "take") {
+        await f.click("#modeTake");
+        await f.until(`document.body.classList.contains('takemode')`, "TAKE mode");
+      }
+      await f.click(`${kickSlot(1)} .fxopen`);
+      await f.until(`!document.getElementById('fxEditor').hidden`, `${mode}: FX open`);
+      const normal = await check(`${mode} default FX height`);
+      await f.drag("#fxEditor .fxgrip", 0, -400, { steps: 10 });
+      const capped = await check(`${mode} max FX bar`);
+      ok(capped.edH > normal.edH, `${mode}: FX bar grew up to its limit (${normal.edH} -> ${capped.edH})`);
+      ok(capped.mixerH >= capped.minMixer - 1 && capped.mixerScrollH <= capped.mixerH + 1, `${mode}: scaling blocked before squeezing strips (mixer ${capped.mixerH}, scroll ${capped.mixerScrollH}, min ${capped.minMixer})`);
+      await f.eval(`document.querySelector('#fxEditor .fxgrip').focus()`);
+      await f.key("PageUp");
+      const afterKey = await check(`${mode} PageUp at cap`);
+      ok(Math.abs(afterKey.edH - capped.edH) <= 1, `${mode}: keyboard resize stays blocked at cap (${capped.edH} vs ${afterKey.edH})`);
+      await f.eval(`document.querySelector('#fxEditor .fxgrip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+      const reset = await check(`${mode} reset FX height`);
+      ok(reset.maxH >= capped.maxH && Math.abs(reset.maxH - normal.maxH) <= 2, `${mode}: strips recover height when FX bar shrinks (${capped.maxH} -> ${reset.maxH}, was ${normal.maxH})`);
+      await f.click("#fxEditor .fxclose");
+      await f.until(`document.getElementById('fxEditor').hidden`, `${mode}: FX closed`);
+    }
+    // Even in a short viewport, the editor stays clamped at its minimum height and strips never lose their borders.
+    await f.click("#modeLive");
+    await f.until(`!document.body.classList.contains('takemode')`, "back to LIVE");
+    await f.viewport(1366, 640);
+    await f.click(`${kickSlot(1)} .fxopen`);
+    await f.until(`!document.getElementById('fxEditor').hidden`, "short window: FX open");
+    const shortBefore = await check("short window FX");
+    await f.drag("#fxEditor .fxgrip", 0, -200, { steps: 8 });
+    const shortAfter = await check("short window FX drag up");
+    ok(shortAfter.edH <= 236 && Math.abs(shortAfter.edH - shortBefore.edH) <= 1, `short window: FX bar stays blocked at minimum height (${shortBefore.edH} -> ${shortAfter.edH})`);
+    await f.eval(`document.querySelector('#fxEditor .fxgrip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await f.click("#fxEditor .fxclose");
+    await f.until(`document.getElementById('fxEditor').hidden`, "short window: FX closed");
   });
   await step("inserts on a phone: expanded rows, touch knobs, back to the mixer to add", async () => {
     await load("tracks=8", 360, 640);
