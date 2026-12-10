@@ -80,19 +80,34 @@ static inline bool pbt_write_text(const char *dir, const char *name, const char 
 static inline bool pbt_write_take_json(const char *dir, uint32_t take, const pbt_track *tracks,
                                        uint32_t n, uint32_t rate, uint32_t bits, int64_t start_ms)
 {
-    char *text = malloc(256 + (size_t)n * 128);
+    size_t cap = 256 + (size_t)n * 128;
+    char *text = malloc(cap);
     if (!text) return false;
     uint8_t uuid[16];
     pbt_uuid(take, uuid);
-    int o = sprintf(text, "{\"format\":1,\"app\":\"test\",\"take\":%u,\"uuid\":\"", (unsigned)take);
-    for (int i = 0; i < 16; i++) o += sprintf(text + o, "%02x", uuid[i]);
-    o += sprintf(text + o, "\",\"start_ms\":%lld,\"sample_rate\":%u,\"bit_depth\":%u,\"tracks\":[",
+    size_t o = 0;
+    int r = snprintf(text + o, cap - o, "{\"format\":1,\"app\":\"test\",\"take\":%u,\"uuid\":\"",
+                     (unsigned)take);
+    if (r < 0 || (size_t)r >= cap - o) { free(text); return false; }
+    o += (size_t)r;
+    for (int i = 0; i < 16; i++) {
+        r = snprintf(text + o, cap - o, "%02x", uuid[i]);
+        if (r < 0 || (size_t)r >= cap - o) { free(text); return false; }
+        o += (size_t)r;
+    }
+    r = snprintf(text + o, cap - o, "\",\"start_ms\":%lld,\"sample_rate\":%u,\"bit_depth\":%u,\"tracks\":[",
                  (long long)start_ms, (unsigned)rate, (unsigned)bits);
-    for (uint32_t t = 0; t < n; t++)
-        o += sprintf(text + o, "%s{\"id\":%u,\"name\":\"T%u\",\"channels\":%u,\"file\":\"track-%04u.wav\"}",
+    if (r < 0 || (size_t)r >= cap - o) { free(text); return false; }
+    o += (size_t)r;
+    for (uint32_t t = 0; t < n; t++) {
+        r = snprintf(text + o, cap - o, "%s{\"id\":%u,\"name\":\"T%u\",\"channels\":%u,\"file\":\"track-%04u.wav\"}",
                      t ? "," : "", (unsigned)tracks[t].id, (unsigned)tracks[t].id,
                      (unsigned)tracks[t].channels, (unsigned)tracks[t].id);
-    sprintf(text + o, "]}\n");
+        if (r < 0 || (size_t)r >= cap - o) { free(text); return false; }
+        o += (size_t)r;
+    }
+    r = snprintf(text + o, cap - o, "]}\n");
+    if (r < 0 || (size_t)r >= cap - o) { free(text); return false; }
     bool ok = pbt_write_text(dir, "take.json", text);
     free(text);
     return ok;

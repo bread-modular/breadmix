@@ -524,9 +524,10 @@ BM_TEST(protocol_violations_close_the_connection)
     /* 64 KiB exactly is allowed: a large ping comes back whole. */
     tc_ws *w = tc_client(f.port);
     BM_REQUIRE(w);
-    char *big = malloc(65537);
+    size_t cap = 65537;
+    char *big = malloc(cap);
     BM_REQUIRE(big);
-    int n = sprintf(big, "{\"op\":\"ping\",\"t\":\"");
+    int n = snprintf(big, cap, "{\"op\":\"ping\",\"t\":\"");
     memset(big + n, 'x', 65536 - (size_t)n);
     memcpy(big + 65534, "\"}", 3);
     BM_CHECK(tc_ws_frame(w, 0x81, big, 65536));
