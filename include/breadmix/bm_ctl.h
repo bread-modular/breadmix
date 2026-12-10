@@ -134,17 +134,25 @@ typedef enum bm_ctl_type {
     BM_CTL_INSERT_WATCH = 10,
 
     /*
-     * Where a bus (or group) plays: into the master, or straight to
-     * outputs of the sound card (its direct out), never both.
-     *   strip      bus slot
-     *   value.u    BM_BUS_OUT_MASTER, or BM_BUS_OUT_DIRECT
-     *   aux        direct: low 16 bits = output channel of its left (or
-     *              only) channel, high 16 bits = of its right channel
-     *              (BM_NO_INPUT = none: that side plays nowhere)
-     * The engine keeps the channels, the mixer the switch: the bus crosses
-     * over from one place to the other in BM_MIX_RAMP_MS; other channels
-     * for a direct out that is on count from the next block.  A bus
-     * switched on by BM_CTL_BUS_CONFIG starts on the master.
+     * One of the places a bus (or group) or the master plays, switched on
+     * or off.  A bus has its way into the master and BM_STRIP_OUTPUTS
+     * direct outs, straight to outputs of the sound card, each with a
+     * switch of its own; the master has BM_STRIP_OUTPUTS further outputs
+     * besides the two of the settings.
+     *   strip_kind BM_STRIP_BUS (strip = bus slot) or BM_STRIP_MASTER
+     *   index      BM_OUT_MASTER: the bus's way into the master (a bus
+     *              only); otherwise which direct out, 0 ..
+     *              BM_STRIP_OUTPUTS - 1
+     *   value.u    1 = on, 0 = off
+     *   aux        a direct out that is on: low 16 bits = output channel
+     *              of the left (or only) channel, high 16 bits = of the
+     *              right channel (BM_NO_INPUT = none: that side plays
+     *              nowhere)
+     * The engine keeps the channels, the mixer the switches: one that
+     * changes fades in BM_MIX_RAMP_MS, so a bus moved from the master to a
+     * direct out crosses over; other channels for a direct out that is on
+     * count from the next block.  A bus switched on by BM_CTL_BUS_CONFIG
+     * starts on the master with no direct out.
      */
     BM_CTL_BUS_OUTPUT = 11,
 
@@ -267,9 +275,8 @@ typedef struct bm_ctl_msg {
 #define BM_BUS_CONFIG_BUS   1u
 #define BM_BUS_CONFIG_GROUP 2u
 
-/* BM_CTL_BUS_OUTPUT: where the bus plays (value.u). */
-#define BM_BUS_OUT_MASTER 0u
-#define BM_BUS_OUT_DIRECT 1u
+/* BM_CTL_BUS_OUTPUT: `index` of a bus's way into the master. */
+#define BM_OUT_MASTER 0xFFu
 
 /* BM_CTL_TRACK_OUTPUT: the track's main output goes to the master. */
 #define BM_NO_GROUP 0xFFFFu

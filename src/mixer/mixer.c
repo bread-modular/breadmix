@@ -9,7 +9,8 @@
  * post-fader output (2), those outputs -> the master (1) and -> group k (1
  * per group slot), track side -> bus k side (2 per send), bus side -> its
  * post-fader output (2 per bus), that output -> a master side (2) and ->
- * its direct out (1), master (1).  A
+ * each of its direct outs (1 per out), master (1), the master -> each of
+ * its further outputs (1 per output).  A
  * coefficient is the product of everything on its path (gate x fader x
  * pan x send level ...), computed from the
  * parameter values whenever one of them changes; nothing is ever updated
@@ -40,7 +41,7 @@
  * ramp it is at least COEF_FLOOR / (ramp length).  Between two sane()
  * points a signal is multiplied by at most two coefficients (a track's
  * output gain and its switch to the master or to its group; a bus's
- * output gain and its way to the master or to its direct out), and
+ * output gain and its way to the master or to a direct out), and
  * FLOOR x COEF_FLOOR / (longest ramp) / (longest ramp) is far above the
  * smallest normal float, so no operation in here can produce or meet a
  * denormal, on any CPU, without touching the floating-point mode.  The
@@ -62,9 +63,12 @@
  * Into the master it goes through `mst`, which holds its pan.
  *
  * Direct outs.  What a bus plays (after `out`) goes to the master through
- * `mst` or to bm_mix_io.bus_out through `dir`: one of the two is 0, and a
- * change crosses over on the ramps.  The direct outs are added after the
- * master has been written, with the gains the segment was mixed with.
+ * `mst` and to bm_mix_io.bus_out[k][j] through `dir[j]`, each a switch of
+ * its own (0 or 1) that changes on a ramp: a bus moved from the master to
+ * a direct out crosses over.  The direct outs are added after the master
+ * has been written, with the gains the segment was mixed with.  The
+ * master's further outputs (`ext[j]`, bm_mix_io.master_out) are the
+ * master as it was written, added the same way.
  *
  * Everything below bm_mixer_rt_* runs on the audio thread: no locks, no
  * allocation, no system calls.
@@ -403,7 +407,8 @@ typedef struct bus {
     uint8_t state;
     uint8_t channels;                  /* 1 or 2 */
     bool    group;                     /* a group: fed by its members, not by sends */
-    bool    direct;                    /* plays to its direct out, not the master */
+    bool    to_master;                 /* plays into the master */
+    uint8_t dir_on;                    /* bit j: its direct out j is on */
     bool    mute, solo;
     bool    moving;
     float   pan;                       /* the position, for a change of channels */
@@ -411,7 +416,7 @@ typedef struct bus {
     coef    out[2];                    /* bus side -> its post-fader output */
     coef    mst[2];                    /* that output -> master side (mono: */
                                        /* from its one channel to both)     */
-    coef    dir;                       /* that output -> its direct out */
+    coef    dir[BM_STRIP_OUTPUTS];     /* that output -> its direct out j */
     bm_insert_chain chain;
     meter   mt[2];
 } bus;
@@ -433,6 +438,7 @@ struct bm_mixer {
         float fader;
         bool  mute;
         coef  out;
+        coef  ext[BM_STRIP_OUTPUTS];   /* what it plays -> its further output j */
         bm_insert_chain chain;
         meter mt[2];
     } mst;
@@ -662,14 +668,17 @@ static void bus_update(bm_mixer *m, bus *b, int32_t len)
     /* Where it plays, alone: a bus that comes or goes fades on `out`.
      * While nothing comes out of it the switches are thrown unheard, as a
      * track's are (track_update).  A mono bus is panned into the master
-     * here; its direct out is its one channel as it is. */
-    const float to_mst = b->direct ? 0.0f : 1.0f;
-    const float want[3] = { coef_floor(mono ? to_mst * b->bal_l : to_mst),
-                            coef_floor(mono ? to_mst * b->bal_r : to_mst),
-                            b->direct ? 1.0f : 0.0f };
-    coef *const sw[3] = { &b->mst[0], &b->mst[1], &b->dir };
+     * here; a direct out is its one channel as it is. */
+    const float to_mst = b->to_master ? 1.0f : 0.0f;
+    float want[2 + BM_STRIP_OUTPUTS] = { coef_floor(mono ? to_mst * b->bal_l : to_mst),
+                                         coef_floor(mono ? to_mst * b->bal_r : to_mst) };
+    coef *sw[2 + BM_STRIP_OUTPUTS] = { &b->mst[0], &b->mst[1] };
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++) {
+        want[2 + j] = (b->dir_on >> j) & 1u ? 1.0f : 0.0f;
+        sw[2 + j] = &b->dir[j];
+    }
     const bool quiet = coef_now(&b->out[0]) == 0.0f && coef_now(&b->out[1]) == 0.0f;
-    for (uint32_t i = 0; i < 3; i++) {
+    for (uint32_t i = 0; i < 2 + BM_STRIP_OUTPUTS; i++) {
         if (quiet) {
             memset(sw[i], 0, sizeof *sw[i]);
             sw[i]->target = want[i];
@@ -842,7 +851,8 @@ static void bus_config(bm_mixer *m, uint32_t slot, bool on, bool group, uint32_t
         group_release(m, slot);
         b->state = ST_ON;
         b->group = group;
-        b->direct = false;
+        b->to_master = true;
+        b->dir_on = 0;
         b->mute = b->solo = false;
         b->fader = 1.0f;
         b->pan = 0.0f;
@@ -864,12 +874,37 @@ static void bus_config(bm_mixer *m, uint32_t slot, bool on, bool group, uint32_t
     update_all(m, m->ramp_fast);
 }
 
-/* Where a bus plays (BM_CTL_BUS_OUTPUT): the master or its direct out. */
-static void bus_output(bm_mixer *m, uint32_t slot, bool direct)
+/* One of the places a bus or the master plays, on or off
+ * (BM_CTL_BUS_OUTPUT). */
+static void strip_output(bm_mixer *m, const bm_ctl_msg *msg)
 {
-    bus *b = &m->bus[slot];
-    if (b->state != ST_ON || b->direct == direct) return;
-    b->direct = direct;
+    const bool on = msg->value.u != 0;
+    if (msg->strip_kind == BM_STRIP_MASTER) {
+        if (msg->index >= BM_STRIP_OUTPUTS) return;
+        coef *c = &m->mst.ext[msg->index];
+        const float want = on ? 1.0f : 0.0f;
+        if (coef_now(&m->mst.out) == 0.0f) {
+            /* nothing comes out of the master: thrown unheard */
+            memset(c, 0, sizeof *c);
+            c->target = want;
+        } else {
+            coef_set(c, want, m->ramp);
+        }
+        return;
+    }
+    if (msg->strip_kind != BM_STRIP_BUS || msg->strip >= BM_MAX_BUSES) return;
+    bus *b = &m->bus[msg->strip];
+    if (b->state != ST_ON) return;
+    if (msg->index == BM_OUT_MASTER) {
+        if (b->to_master == on) return;
+        b->to_master = on;
+    } else if (msg->index < BM_STRIP_OUTPUTS) {
+        const uint8_t bit = (uint8_t)(1u << msg->index);
+        if (((b->dir_on & bit) != 0) == on) return;
+        b->dir_on = on ? (uint8_t)(b->dir_on | bit) : (uint8_t)(b->dir_on & ~bit);
+    } else {
+        return;
+    }
     bus_update(m, b, m->ramp);
 }
 
@@ -1098,6 +1133,8 @@ uint32_t bm_mixer_ramp_frames(const bm_mixer *m, bm_param param)
 bool bm_mixer_rt_settled(const bm_mixer *m)
 {
     if (m->pend_n || coef_moving(&m->mst.out)) return false;
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++)
+        if (coef_moving(&m->mst.ext[j])) return false;
     for (uint32_t i = 0; i < BM_MAX_TRACKS; i++)
         if (m->trk[i].state != ST_OFF && (m->trk[i].moving || coef_moving(&m->trk[i].trim) ||
                                          m->trk[i].state == ST_CLOSING))
@@ -1196,8 +1233,7 @@ void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
         break;
 
     case BM_CTL_BUS_OUTPUT:
-        if (msg->strip < BM_MAX_BUSES)
-            bus_output(m, msg->strip, msg->value.u == BM_BUS_OUT_DIRECT);
+        strip_output(m, msg);
         break;
 
     case BM_CTL_TRACK_OUTPUT:
@@ -1390,18 +1426,25 @@ static void chain_run(bm_mixer *m, bm_insert_chain *c, bm_sample_t *const *io, u
 
 /* What a segment's direct outs need once the master has been written: the
  * buses that play there (bit 2k + s: side s of bus k has a signal in
- * bsum), with the gain each had in this segment. */
+ * bsum), which of their direct outs are open (bit j of outs[k]), and the
+ * gain each of those had in this segment. */
 typedef struct direct_outs {
     uint32_t sides;
-    coef     gain[BM_MAX_BUSES];
+    uint8_t  outs[BM_MAX_BUSES];
+    coef     gain[BM_MAX_BUSES][BM_STRIP_OUTPUTS];
 } direct_outs;
 
 static void mix_bus(bm_mixer *m, bus *b, uint32_t k, uint32_t n, direct_outs *dout)
 {
     const uint32_t nch = b->channels;
     chain_run(m, &b->chain, m->bsum[k], nch, n);
-    const bool direct = !coef_silent(&b->dir);
-    if (direct) dout->gain[k] = b->dir;
+    uint8_t direct = 0;
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++) {
+        if (coef_silent(&b->dir[j])) continue;
+        dout->gain[k][j] = b->dir[j];
+        direct |= (uint8_t)(1u << j);
+    }
+    dout->outs[k] = direct;
     for (uint32_t s = 0; s < nch; s++) {
         float *x = m->bsum[k][s];
         const coef *c = &b->out[s];
@@ -1424,7 +1467,7 @@ static void mix_bus(bm_mixer *m, bus *b, uint32_t k, uint32_t n, direct_outs *do
         moving |= coef_advance(&b->out[1], n);
         moving |= coef_advance(&b->mst[0], n);
         moving |= coef_advance(&b->mst[1], n);
-        moving |= coef_advance(&b->dir, n);
+        for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++) moving |= coef_advance(&b->dir[j], n);
         b->moving = moving;
     }
 }
@@ -1489,13 +1532,29 @@ static void mix_segment(bm_mixer *m, const bm_mix_io *io, uint32_t off, uint32_t
     }
     coef_advance(&m->mst.out, n);
 
+    /* The master's further outputs: what it has just played, on top of
+     * whatever shares their buffers. */
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++) {
+        coef *c = &m->mst.ext[j];
+        if (coef_silent(c)) continue;
+        for (uint32_t s = 0; s < 2; s++) {
+            bm_sample_t *d = io->master_out[j][s];
+            if (d) path_add(d + off, m->msum[s], c, n);
+        }
+        coef_advance(c, n);
+    }
+
     /* The direct outs, on top of whatever shares their buffers. */
     for (uint32_t sides = dout.sides; sides; sides &= sides - 1) {
         uint32_t i = 0;
         while (!((sides >> i) & 1u)) i++;
         const uint32_t k = i / 2, s = i % 2;
-        bm_sample_t *d = io->bus_out[k][s];
-        if (d) path_add(d + off, m->bsum[k][s], &dout.gain[k], n);
+        for (uint32_t outs = dout.outs[k]; outs; outs &= outs - 1) {
+            uint32_t j = 0;
+            while (!((outs >> j) & 1u)) j++;
+            bm_sample_t *d = io->bus_out[k][j][s];
+            if (d) path_add(d + off, m->bsum[k][s], &dout.gain[k][j], n);
+        }
     }
 }
 

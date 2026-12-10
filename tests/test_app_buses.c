@@ -1,8 +1,10 @@
 /*
  * Bus widths and direct outs through the controller (bm_app.h,
- * docs/ARCHITECTURE.md 5.4): bm_app_bus_configure, its errors, undo and
- * redo, refused while recording, the insert effects of a bus that changes
- * its width; and what is heard on which output of the dummy backend.
+ * docs/ARCHITECTURE.md 5.4): bm_app_bus_configure and bm_app_bus_change,
+ * their errors, undo and redo, refused while recording, the insert effects
+ * of a bus that changes its width; several outputs of a bus and of the
+ * master, a bus as send bus or mix bus; and what is heard on which output
+ * of the dummy backend.
  */
 #include "bm_test.h"
 #include "bm_test_util.h"
@@ -105,6 +107,37 @@ static int set_out(bfix *f, uint32_t id, const char *device, uint16_t channel)
     return bm_app_bus_configure(f->app, id, NULL, 0, &o);
 }
 
+static bm_output_ref lr(const char *device, uint16_t left, uint16_t right)
+{
+    bm_output_ref o;
+    BM_CHECK(bm_output_ref_set_lr(&o, device, left, right));
+    return o;
+}
+
+static int set_outs(bfix *f, uint32_t id, const bm_output_ref *outs, uint32_t n)
+{
+    bm_bus_change c;
+    memset(&c, 0, sizeof c);
+    c.role = BM_BUS_ROLE_KEEP;
+    c.set_outputs = true;
+    c.outputs = outs;
+    c.n_outputs = n;
+    return bm_app_bus_change(f->app, id, &c);
+}
+
+static int set_role(bfix *f, uint32_t id, int8_t role)
+{
+    bm_bus_change c;
+    memset(&c, 0, sizeof c);
+    c.role = role;
+    return bm_app_bus_change(f->app, id, &c);
+}
+
+static int set_param(bfix *f, bm_strip_kind kind, uint32_t id, bm_param p, uint32_t bus_id, float v)
+{
+    return bm_app_set_param(f->app, kind, id, p, bus_id, v, BM_ORIGIN_UI, 0);
+}
+
 /* Steps `n` blocks, then says how far the last block of output `ch` is
  * from the track's input times `gain`. */
 static double heard(bfix *f, uint32_t n, uint32_t ch, float gain)
@@ -137,13 +170,13 @@ BM_TEST(a_bus_is_stereo_on_the_master_until_it_is_configured)
     BM_REQUIRE(bfix_open(&f, false, false));
     BM_REQUIRE(bus(&f, f.bus) != NULL);
     BM_CHECK_EQ_U(bus(&f, f.bus)->channels, 2);
-    BM_CHECK(!bm_bus_is_direct(bus(&f, f.bus)));
+    BM_CHECK(!!bm_bus_to_master(bus(&f, f.bus)));
     uint32_t added = 0, group = 0;
     BM_REQUIRE(bm_app_bus_add(f.app, NULL, &added) == BM_OK);
     BM_REQUIRE(bm_app_group_create(f.app, NULL, NULL, 0, &group) == BM_OK);
     BM_CHECK_EQ_U(bus(&f, added)->channels, 2);
     BM_CHECK_EQ_U(bus(&f, group)->channels, 2);
-    BM_CHECK(!bm_bus_is_direct(bus(&f, group)));
+    BM_CHECK(!!bm_bus_to_master(bus(&f, group)));
     poll(&f);
     f.n_state = 0;
     const uint32_t rev = f.model->revision;
@@ -152,20 +185,20 @@ BM_TEST(a_bus_is_stereo_on_the_master_until_it_is_configured)
     BM_CHECK_EQ_I(bm_app_bus_configure(f.app, f.bus, NULL, 1, NULL), BM_OK);
     BM_CHECK_EQ_U(bus(&f, f.bus)->channels, 1);
     BM_CHECK_STR(bus(&f, f.bus)->name, "Bus 1");
-    BM_CHECK(!bm_bus_is_direct(bus(&f, f.bus)));
+    BM_CHECK(!!bm_bus_to_master(bus(&f, f.bus)));
     BM_CHECK_EQ_I(set_out(&f, f.bus, "dummy:0", 3), BM_OK);
     BM_CHECK_EQ_U(bus(&f, f.bus)->channels, 1);
-    BM_CHECK(bm_bus_is_direct(bus(&f, f.bus)));
-    BM_CHECK_STR(bus(&f, f.bus)->output.device, "dummy:0");
-    BM_CHECK_EQ_U(bus(&f, f.bus)->output.channel, 3);
+    BM_CHECK(!bm_bus_to_master(bus(&f, f.bus)));
+    BM_CHECK_STR(bus(&f, f.bus)->outputs[0].device, "dummy:0");
+    BM_CHECK_EQ_U(bus(&f, f.bus)->outputs[0].left, 3);
     BM_CHECK_EQ_I(bm_app_bus_configure(f.app, f.bus, "Cue", 0, NULL), BM_OK);
     BM_CHECK_STR(bus(&f, f.bus)->name, "Cue");
-    BM_CHECK_EQ_U(bus(&f, f.bus)->output.channel, 3);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->outputs[0].left, 3);
     const bm_output_ref wide = out_ref("dummy:0", 4);
     BM_CHECK_EQ_I(bm_app_bus_configure(f.app, group, "Drums", 1, &wide), BM_OK);
     BM_CHECK_STR(bus(&f, group)->name, "Drums");
     BM_CHECK_EQ_U(bus(&f, group)->channels, 1);
-    BM_CHECK_EQ_U(bus(&f, group)->output.channel, 4);
+    BM_CHECK_EQ_U(bus(&f, group)->outputs[0].left, 4);
     BM_CHECK_EQ_U(bus(&f, group)->role, BM_BUS_ROLE_GROUP);
     poll(&f);
     BM_CHECK_EQ_I(f.n_state, 4);
@@ -173,11 +206,11 @@ BM_TEST(a_bus_is_stereo_on_the_master_until_it_is_configured)
 
     /* back to the master: the channel of a direct out that is no more is 0 */
     BM_CHECK_EQ_I(set_out(&f, f.bus, "", 9), BM_OK);
-    BM_CHECK(!bm_bus_is_direct(bus(&f, f.bus)));
-    BM_CHECK_EQ_U(bus(&f, f.bus)->output.channel, 0);
+    BM_CHECK(!!bm_bus_to_master(bus(&f, f.bus)));
+    BM_CHECK_EQ_U(bus(&f, f.bus)->outputs[0].left, 0);
     /* a card that is not there is kept, as a track's input is */
     BM_CHECK_EQ_I(set_out(&f, added, "alsa:Gone:0", 12), BM_OK);
-    BM_CHECK_STR(bus(&f, added)->output.device, "alsa:Gone:0");
+    BM_CHECK_STR(bus(&f, added)->outputs[0].device, "alsa:Gone:0");
 
     /* errors change nothing */
     BM_CHECK_EQ_I(bm_app_bus_configure(f.app, f.bus, NULL, 3, NULL), BM_ERR_INVALID);
@@ -197,7 +230,7 @@ BM_TEST(undo_and_redo_restore_width_and_output)
     BM_CHECK(heard(&f, 1, 0, 0.0f) < 1e-9);
 
     BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);       /* the output */
-    BM_CHECK(!bm_bus_is_direct(bus(&f, f.bus)));
+    BM_CHECK(!!bm_bus_to_master(bus(&f, f.bus)));
     BM_CHECK_EQ_U(bus(&f, f.bus)->channels, 1);
     BM_CHECK(heard(&f, 12, 0, SQ) < 1e-6);                        /* mono, on the master */
     BM_CHECK(heard(&f, 1, 2, 0.0f) < 1e-9);
@@ -207,8 +240,8 @@ BM_TEST(undo_and_redo_restore_width_and_output)
     BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
     BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
     BM_CHECK_EQ_U(bus(&f, f.bus)->channels, 1);
-    BM_CHECK_STR(bus(&f, f.bus)->output.device, "dummy:0");
-    BM_CHECK_EQ_U(bus(&f, f.bus)->output.channel, 2);
+    BM_CHECK_STR(bus(&f, f.bus)->outputs[0].device, "dummy:0");
+    BM_CHECK_EQ_U(bus(&f, f.bus)->outputs[0].left, 2);
     BM_CHECK(heard(&f, 12, 2, 1.0f) < 1e-6);
     BM_CHECK(heard(&f, 1, 0, 0.0f) < 1e-9);
     bfix_close(&f);
@@ -329,6 +362,252 @@ BM_TEST(a_mono_bus_plays_one_channel)
     bfix_close(&f);
 }
 
+/* ------------------------------------------------------------------------
+ * Several outputs, any two channels
+ * --------------------------------------------------------------------- */
+
+BM_TEST(a_bus_plays_on_every_one_of_its_outputs)
+{
+    bfix f;
+    BM_REQUIRE(bfix_open(&f, true, true));
+    /* hard left: the bus's left side has the track, its right side nothing */
+    BM_REQUIRE(set_param(&f, BM_STRIP_TRACK, f.track, BM_PARAM_PAN, 0, -1.0f) == BM_OK);
+
+    /* the master and a direct out whose left is output 6 and right output 3 */
+    bm_output_ref outs[BM_STRIP_OUTPUTS + 1];
+    outs[0] = lr("", 0, 0);
+    outs[1] = lr("dummy:0", 5, 2);
+    BM_REQUIRE(set_outs(&f, f.bus, outs, 2) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->n_outputs, 2);
+    BM_CHECK(bm_bus_to_master(bus(&f, f.bus)));
+    BM_CHECK_EQ_U(bus(&f, f.bus)->outputs[1].left, 5);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->outputs[1].right, 2);
+    BM_CHECK(heard(&f, 12, 0, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 5, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 1, 0.0f) < 1e-9);
+    BM_CHECK(heard(&f, 1, 2, 0.0f) < 1e-9);
+    BM_REQUIRE(set_param(&f, BM_STRIP_TRACK, f.track, BM_PARAM_PAN, 0, 1.0f) == BM_OK);
+    BM_CHECK(heard(&f, 12, 1, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 2, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 0, 0.0f) < 1e-9);
+    BM_CHECK(heard(&f, 1, 5, 0.0f) < 1e-9);
+
+    /* a third: both sides on one output */
+    outs[2] = lr("dummy:0", 4, 4);
+    BM_REQUIRE(set_outs(&f, f.bus, outs, 3) == BM_OK);
+    BM_CHECK(heard(&f, 12, 4, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 2, 1.0f) < 1e-6);
+
+    /* The middle one goes.  Those that stay play on untouched, from the
+     * very next block: no switch of theirs is thrown. */
+    outs[1] = outs[2];
+    BM_REQUIRE(set_outs(&f, f.bus, outs, 2) == BM_OK);
+    for (int i = 0; i < 8; i++) {
+        BM_CHECK(heard(&f, 1, 4, 1.0f) < 1e-6);
+        BM_CHECK(heard(&f, 0, 1, 1.0f) < 1e-6);
+    }
+    BM_CHECK(heard(&f, 12, 2, 0.0f) < 1e-9);
+    /* the same list again changes nothing that is heard */
+    BM_REQUIRE(set_outs(&f, f.bus, outs, 2) == BM_OK);
+    BM_CHECK(heard(&f, 1, 4, 1.0f) < 1e-6);
+
+    /* A change of channels: heard on the new ones, gone from the old. */
+    outs[1] = lr("dummy:0", 3, 5);
+    BM_REQUIRE(set_outs(&f, f.bus, outs, 2) == BM_OK);
+    BM_CHECK(heard(&f, 12, 5, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 4, 0.0f) < 1e-9);
+    BM_CHECK(heard(&f, 1, 3, 0.0f) < 1e-9);
+
+    /* Without the master among them it is not in the master. */
+    BM_REQUIRE(set_outs(&f, f.bus, &outs[1], 1) == BM_OK);
+    BM_CHECK(!bm_bus_to_master(bus(&f, f.bus)));
+    BM_CHECK(heard(&f, 12, 1, 0.0f) < 1e-9);
+    BM_CHECK(heard(&f, 1, 5, 1.0f) < 1e-6);
+    /* With none it plays nowhere. */
+    BM_REQUIRE(set_outs(&f, f.bus, NULL, 0) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->n_outputs, 0);
+    for (uint32_t c = 0; c < OUTS; c++) BM_CHECK(heard(&f, c ? 1 : 12, c, 0.0f) < 1e-9);
+
+    /* Undo and redo go through the lists. */
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->n_outputs, 1);
+    BM_CHECK(heard(&f, 12, 5, 1.0f) < 1e-6);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->n_outputs, 2);
+    BM_CHECK(heard(&f, 12, 1, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 5, 1.0f) < 1e-6);
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->n_outputs, 0);
+    BM_CHECK(heard(&f, 12, 5, 0.0f) < 1e-9);
+
+    /* What is refused changes nothing: too many, the master twice. */
+    for (uint32_t i = 0; i <= BM_STRIP_OUTPUTS; i++) outs[i] = lr("dummy:0", (uint16_t)i, 0);
+    BM_CHECK_EQ_I(set_outs(&f, f.bus, outs, BM_STRIP_OUTPUTS + 1), BM_ERR_FULL);
+    outs[0] = outs[2] = lr("", 0, 0);
+    BM_CHECK_EQ_I(set_outs(&f, f.bus, outs, 3), BM_ERR_INVALID);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->n_outputs, 0);
+    BM_CHECK_EQ_I(set_outs(&f, 7777, outs, 1), BM_ERR_NOT_FOUND);
+    /* as many as there are places */
+    outs[2] = lr("dummy:0", 2, 3);
+    BM_REQUIRE(set_outs(&f, f.bus, outs, BM_STRIP_OUTPUTS) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->n_outputs, BM_STRIP_OUTPUTS);
+    BM_CHECK(heard(&f, 12, 3, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 1, 1.0f) < 1e-6);
+    bfix_close(&f);
+}
+
+BM_TEST(the_master_plays_on_its_further_outputs)
+{
+    bfix f;
+    BM_REQUIRE(bfix_open(&f, true, false));
+    bm_output_ref outs[BM_STRIP_OUTPUTS];
+    outs[0] = lr("dummy:0", 2, 3);
+    outs[1] = lr("dummy:0", 5, 4);
+    /* set while the engine is stopped: there when it starts */
+    BM_REQUIRE(bm_app_master_set_outputs(f.app, outs, 1) == BM_OK);
+    BM_REQUIRE(bm_app_engine_start(f.app) == BM_OK);
+    BM_REQUIRE(set_param(&f, BM_STRIP_TRACK, f.track, BM_PARAM_PAN, 0, -1.0f) == BM_OK);
+    BM_CHECK(heard(&f, 12, 0, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 2, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 1, 0.0f) < 1e-9);
+    BM_CHECK(heard(&f, 1, 3, 0.0f) < 1e-9);
+
+    /* a second one, its sides crossed; the master's fader is in all */
+    BM_REQUIRE(bm_app_master_set_outputs(f.app, outs, 2) == BM_OK);
+    bm_app_get_model(f.app, f.model);
+    BM_CHECK_EQ_U(f.model->master.n_outputs, 2);
+    BM_CHECK_EQ_U(f.model->master.outputs[1].left, 5);
+    BM_REQUIRE(set_param(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -6.0206f) == BM_OK);
+    BM_CHECK(heard(&f, 12, 5, 0.5f) < 1e-5);
+    BM_CHECK(heard(&f, 1, 2, 0.5f) < 1e-5);
+    BM_CHECK(heard(&f, 1, 0, 0.5f) < 1e-5);
+    BM_CHECK(heard(&f, 1, 4, 0.0f) < 1e-9);
+    BM_REQUIRE(set_param(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, 0.0f) == BM_OK);
+    heard(&f, 12, 0, 1.0f);
+
+    /* the first goes: the other and the master's own do not move */
+    BM_REQUIRE(bm_app_master_set_outputs(f.app, &outs[1], 1) == BM_OK);
+    for (int i = 0; i < 8; i++) {
+        BM_CHECK(heard(&f, 1, 5, 1.0f) < 1e-6);
+        BM_CHECK(heard(&f, 0, 0, 1.0f) < 1e-6);
+    }
+    BM_CHECK(heard(&f, 12, 2, 0.0f) < 1e-9);
+
+    /* a bus on a direct out is not in them: they are the master */
+    BM_REQUIRE(set_out(&f, f.bus, "dummy:0", 2) == BM_OK);
+    BM_CHECK(heard(&f, 12, 5, 0.0f) < 1e-9);
+    BM_CHECK(heard(&f, 1, 2, 1.0f) < 1e-6);
+    BM_REQUIRE(set_out(&f, f.bus, NULL, 0) == BM_OK);
+
+    /* undo, redo */
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);     /* the bus on the master */
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);     /* the bus on its direct out */
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);     /* one output */
+    bm_app_get_model(f.app, f.model);
+    BM_CHECK_EQ_U(f.model->master.n_outputs, 2);
+    BM_CHECK(heard(&f, 12, 2, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 5, 1.0f) < 1e-6);
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_CHECK(heard(&f, 12, 2, 0.0f) < 1e-9);
+
+    /* refused: no device, too many */
+    outs[0] = lr("", 0, 0);
+    BM_CHECK_EQ_I(bm_app_master_set_outputs(f.app, outs, 1), BM_ERR_INVALID);
+    for (uint32_t i = 0; i < BM_STRIP_OUTPUTS; i++) outs[i] = lr("dummy:0", (uint16_t)i, 0);
+    BM_CHECK_EQ_I(bm_app_master_set_outputs(f.app, outs, BM_STRIP_OUTPUTS), BM_ERR_FULL);
+    bm_app_get_model(f.app, f.model);
+    BM_CHECK_EQ_U(f.model->master.n_outputs, 1);
+    /* none again */
+    BM_REQUIRE(bm_app_master_set_outputs(f.app, NULL, 0) == BM_OK);
+    BM_CHECK(heard(&f, 12, 5, 0.0f) < 1e-9);
+    BM_CHECK(heard(&f, 1, 0, 1.0f) < 1e-6);
+    bfix_close(&f);
+}
+
+/* ------------------------------------------------------------------------
+ * Send bus or mix bus
+ * --------------------------------------------------------------------- */
+
+static const bm_track_model *track(bfix *f)
+{
+    bm_app_get_model(f->app, f->model);
+    const int i = bm_model_find_track(f->model, f->track);
+    return i >= 0 ? &f->model->tracks[i] : NULL;
+}
+
+BM_TEST(a_mix_bus_takes_main_outputs_and_no_sends)
+{
+    bfix f;
+    BM_REQUIRE(bfix_open(&f, true, true));
+    const uint16_t slot = bus(&f, f.bus)->slot;
+    BM_CHECK_EQ_U(bus(&f, f.bus)->role, BM_BUS_ROLE_BUS);
+    BM_CHECK(heard(&f, 12, 0, SQ) < 1e-6);                 /* through its send */
+
+    /* A mix bus: the send into it is gone, and cannot be set. */
+    BM_REQUIRE(set_role(&f, f.bus, BM_BUS_ROLE_MIX) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->role, BM_BUS_ROLE_MIX);
+    BM_CHECK(track(&f)->sends[slot].level_db == BM_GAIN_MIN_DB);
+    BM_CHECK_EQ_I(set_param(&f, BM_STRIP_TRACK, f.track, BM_PARAM_SEND, f.bus, 0.0f), BM_ERR_INVALID);
+    BM_CHECK(heard(&f, 12, 0, 0.0f) < 1e-9);
+    BM_CHECK_EQ_I(set_role(&f, f.bus, BM_BUS_ROLE_MIX), BM_OK);          /* again: nothing */
+
+    /* The track's main output goes to the master until it is sent there. */
+    BM_REQUIRE(set_param(&f, BM_STRIP_TRACK, f.track, BM_PARAM_TO_MASTER, 0, 1.0f) == BM_OK);
+    BM_REQUIRE(set_param(&f, BM_STRIP_BUS, f.bus, BM_PARAM_GAIN, 0, -6.0206f) == BM_OK);
+    BM_CHECK_EQ_U(track(&f)->group_id, 0);
+    BM_CHECK(heard(&f, 12, 0, SQ) < 1e-6);
+    BM_REQUIRE(bm_app_group_assign(f.app, f.bus, &f.track, 1) == BM_OK);
+    BM_CHECK_EQ_U(track(&f)->group_id, f.bus);
+    BM_CHECK(heard(&f, 12, 0, 0.5f * SQ) < 1e-5);          /* through the bus's fader */
+    /* ... wherever the bus plays */
+    BM_REQUIRE(set_out(&f, f.bus, "dummy:0", 2) == BM_OK);
+    BM_CHECK(heard(&f, 12, 2, 0.5f * SQ) < 1e-5);
+    BM_CHECK(heard(&f, 1, 0, 0.0f) < 1e-9);
+
+    /* A send bus again: its tracks are back on the master, nothing sends. */
+    BM_REQUIRE(set_role(&f, f.bus, BM_BUS_ROLE_BUS) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->role, BM_BUS_ROLE_BUS);
+    BM_CHECK_EQ_U(track(&f)->group_id, 0);
+    BM_CHECK(heard(&f, 12, 0, SQ) < 1e-6);
+    BM_CHECK(heard(&f, 1, 2, 0.0f) < 1e-9);
+    BM_CHECK_EQ_I(bm_app_group_assign(f.app, f.bus, &f.track, 1), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(set_param(&f, BM_STRIP_TRACK, f.track, BM_PARAM_SEND, f.bus, -6.0206f), BM_OK);
+    BM_CHECK(heard(&f, 12, 2, 0.25f * SQ) < 1e-5);         /* send -6 dB, bus -6 dB */
+
+    /* Undo: the send off, then the mix bus with its track; redo. */
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->role, BM_BUS_ROLE_MIX);
+    BM_CHECK_EQ_U(track(&f)->group_id, f.bus);
+    BM_CHECK(heard(&f, 12, 2, 0.5f * SQ) < 1e-5);
+    BM_CHECK(heard(&f, 1, 0, 0.0f) < 1e-9);
+    BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
+    BM_CHECK_EQ_U(bus(&f, f.bus)->role, BM_BUS_ROLE_BUS);
+    BM_CHECK(heard(&f, 12, 0, SQ) < 1e-6);
+    BM_CHECK(heard(&f, 1, 2, 0.0f) < 1e-9);
+
+    /* A group stays a group; other roles are none. */
+    uint32_t group = 0;
+    BM_REQUIRE(bm_app_group_create(f.app, NULL, NULL, 0, &group) == BM_OK);
+    BM_CHECK_EQ_I(set_role(&f, group, BM_BUS_ROLE_MIX), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(set_role(&f, group, BM_BUS_ROLE_BUS), BM_ERR_INVALID);
+    BM_CHECK_EQ_U(bus(&f, group)->role, BM_BUS_ROLE_GROUP);
+    BM_CHECK_EQ_I(set_role(&f, f.bus, BM_BUS_ROLE_GROUP), BM_ERR_INVALID);
+    BM_CHECK_EQ_I(set_role(&f, 7777, BM_BUS_ROLE_MIX), BM_ERR_NOT_FOUND);
+    /* a name and a role in one call: both or neither */
+    bm_bus_change c;
+    memset(&c, 0, sizeof c);
+    c.name = "Nope";
+    c.role = BM_BUS_ROLE_MIX;
+    BM_CHECK_EQ_I(bm_app_bus_change(f.app, group, &c), BM_ERR_INVALID);
+    BM_CHECK(strcmp(bus(&f, group)->name, "Nope") != 0);
+    BM_CHECK_EQ_I(bm_app_bus_change(f.app, f.bus, &c), BM_OK);
+    BM_CHECK_STR(bus(&f, f.bus)->name, "Nope");
+    BM_CHECK_EQ_U(bus(&f, f.bus)->role, BM_BUS_ROLE_MIX);
+    bfix_close(&f);
+}
+
 BM_TEST(a_restart_of_the_engine_keeps_width_and_direct_out)
 {
     bfix f;
@@ -385,5 +664,8 @@ BM_TEST_MAIN("app_buses",
              BM_CASE(a_bus_is_configured_only_while_not_recording),
              BM_CASE(a_direct_out_plays_on_its_outputs_and_not_on_the_master),
              BM_CASE(a_mono_bus_plays_one_channel),
+             BM_CASE(a_bus_plays_on_every_one_of_its_outputs),
+             BM_CASE(the_master_plays_on_its_further_outputs),
+             BM_CASE(a_mix_bus_takes_main_outputs_and_no_sends),
              BM_CASE(a_restart_of_the_engine_keeps_width_and_direct_out),
              BM_CASE(a_bus_that_changes_its_width_gets_its_effects_made_again))

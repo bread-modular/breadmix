@@ -141,6 +141,26 @@ in Audio MIDI Setup when it is safe to change them for other apps.
 For any route, check **Master out L / R** in the **Audio** tab, select the mic
 channel on a track, and check its meter before unmuting at low volume.
 
+### Outputs of buses and the master
+
+The **OUTPUTS** lines of a bus, a group and the master
+([User guide](USER_GUIDE.md#2-the-mixer)) offer the outputs of the clock
+master, the one device BreadMix plays on:
+
+- **Default input + output**: the outputs of the default output device alone,
+  two on the built-in speakers or headphones.
+- **One interface as clock master**: all its outputs (up to 64).
+- **An Aggregate Device as clock master**: the outputs of all its devices,
+  numbered in the aggregate's order. This is how a bus plays on a second
+  device.
+
+A session remembers an output by the ID of its device. Opened with another
+clock master, the line is shown as not available and is silent until that
+device is the clock master again.
+
+This part has not been built or run on a Mac yet: see
+[macOS validation](ROADMAP.md#macos-validation) for the checks that are open.
+
 ## MIDI inputs
 
 Connect the controller to the Mac running `breadmixd`. The **MIDI** tab lists

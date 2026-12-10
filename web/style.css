@@ -157,7 +157,6 @@ body.pinbuses #mixer { scroll-padding-right: var(--pinned-w); }
 .shead { border: 0; background: none; padding: 8px 10px 6px; cursor: pointer; display: flex; align-items: baseline; gap: 8px; text-align: left; flex: 1; min-width: 0; border-radius: 8px 8px 0 0; }
 .shead:hover { background: var(--surface-2); }
 .strip.master .shead { cursor: default; background: none; padding-bottom: 2px; }
-.strip.master .soutput { padding: 0 10px 5px; }
 .sname { font-weight: 700; letter-spacing: 0.12em; font-size: 12px; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ssub { color: var(--text-muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .rename { flex: 1; min-width: 0; margin: 4px 4px 2px; height: 22px; background: var(--surface-0); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; font-size: 11px; font-weight: 700; user-select: text; }
@@ -165,11 +164,11 @@ body.pinbuses #mixer { scroll-padding-right: var(--pinned-w); }
 .sinput:hover .ssub { color: var(--text-primary); }
 .sinput.missing .ssub { color: var(--warning); }
 .sinput.none .ssub { font-style: italic; }
-/* a bus's or group's output line (the master, or its direct out), like a track's input line */
-.sout { border: 0; background: none; padding: 0 10px 6px; text-align: left; cursor: pointer; min-width: 0; display: flex; }
-.sout:hover .ssub { color: var(--text-primary); }
-.sout.direct .ssub { color: var(--text-secondary); }
-.sout.missing .ssub { color: var(--warning); }
+/* a track's output line (the master, a mix bus or its group), under its input line */
+.sroute.tobus .ssub { color: var(--text-secondary); }
+/* a bus is a send bus or a mix bus */
+.srole { display: flex; margin: 0 10px 6px; }
+.srole button { flex: 1 1 auto; min-width: 0; height: 18px; padding: 0 3px; font-size: 9px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; overflow: hidden; text-overflow: ellipsis; }
 .mbtns { display: flex; align-items: center; gap: 4px; padding: 4px 10px 6px; }
 .mb { position: relative; background: var(--surface-2); border: 1px solid var(--line); border-radius: 3px; padding: 0 5px; height: 26px; flex: 1; min-width: 0; cursor: pointer; color: var(--text-muted); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; }
 .mb.off.on { background: var(--critical); border-color: var(--critical); color: #fff; }
@@ -214,6 +213,23 @@ svg.knob { width: 34px; height: 34px; flex: 0 0 34px; cursor: ns-resize; touch-a
 .inserts { padding: 4px 10px; }
 .inserts > .cap { margin-bottom: 0; }
 
+/* The outputs of a bus, a group and the master: one line each, as the rows of the inserts, and Add. */
+.outputs { padding: 4px 10px 6px; }
+.outputs > .cap { margin-bottom: 3px; }
+.outputs .owidth { color: var(--text-secondary); }
+.outs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; grid-auto-rows: var(--fx-row, 22px); }
+.outrow { display: flex; align-items: center; min-width: 0; height: var(--fx-row, 22px); padding: 0 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-0); cursor: pointer; text-align: left; }
+.outrow .ssub { color: var(--text-secondary); }
+.outrow:hover { border-color: var(--text-muted); }
+.outrow:hover .ssub { color: var(--text-primary); }
+.outrow.missing .ssub { color: var(--warning); }
+.outrow.none .ssub { font-style: italic; }
+.outadd { display: block; width: 100%; height: var(--fx-row, 22px); margin-top: 3px; border: 1px dashed var(--line); border-radius: 6px; background: none; color: var(--text-muted); font-size: 13px; line-height: 1; cursor: pointer; }
+.outadd:hover { border-color: var(--text-muted); }
+.outs:empty { display: none; }
+.outs:empty ~ .outadd { margin-top: 0; }
+.outnone { font-size: 11px; font-style: italic; color: var(--warning); padding: 1px 0 4px; }
+
 /* Occupied insert positions in a scrollable list, with one Add button below. */
 .slots { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 3px; padding: 3px 0; }
 #tracks .slots { min-height: var(--track-fx-height, 0); }
@@ -237,8 +253,8 @@ svg.knob { width: 34px; height: 34px; flex: 0 0 34px; cursor: ns-resize; touch-a
 .strip.fxsel .shead { box-shadow: inset 0 -2px 0 var(--accent); }
 body.fxed-open #mixer { overflow-y: auto; }
 
-.strip > .sec.fad { flex: 1 1 0; display: flex; flex-direction: column; min-height: 100px; }
-.strip.bus > .sec.fad, .strip.master > .sec.fad { flex: 0 1 var(--fad-h, 100%); margin-top: auto; }
+/* every fader has the height the fullest strip leaves (strips.js layout()), at the bottom */
+.strip > .sec.fad { flex: 0 1 var(--fad-h, 100%); margin-top: auto; display: flex; flex-direction: column; min-height: 100px; }
 .fadrow { flex: 1; display: flex; justify-content: center; align-items: stretch; gap: 10px; min-height: 50px; margin: 2px 0 6px; }
 .fader { position: relative; width: 66px; flex: 0 0 auto; cursor: ns-resize; touch-action: pan-x; border-radius: 6px; }
 .fader::before { content: ""; position: absolute; left: 43px; top: 6px; bottom: 6px; width: 4px; background: var(--track); border-radius: 2px; }
@@ -275,9 +291,9 @@ body.fxed-open #mixer { overflow-y: auto; }
 @media (max-width: 2300px) {
   .strip.bus, .strip.master { width: 100px; }
   .strip.bus .shead, .strip.master .shead { padding: 7px 7px 2px; flex-direction: column; gap: 0; align-items: stretch; }
-  .strip.master .soutput { padding: 0 7px 5px; }
   .strip.bus .sname, .strip.master .sname { font-size: 11px; letter-spacing: 0.06em; }
-  .strip.bus .sout { padding: 0 7px 5px; }
+  .strip.bus .srole { margin: 0 7px 5px; }
+  .strip.bus .outputs, .strip.master .outputs { padding: 4px 7px 6px; }
   .strip.bus .mbtns, .strip.master .mbtns { padding: 4px 7px 5px; }
   .strip.bus .sec, .strip.master .sec { padding: 5px 7px 6px; }
   .strip.bus .cap, .strip.master .cap { font-size: 9px; letter-spacing: 0.04em; }

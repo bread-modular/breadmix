@@ -44,13 +44,14 @@ bool bm_param_parse(const char *name, bm_param *out)
 
 const char *bm_bus_role_name(uint8_t role)
 {
-    return role == BM_BUS_ROLE_GROUP ? "group" : "return";
+    return role == BM_BUS_ROLE_GROUP ? "group" : role == BM_BUS_ROLE_MIX ? "mix" : "return";
 }
 
 bool bm_bus_role_parse(const char *name, bm_bus_role *out)
 {
     if (strcmp(name, "return") == 0) *out = BM_BUS_ROLE_BUS;
     else if (strcmp(name, "group") == 0) *out = BM_BUS_ROLE_GROUP;
+    else if (strcmp(name, "mix") == 0) *out = BM_BUS_ROLE_MIX;
     else return false;
     return true;
 }
@@ -141,7 +142,7 @@ void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *
     bm_json_key(o, "sends");
     bm_json_begin_array(o);
     for (uint32_t b = 0; b < m->n_buses; b++) {
-        if (m->buses[b].role == BM_BUS_ROLE_GROUP) continue;   /* nothing sends to a group */
+        if (bm_bus_takes_outputs(m->buses[b].role)) continue;   /* nothing sends to a group or a mix bus */
         const bm_send_model *s = &t->sends[m->buses[b].slot];
         bm_json_begin_object(o);
         put_key_uint(o, "bus", m->buses[b].id);
@@ -155,6 +156,19 @@ void bm_json_put_track(bm_json_out *o, const bm_model *m, const bm_track_model *
     bm_json_end_object(o);
 }
 
+static void put_outputs(bm_json_out *o, const bm_output_ref *outs, uint32_t n)
+{
+    bm_json_begin_array(o);
+    for (uint32_t i = 0; i < n; i++) {
+        bm_json_begin_object(o);
+        put_key_str(o, "device", outs[i].device);
+        put_key_uint(o, "left", outs[i].left);
+        put_key_uint(o, "right", outs[i].right);
+        bm_json_end_object(o);
+    }
+    bm_json_end_array(o);
+}
+
 void bm_json_put_bus(bm_json_out *o, const bm_model *m, const bm_bus_model *b, bool wire)
 {
     bm_json_begin_object(o);
@@ -162,12 +176,9 @@ void bm_json_put_bus(bm_json_out *o, const bm_model *m, const bm_bus_model *b, b
     put_key_str(o, "name", b->name);
     put_key_str(o, "role", bm_bus_role_name(b->role));
     put_key_uint(o, "channels", b->channels == 1 ? 1 : 2);
-    /* where it plays: device "" = the master, else its direct out */
-    bm_json_key(o, "output");
-    bm_json_begin_object(o);
-    put_key_str(o, "device", b->output.device);
-    put_key_uint(o, "channel", b->output.channel);
-    bm_json_end_object(o);
+    /* where it plays: device "" = the master, else a direct out */
+    bm_json_key(o, "outputs");
+    put_outputs(o, b->outputs, b->n_outputs < BM_STRIP_OUTPUTS ? b->n_outputs : BM_STRIP_OUTPUTS);
     put_key_float(o, "gain", b->gain_db);
     put_key_float(o, "pan", b->pan);
     put_key_bool(o, "mute", b->mute);
@@ -183,6 +194,10 @@ void bm_json_put_master(bm_json_out *o, const bm_model *m, bool wire)
     bm_json_begin_object(o);
     put_key_float(o, "gain", master->gain_db);
     put_key_bool(o, "mute", master->mute);
+    /* its further outputs, besides the two of the settings */
+    bm_json_key(o, "outputs");
+    put_outputs(o, master->outputs,
+                master->n_outputs < BM_STRIP_OUTPUTS - 1 ? master->n_outputs : BM_STRIP_OUTPUTS - 1);
     bm_json_key(o, "inserts");
     put_inserts(o, m, BM_STRIP_MASTER, 0, wire);
     bm_json_end_object(o);

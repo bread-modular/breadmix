@@ -95,7 +95,7 @@ test_app_sidechain
 test_server_sidechain
 test_render_sidechain
 
-## Mono or stereo buses and groups; a bus on a direct out of the sound card instead of the master: heard where it plays, undone, saved and opened; offline the same
+## Mono or stereo buses and groups; a bus on direct outs of the sound card, with the master or instead of it, on any two channels; several outputs of a bus and of the master; a bus as send bus or mix bus with tracks routed to it: heard where it plays, undone, saved and opened; offline the same
 test_mixer_buses
 test_app_buses
 test_server_buses

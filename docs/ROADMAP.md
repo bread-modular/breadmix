@@ -54,6 +54,46 @@ long takes with USB and aggregate devices, audio unplug/replug and sleep/wake,
 and MIDI learn and reconnect with a physical controller. Record the Mac, OS,
 devices and observations; do not carry over ALSA results.
 
+**Outputs of buses and the master: not built or run on a Mac yet.** Several
+outputs for a bus, a group and the master, the Send/Mix switch of a bus and
+the output of a track ([User guide](USER_GUIDE.md#2-the-mixer)) were written
+and tested on Linux only (`make check`; `make san` and `make tsan` with GCC
+and with Clang). No file under `src/os/macos/` changed and none is known to need
+a change: the mixer writes to the output channels of the open stream, and the
+CoreAudio backend opens every output of the clock master (up to 64) and
+reports that card as the one a direct out can name. What is missing is the
+proof. On a Mac, with this change checked out:
+
+1. **Build and automated tests.** `make check-plan BASE=main` and its `next:`
+   command (the browser tests need Node 22 and Firefox), then `make san` and
+   `make tsan`: the first build of this code with Apple Clang. Then
+   `make build` and `make test-macos-app`.
+2. **The page in Safari.** The page is tested in Firefox only, and **Open UI**
+   opens the default browser. Check the OUTPUTS section of a bus and of the
+   master, its form (Card, Left, Right), **+** and **Remove**, the Send/Mix
+   switch, the output line of a track, and that all faders keep one height
+   when a strip has four outputs.
+3. **The default pair** (built-in output and microphone). The forms offer one
+   card, "Default input + output", with the outputs of the output device
+   alone. Give a bus a direct out on 1+2 and remove its Master line: it is
+   heard, and the master's fader and mute do not reach it.
+4. **An interface with more than two outputs** as clock master. A bus on 3+4,
+   the same bus on 3+4 and in the master at once, left and right swapped, a
+   mono bus on one output, and a further output of the master on 3+4. While
+   one line plays, add and remove another: no click and no gap on the first.
+5. **An Aggregate Device** as clock master. Its outputs are numbered in the
+   aggregate's order: check that a direct out on a channel of the second
+   device plays there.
+6. **A session that is opened again.** Save, quit and reopen: the lines are
+   back and play. Then open it with another clock master (for the default
+   pair: after another output was chosen in System Settings, which gives the
+   pair another id): the lines are shown as not available and are silent, and
+   play again when the first card is the clock master again.
+7. **Unplug the interface** while a direct out plays, and plug it in again.
+
+Write down the Mac, the OS, the devices and what was seen, below, and remove
+the steps that passed.
+
 For automated coverage of a combined change, run its `make check-plan` and
 the selected checks on Darwin. Dummy or simulated audio, device enumeration,
 and virtual MIDI do not establish physical routing, timing or permissions.

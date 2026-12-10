@@ -9,7 +9,7 @@
 import { PROTO, PARAMS, encodeMeters, isTakeKey, keyTarget, paramKey, peakToLevel, stateValues } from "./protocol.js";
 import { DEFAULT_LIMITS, Taper, clamp } from "./levels.js";
 import { mockFetch } from "./mock_arrange.js";
-import { groupOf, isGroup } from "./group_model.js";
+import { groupOf, isGroup, isMix } from "./group_model.js";
 
 const ROOT = "/home/user/BreadMix";
 const DEFAULT_BUSES = 2;                    // BM_DEFAULT_BUSES: a closed session leaves these
@@ -119,7 +119,7 @@ export class MockServer {
         running: false, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
         master: { device: session ? CARDS[0].id : "", in_channels: 0 }, extra: session ? [{ device: CARDS[1].id, in_channels: 0 }] : [], out: [0, 1], inputs: [], outputs: 0, outs: [],
       },
-      tracks: [], buses: [], master: { gain: 0, mute: false, inserts: noInserts() },
+      tracks: [], buses: [], master: { gain: 0, mute: false, outputs: [], inserts: noInserts() },
     };
     this.state.master.inserts[0] = fxNew("glue", ++this.insertInstance);
     this.state.master.inserts[1] = fxNew("limiter", ++this.insertInstance);
@@ -443,13 +443,14 @@ export class MockServer {
       levels[k++] = peakToLevel(out * Math.sin(th));
       // the main output: into its group, or the master
       const g = groupOf(s);
-      if (s.to_master && busSum.has(g) && isGroup(buses.find((b) => b.id === g))) busSum.set(g, busSum.get(g) + out * out);
+      const dest = buses.find((b) => b.id === g);
+      if (s.to_master && busSum.has(g) && (isGroup(dest) || isMix(dest))) busSum.set(g, busSum.get(g) + out * out);
       else if (s.to_master) sum += out * out;
       for (const d of s.sends) if (busSum.has(d.bus)) busSum.set(d.bus, busSum.get(d.bus) + ((on ? amp : 0) * (d.pre ? 1 : gain(s.gain)) * gain(d.level)) ** 2);
     });
     buses.forEach((b) => {
       const out = b.mute || (buses.some((x) => x.solo) && !b.solo) ? 0 : Math.sqrt(busSum.get(b.id)) * gain(b.gain);
-      if (!b.output?.device) sum += out * out;      // a direct out is not in the master
+      if (b.outputs.some((o) => !o.device)) sum += out * out;   // without the master among its outputs it is not in it
       levels[k++] = peakToLevel(out * 0.7);
       levels[k++] = peakToLevel(b.channels === 1 ? 0 : out * 0.66);   // a mono bus has one level
     });
@@ -479,7 +480,8 @@ export class MockServer {
     let put, now;
     if (p === "send" || p === "send_pre") {
       if (target.t !== "track") throw new Fail("invalid", `a ${target.t} has no ${p}`);
-      if (isGroup(this.state.buses.find((b) => b.id === target.bus))) throw new Fail("invalid", "nothing sends to a group");
+      const to = this.state.buses.find((b) => b.id === target.bus);
+      if (isGroup(to) || isMix(to)) throw new Fail("invalid", `nothing sends to a ${isMix(to) ? "mix bus" : "group"}`);
       const d = strip.sends.find((x) => x.bus === target.bus);
       if (!d) throw new Fail("not_found", `no bus with id ${target.bus}`);
       now = p === "send" ? d.level : Number(d.pre);
@@ -519,8 +521,8 @@ export class MockServer {
 
   // ---- model
 
-  // A track sends to every bus but the groups; its main output feeds its group (`group_id`) or the master.
-  #sendsOf() { return this.state.buses.filter((b) => !isGroup(b)).map((b) => ({ bus: b.id, level: -60, pre: false })); }
+  // A track sends to every send bus; its main output feeds its group or mix bus (`group_id`) or the master.
+  #sendsOf() { return this.state.buses.filter((b) => !isGroup(b) && !isMix(b)).map((b) => ({ bus: b.id, level: -60, pre: false })); }
   #addTrack(name, channels, input) {
     const t = {
       id: this.nextId++, name: name || `Track ${this.state.tracks.length + 1}`, channels, input: input || { device: "", channel: 0 },
@@ -530,7 +532,7 @@ export class MockServer {
     return t;
   }
   #addBus(name) {
-    const b = { id: this.nextId++, name: name || `Bus ${this.state.buses.length + 1}`, role: "return", channels: 2, output: { device: "", channel: 0 }, gain: 0, pan: 0, mute: false, solo: false, inserts: noInserts() };
+    const b = { id: this.nextId++, name: name || `Bus ${this.state.buses.length + 1}`, role: "return", channels: 2, outputs: [{ device: "", left: 0, right: 0 }], gain: 0, pan: 0, mute: false, solo: false, inserts: noInserts() };
     this.state.buses.push(b);
     for (const t of this.state.tracks) t.sends.push({ bus: b.id, level: -60, pre: false });
     return b;
@@ -549,22 +551,67 @@ export class MockServer {
     if (!isGroup(g)) throw new Fail("invalid", `bus ${id} is not a group`);
     return g;
   }
-  // bus.set and group_set (PROTOCOL.md 5.2): any of the name, the width and where it plays, at least one.
+  // One output of a bus or the master (PROTOCOL.md 5.2.2): null or device "" = the master, else a
+  // direct out with "left" and "right", or "channel" (that output and the next).
+  #outputRef(o) {
+    if (o === null) return { device: "", left: 0, right: 0 };
+    if (typeof o !== "object" || Array.isArray(o) || typeof o.device !== "string") throw new Fail("bad_request", "an output must be an object or null");
+    const chan = (v, key) => {
+      if (v === undefined) throw new Fail("bad_request", `"${key}" is missing`);
+      if (!Number.isInteger(v)) throw new Fail(typeof v === "number" && Number.isFinite(v) && Math.floor(v) !== v ? "bad_request" : typeof v === "number" ? "invalid" : "bad_request", `"${key}" must be a whole number`);
+      if (v < 0 || v >= 0xFFFF) throw new Fail("invalid", `"${key}" is out of range`);
+      return v;
+    };
+    let left = 0, right = 0;
+    if (o.left !== undefined || o.right !== undefined) { left = chan(o.left, "left"); right = chan(o.right, "right"); }
+    else if (o.device || o.channel !== undefined) { left = chan(o.channel, "channel"); right = left + 1; }
+    return o.device ? { device: o.device, left, right } : { device: "", left: 0, right: 0 };
+  }
+  // "outputs" (or the one "output"): undefined when the message has neither.
+  #outputList(m, max, master) {
+    if (m.outputs === undefined && m.output === undefined) return undefined;
+    if (m.outputs !== undefined && !Array.isArray(m.outputs)) throw new Fail("bad_request", "\"outputs\" must be an array");
+    const raw = m.outputs ?? [m.output];
+    if (raw.length > max) throw new Fail("full", `no more than ${max} outputs`);
+    const list = raw.map((o) => this.#outputRef(o)), masters = list.filter((o) => !o.device).length;
+    if (master && masters) throw new Fail("invalid", "an output of the master needs a \"device\"");
+    if (masters > 1) throw new Fail("invalid", "the master is among the outputs more than once");
+    return list;
+  }
+  // bus.set and group_set (PROTOCOL.md 5.2): any of the name, the width, the role and where it plays, at least one.
   #busSet(b, m) {
-    if (m.name === undefined && m.channels === undefined && m.output === undefined) throw new Fail("bad_request", "\"name\" is missing");
+    if (m.name === undefined && m.channels === undefined && m.output === undefined && m.outputs === undefined && m.role === undefined) throw new Fail("bad_request", "\"name\" is missing");
     if (m.name !== undefined && typeof m.name !== "string") throw new Fail("bad_request", "\"name\" must be a string");
     if (m.name === "") throw new Fail("invalid", "a name must not be empty");
     if (m.channels !== undefined && m.channels !== 1 && m.channels !== 2) throw new Fail(Number.isInteger(m.channels) ? "invalid" : "bad_request", "\"channels\" must be 1 or 2");
-    let output;
-    if (m.output !== undefined) {
-      const o = m.output;
-      if (o !== null && (typeof o !== "object" || Array.isArray(o) || typeof o.device !== "string")) throw new Fail("bad_request", "\"output\" must be an object or null");
-      if (o?.device && !(Number.isInteger(o.channel) && o.channel >= 0 && o.channel < 0xFFFF)) throw new Fail(o.channel === undefined ? "bad_request" : "invalid", "\"channel\" must be an output channel");
-      output = o?.device ? { device: o.device, channel: o.channel } : { device: "", channel: 0 };
+    let role;
+    if (m.role !== undefined) {
+      if (typeof m.role !== "string") throw new Fail("bad_request", "\"role\" must be a string");
+      role = m.role === "send" ? "return" : m.role;
+      if (role !== "return" && role !== "mix") throw new Fail("invalid", "\"role\" is \"return\" (a send bus) or \"mix\"");
     }
+    const outputs = this.#outputList(m, DEFAULT_LIMITS.outputs, false);
+    if (role && isGroup(b)) throw new Fail("invalid", "a group has no role to change");
     if (m.name !== undefined) b.name = m.name.slice(0, 47);
     if (m.channels !== undefined) b.channels = m.channels;
-    if (output) b.output = output;
+    if (outputs) b.outputs = outputs;
+    if (role && role !== b.role) {
+      b.role = role;
+      // nothing sends to a mix bus (the mappings of those sends go too); a send bus starts with
+      // every send off, and the tracks that went to it go to the master
+      for (const t of this.state.tracks) {
+        t.sends = t.sends.filter((d) => d.bus !== b.id);
+        if (role === "return" && t.group_id === b.id) t.group_id = 0;
+      }
+      if (role === "return") {
+        const order = this.#sendsOf().map((d) => d.bus);
+        for (const t of this.state.tracks) { t.sends.push({ bus: b.id, level: -60, pre: false }); t.sends.sort((x, y) => order.indexOf(x.bus) - order.indexOf(y.bus)); }
+      } else {
+        const n = this.mappings.length;
+        this.mappings = this.mappings.filter((x) => !((x.p === "send" || x.p === "send_pre") && x.bus === b.id));
+        if (this.mappings.length !== n) this.#broadcast(this.#midi());
+      }
+    }
     this.#changed();
   }
   // "tracks" of the group ops: an array of the ids of tracks that are there (as breadmixd checks it)
@@ -764,6 +811,14 @@ export class MockServer {
       this.#forget("bus", m.id);
     },
     "bus.set": (m) => { this.#noRec(); this.#busSet(this.state.buses[this.#find("buses", m.id, "bus")], m); },
+    // the master's further outputs, besides the two of the settings (PROTOCOL.md 5.2.2)
+    "master.set": (m) => {
+      this.#noRec();
+      const outputs = this.#outputList(m, DEFAULT_LIMITS.outputs - 1, true);
+      if (!outputs) throw new Fail("bad_request", "\"outputs\" is missing");
+      this.state.master.outputs = outputs;
+      this.#changed();
+    },
     // PROTOCOL.md 5.2.1; bus.set and bus.remove work on a group as well
     "group_create": (m) => {
       this.#noRec();
@@ -780,7 +835,7 @@ export class MockServer {
       if (m.group_id === undefined) throw new Fail("bad_request", "\"group_id\" is missing");
       if (m.group_id !== null && !(Number.isInteger(m.group_id) && m.group_id >= 0)) throw new Fail("bad_request", "\"group_id\" must be an id");
       const g = m.group_id ?? 0;
-      if (g) this.#groupFor(g);
+      if (g && !isMix(this.state.buses.find((b) => b.id === g))) this.#groupFor(g);   // a group, or a mix bus
       const ids = this.#trackList(m, false);
       let moved = 0;
       for (const t of this.state.tracks) if (ids.includes(t.id) && t.group_id !== g) { t.group_id = g; moved++; }

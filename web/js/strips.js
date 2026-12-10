@@ -2,8 +2,10 @@
 // state never rebuilds what is already there, so a fader being dragged survives it.
 
 import { CHOICES, paramKey } from "./protocol.js";
-import { GROUP_OPS, dropIndex, isGroup, layout, meterOffsets, sendBuses, siblings, stepIndex } from "./group_model.js";
+import { GROUP_OPS, dropIndex, groupBuses, isGroup, isMix, layout, meterOffsets, mixBuses, outputOfTrack, sendBuses, siblings, stepIndex } from "./group_model.js";
 import { Meter, StripMeters, METER_NO_DATA_MS } from "./meters.js";
+import { OUTPUT_OPS } from "./outputs.js";
+import { StripOutputs } from "./strip_outputs.js";
 import { $, btn, closePopover, confirmBox, el, fillSelect, menu, popover, select, setText, setTitle, toast } from "./ui.js";
 
 export class Mixer {
@@ -48,7 +50,7 @@ export class Mixer {
     // layout A: a group's strip where its first track was, its tracks after it; the other tracks where they are
     const byId = new Map(tracks.map((s) => [s.id, s])), shown = [], order = [], groups = [];
     for (const it of layout(state)) {
-      if (it.track) { const s = byId.get(it.track.id); s.inGroup(null); shown.push(s); order.push(s); continue; }
+      if (it.track) { const s = byId.get(it.track.id); s.inGroup(null); s.toBus(outputOfTrack(state, it.track)); shown.push(s); order.push(s); continue; }
       const g = this.strips.get(`group:${it.group.id}`), open = this.app.groups?.isOpen(it.group.id) ?? true, members = it.members.map((t) => byId.get(t.id));
       members.forEach((s, i) => s.inGroup(it.group, open, i === 0, i === members.length - 1));
       g.showMembers(members, open);
@@ -91,8 +93,16 @@ export class Mixer {
     const h = `calc(${rows} * var(--fx-row, 22px) + ${3 * (rows - 1) + 6}px)`;
     if (this.tracks.style.getPropertyValue("--track-fx-height") !== h)
       this.tracks.style.setProperty("--track-fx-height", h);
-    // buses and the master have fewer sections: their faders get the height of the tracks', so all scales line up
-    const fad = this.order.tracks.find((s) => !s.root.hidden)?.root.querySelector(".sec.fad").offsetHeight;
+    // Strips have different sections above the fader (sends on a track, outputs on a bus): every
+    // fader gets the room the fullest strip has left, so all scales line up.  The tracks are alike:
+    // one of them stands for all.
+    const room = (s) => {
+      const above = s.fadrow.parentNode.previousElementSibling;           // the strip is its offset parent
+      return s.root.clientHeight - (above ? above.offsetTop + above.offsetHeight : 0);
+    };
+    const first = this.order.tracks.find((s) => !s.root.hidden);
+    const shown = [first, ...this.order.groups, ...this.order.buses, this.order.master].filter((s) => s && !s.root.hidden && s.root.clientHeight > 0);
+    const fad = shown.length ? Math.max(100, Math.min(...shown.map(room))) : 0;
     if (fad) this.root.style.setProperty("--fad-h", `${fad}px`); else this.root.style.removeProperty("--fad-h");
     const pinned = this.buses.offsetWidth + this.masterBox.offsetWidth;
     this.root.style.setProperty("--master-w", `${this.masterBox.offsetWidth}px`);
@@ -200,17 +210,23 @@ class Strip {
       this.inputBtn.append(this.subNode);
       this.root.append(this.inputBtn);
       this.#headerDrag();
+      // where its main output goes: the master, a mix bus or its group; shown while there is a choice
+      this.routeSub = el("span", "ssub");
+      this.routeBtn = btn("sinput sroute", "", () => this.#routeMenu());
+      this.routeBtn.append(this.routeSub);
+      this.routeBtn.hidden = true;
+      this.root.append(this.routeBtn);
     } else if (kind === "bus") {
-      this.head.append(this.subNode);
-      // where it plays (the master or its direct out) and how wide it is: as a track's input line
-      this.outSub = el("span", "ssub");
-      this.outBtn = btn("sout", "", () => this.#busOutputMenu());
-      this.outBtn.append(this.outSub);
-      this.root.append(this.outBtn);
-    } else {
-      this.outputBtn = btn("sinput soutput", "", () => this.#masterOutputMenu());
-      this.outputBtn.append(this.subNode);
-      this.root.append(this.outputBtn);
+      if (this.group) this.head.append(this.subNode);          // how many tracks it has
+      // a bus is a send bus (a send knob on every track) or a mix bus (tracks play into it); a group is neither
+      if (!this.group) {
+        this.roleSend = btn("", "Send", () => this.#setRole("return"));
+        this.roleMix = btn("", "Mix", () => this.#setRole("mix"), "Mix bus: tracks can play into it instead of the master (choose it as a track's output)");
+        this.roleSeg = el("div", "seg srole", this.roleSend, this.roleMix);
+        this.roleSeg.setAttribute("role", "group");
+        this.roleSeg.setAttribute("aria-label", "Send bus or mix bus");
+        this.root.append(this.roleSeg);
+      }
     }
 
     // switches
@@ -239,6 +255,12 @@ class Strip {
     // inserts: occupied slots and Add; a click opens the editor at the bottom (inserts.js)
     this.inserts = this.app.fx.strip(this);
     this.root.append(this.inserts.node);
+
+    // outputs of a bus, a group and the master: one line each and Add (strip_outputs.js)
+    if (kind !== "track") {
+      this.outputs = new StripOutputs(this);
+      this.root.append(this.outputs.node);
+    }
 
     // fader and meters
     const g = this.key("gain"), capL = el("span", "", "Level");
@@ -285,28 +307,14 @@ class Strip {
       if (m.channels !== this.channels) this.#meters(m.channels);
       this.#updateInput(m);
       this.#updateSends(m, state);
+      this.#updateRoute(m, state);
     } else if (this.kind === "bus") {
       if ((m.channels || 2) !== this.channels) this.#meters(m.channels || 2);
-      this.#updateBusOutput(m);
-      if (this.group) setTitle(this.head, `${m.name}: click to rename, choose its tracks, its output or ungroup`);
-      else setText(this.subNode, `send ${busLetter(sendBuses(state).indexOf(m))}`);
+      this.#updateBus(m, state);
+      this.outputs.update();
     } else {
-      this.#updateMasterOutput(state);
+      this.outputs.update();
     }
-  }
-
-  #updateMasterOutput(state) {
-    const e = state.engine, [l, r] = e.out, ch = `${l + 1}+${r + 1}`;
-    const id = this.app.store.masterDevice(), dev = this.app.store.masterOutputs().find((o) => o.device === id);
-    const name = dev?.name ?? this.app.store.devices.audio.find((d) => d.id === id)?.name ?? id;
-    const missing = id && (!dev || dev.missing || Math.max(l, r) >= dev.channels);
-    setText(this.subNode, id ? `${ch} ${name}` : "no output");
-    this.outputBtn.classList.toggle("missing", !!missing);
-    this.outputBtn.classList.toggle("none", !id);
-    setTitle(this.outputBtn, id
-      ? `Output L ${l + 1}, R ${r + 1}${name ? ` of ${name}` : ""}${missing ? ": not available now" : ""}`
-      : "No output: click to choose one");
-    this.refreshOutput?.();
   }
 
   #updateInput(m) {
@@ -319,21 +327,58 @@ class Strip {
     setTitle(this.inputBtn, m.input.device ? `Input ${ch} of ${name}${missing ? ": not available now, the track is silent" : ""} (${m.channels === 2 ? "stereo" : "mono"})` : "No input: click to choose one");
   }
 
-  // A bus's or group's width and where it plays: the master, or outputs of the card (its direct out).
-  #updateBusOutput(m) {
-    const mono = m.channels === 1, out = m.output ?? { device: "", channel: 0 }, direct = !!out.device;
-    const dev = this.app.store.outputs().find((o) => o.device === out.device), ch = mono ? `${out.channel + 1}` : `${out.channel + 1}+${out.channel + 2}`;
-    const missing = direct && (!dev || out.channel + (mono ? 1 : 2) > dev.channels);
-    const name = dev?.name ?? this.app.store.devices.audio.find((d) => d.id === out.device)?.name ?? out.device;
-    // the card's name is in the title: one card plays, and the strip is narrow
-    setText(this.outSub, `${mono ? "mono " : ""}→ ${direct ? `out ${ch}` : "master"}`);
-    this.outBtn.classList.toggle("missing", !!missing);
-    this.outBtn.classList.toggle("direct", direct);
-    const width = mono ? "Mono" : "Stereo", where = direct ? `direct out ${ch} of ${name}, not in the master${missing ? ": not available now, it is silent" : ""}` : "into the master";
-    setTitle(this.outBtn, `${width}, ${where}: click to change`);
-    this.outBtn.setAttribute("aria-label", `${m.name} output: ${width.toLowerCase()}, ${direct ? `direct out ${ch} of ${name}` : "master"}`);
+  // A bus's or group's width and, for a bus, whether tracks send to it or play into it.
+  #updateBus(m, state) {
+    const mono = m.channels === 1;
     // one channel has a place between left and right, two have a balance
     setText(this.panCap, mono ? "Pan" : "Balance");
+    this.root.classList.toggle("mix", isMix(m));
+    if (this.group) { setTitle(this.head, `${m.name}: click to rename, choose its tracks, mono or stereo, or ungroup`); return; }
+    const mix = isMix(m), letter = mix ? "" : busLetter(sendBuses(state).indexOf(m));
+    setText(this.roleSend, mix ? "Send" : `Send ${letter}`);
+    setTitle(this.roleSend, mix ? "Send bus: every track gets a send knob to it" : `Send bus: send ${letter} of every track feeds it`);
+    for (const [b, on] of [[this.roleSend, !mix], [this.roleMix, mix]]) {
+      b.classList.toggle("sel", on);
+      b.setAttribute("aria-pressed", on);
+    }
+    this.root.setAttribute("aria-label", `${mix ? "Mix bus" : "Send bus"} ${m.name}`);
+  }
+
+  // Makes the bus a send bus ("return") or a mix bus.
+  #setRole(role) {
+    const m = this.model;
+    if ((isMix(m) ? "mix" : "return") === role) return;
+    if (this.app.store.transport.state === "recording") { toast("Buses cannot be changed while recording", "warning"); return; }
+    this.#run(...OUTPUT_OPS.role(this.id, role), role === "mix" ? "Mix bus" : "Send bus");
+  }
+
+  #setWidth(channels) {
+    if (this.app.store.transport.state === "recording") { toast("Buses cannot be changed while recording", "warning"); return; }
+    this.#run(...OUTPUT_OPS.width(this.id, channels, this.group), channels === 1 ? "Mono" : "Stereo");
+  }
+
+  // A track's output line: where its main output goes.  Only while there is something to choose
+  // (a mix bus), so that sessions without one look as they did.
+  #updateRoute(m, state) {
+    const dest = outputOfTrack(state, m), any = mixBuses(state).length > 0;
+    this.routeBtn.hidden = !any;
+    setText(this.routeSub, `→ ${dest ? dest.name : "Master"}`);
+    this.routeBtn.classList.toggle("tobus", !!dest);
+    setTitle(this.routeBtn, `Output: ${dest ? `${isGroup(dest) ? "the group" : "the mix bus"} ${dest.name}` : "the master"}: click to choose`);
+    this.routeBtn.setAttribute("aria-label", `${m.name} output: ${dest ? dest.name : "Master"}`);
+  }
+
+  // The choice: the master, a mix bus, or a group.
+  #routeMenu() {
+    const { store } = this.app, state = store.state, now = outputOfTrack(state, this.model), rec = store.transport.state === "recording";
+    const go = (id, name) => () => { if (id !== (now?.id ?? 0)) this.#run(...GROUP_OPS.assign(id, [this.id]), `Output: ${name}`); };
+    const item = (id, name, label = name) => [`${id === (now?.id ?? 0) ? "✓ " : ""}${label}`, go(id, name), { disabled: rec }];
+    menu(this.routeBtn.hidden ? this.head : this.routeBtn, [
+      rec ? "Outputs cannot be changed while recording" : `${this.model.name}: output`,
+      item(0, "Master"),
+      ...mixBuses(state).map((b) => item(b.id, b.name)),
+      ...groupBuses(state).map((b) => item(b.id, b.name, `Group ${b.name}`)),
+    ]);
   }
 
   // In a group or not: the mark, whether the strip is shown, and where its main output goes.
@@ -346,7 +391,17 @@ class Strip {
     if (g) r.dataset.group = g.id; else delete r.dataset.group;
     r.setAttribute("aria-label", g ? `${this.model.name}, in group ${g.name}` : this.model.name);
     setText(this.mst, g ? "GRP" : "MST");
-    this.mst.dataset.help = help;                // its title: update() ends with tagAll()
+    this.mst.dataset.help = help;
+    setTitle(this.mst, help);
+  }
+
+  // A track outside the groups: its main output feeds the master, or the mix bus `b`.
+  toBus(b) {
+    if (!b || !isMix(b)) return;
+    setText(this.mst, "BUS");
+    this.mst.dataset.help = `To the bus: the track's main output feeds the mix bus ${b.name} instead of the master, besides its sends`;
+    setTitle(this.mst, this.mst.dataset.help);
+    this.root.setAttribute("aria-label", `${this.model.name}, to bus ${b.name}`);
   }
 
   // A group's strip: how many tracks it has, the button that hides them.
@@ -399,13 +454,17 @@ class Strip {
   #headerMenu() {
     if (this.kind === "master") return;
     const { store } = this.app, rec = store.transport.state === "recording", track = this.kind === "track";
-    if (this.group) { menu(this.head, [rec ? "Groups cannot be changed while recording" : this.model.name, ...this.app.groups.groupItems(this.id, () => this.rename(), () => this.#busOutputMenu())]); return; }
+    const mono = this.model.channels === 1, width = [mono ? "Make stereo" : "Make mono", () => this.#setWidth(mono ? 2 : 1), { disabled: rec }];
+    if (this.group) { menu(this.head, [rec ? "Groups cannot be changed while recording" : this.model.name, ...this.app.groups.groupItems(this.id, () => this.rename(), width)]); return; }
+    const mix = this.kind === "bus" && isMix(this.model);
     const op = track ? "track" : "bus", left = track ? stepIndex(store.state, this.id, -1) : -1, right = track ? stepIndex(store.state, this.id, 1) : -1;
     menu(this.head, [
       rec ? "Strips cannot be changed while recording" : null,
       ["Rename…", () => this.rename(), { disabled: rec }],
       track && ["Input…", () => this.#inputMenu(), { disabled: rec }],
-      !track && ["Width and output…", () => this.#busOutputMenu(), { disabled: rec }],
+      !track && width,
+      !track && [mix ? "Make send bus" : "Make mix bus", () => this.#setRole(mix ? "return" : "mix"), { disabled: rec, title: mix ? "Every track gets a send knob to it; the tracks that play into it go back to the master" : "Tracks can play into it instead of the master; the sends to it go" }],
+      track && mixBuses(store.state).length > 0 && ["Output…", () => this.#routeMenu(), { disabled: rec }],
       track && Number.isFinite(this.model.trim) && ["Input trim…", () => {
         const key = this.key("trim"), title = `${this.model.name} input trim`;
         this.trimBox ??= this.#keep(this.app.controls.box(key, title, "trim"));
@@ -416,7 +475,7 @@ class Strip {
       track && ["Move right", () => this.#move(right), { disabled: rec || right < 0 }],
       ...(track ? this.app.groups.trackItems(this.id) : []),
       [`Remove ${op}…`, async () => {
-        const what = track ? "Its settings and MIDI mappings go with it. Recorded takes stay on disk." : "Every track loses its send to it, with the MIDI mappings.";
+        const what = track ? "Its settings and MIDI mappings go with it. Recorded takes stay on disk." : mix ? "The tracks that play into it go back to the master." : "Every track loses its send to it, with the MIDI mappings.";
         if (await confirmBox(`Remove "${this.model.name}"?`, what, "Remove")) this.#run(`${op}.remove`, { id: this.id }, "Remove");
       }, { disabled: rec, danger: true }],
     ]);
@@ -493,47 +552,6 @@ class Strip {
     });
   }
 
-  // A bus or group: mono or stereo; into the master, or straight to outputs of the card.
-  #busOutputMenu() {
-    const { store } = this.app;
-    if (store.transport.state === "recording") { toast("Buses cannot be changed while recording", "warning"); return; }
-    const outs = store.outputs(), m = this.model, now = m.output ?? { device: "", channel: 0 };
-    let device = now.device, channels = m.channels === 1 ? 1 : 2;
-    popover(this.outBtn, (box) => {
-      box.append(el("div", "mhead", `${m.name}: width and output`));
-      const chan = el("select", "vsel"), chanFld = el("label", "fld", "Channel", chan), options = [["", "Master"], ...outs.map((o) => [o.device, o.name])];
-      if (now.device && !outs.some((o) => o.device === now.device)) options.push([now.device, `${store.devices.audio.find((d) => d.id === now.device)?.name ?? now.device} (not available)`]);
-      const note = el("div", "hint");
-      const fill = () => {
-        const n = outs.find((o) => o.device === device)?.channels ?? 0, list = [];
-        for (let c = 0; c + channels <= n; c++) list.push([c, channels === 2 ? `${c + 1} + ${c + 2}` : `${c + 1}`]);
-        fillSelect(chan, list.length ? list : [["", "–"]]);
-        if (device === now.device && now.channel + channels <= n) chan.value = String(now.channel);
-        chanFld.hidden = !device;
-        note.textContent = device ? "A direct out is not in the master: the master's level, mute and effects do not reach it." : channels === 1 ? "One channel, panned into the master." : "";
-        note.hidden = !note.textContent;
-      };
-      const width = el("div", "seg"), mono = btn("", "Mono"), stereo = btn("", "Stereo");
-      const mark = () => { mono.classList.toggle("sel", channels === 1); stereo.classList.toggle("sel", channels === 2); mono.setAttribute("aria-pressed", channels === 1); stereo.setAttribute("aria-pressed", channels === 2); };
-      mono.onclick = () => { channels = 1; mark(); fill(); };
-      stereo.onclick = () => { channels = 2; mark(); fill(); };
-      width.append(mono, stereo);
-      const dev = select(options, device, (v) => { device = v; fill(); }, "Output");
-      chan.setAttribute("aria-label", "Channel");
-      mark();
-      fill();
-      box.append(el("label", "fld", "Width", width), el("label", "fld", "Output", dev), chanFld, note);
-      if (!store.state.engine.running) box.append(el("div", "hint", "The engine is stopped: this is the card of the settings."));
-      const send = () => {
-        const output = !device ? { device: "", channel: 0 } : chan.value === "" ? (device === now.device ? now : null) : { device, channel: Number(chan.value) };
-        if (!output) { toast("That card has no free output for this width", "warning"); return; }
-        closePopover();
-        this.#run("bus.set", { id: this.id, channels, output }, "Width and output");
-      };
-      box.append(el("div", "dbtns", btn("btn primary", "Set", send)));
-    }, "form");
-  }
-
   #inputMenu() {
     const { store } = this.app;
     if (store.transport.state === "recording") { toast("Inputs cannot be changed while recording", "warning"); return; }
@@ -564,57 +582,5 @@ class Strip {
       const ok = btn("btn primary", "Set", () => send(chan.value === "" ? m.input : { device, channel: Number(chan.value) }));
       box.append(el("div", "dbtns", btn("btn", "No input", () => send({ device: "", channel: 0 })), ok));
     }, "form");
-  }
-
-  #masterOutputMenu() {
-    const { store } = this.app;
-    if (store.transport.state !== "stopped") { toast("Stop the transport before changing the output", "warning"); return; }
-    const e = store.state.engine, curMaster = store.masterDevice();
-    let device = curMaster || store.masterOutputs()[0]?.device || "";
-    popover(this.outputBtn, (box) => {
-      box.append(el("div", "mhead", "Master: output"));
-      const dev = el("select", "vsel"), outL = el("select", "vsel"), outR = el("select", "vsel");
-      dev.setAttribute("aria-label", "Output card");
-      outL.setAttribute("aria-label", "Left output");
-      outR.setAttribute("aria-label", "Right output");
-      const ok = btn("btn primary", "Set", () => {
-        if (outL.value === "" || outR.value === "") return;
-        const patch = store.outputSettings(device, Number(outL.value), Number(outR.value));
-        closePopover();
-        if (patch) this.#run("engine.set", patch, "Output");
-      });
-      const fillChannels = (reset) => {
-        const info = store.masterOutputs().find((o) => o.device === device), n = info?.channels ?? 0;
-        const list = Array.from({ length: n }, (_, i) => [i, `Output ${i + 1}`]);
-        const opts = list.length ? list : [["", "–"]];
-        const wantL = !reset && outL.value !== "" && Number(outL.value) < n ? Number(outL.value)
-          : device === curMaster && e.out[0] < n ? e.out[0] : 0;
-        const wantR = !reset && outR.value !== "" && Number(outR.value) < n ? Number(outR.value)
-          : device === curMaster && e.out[1] < n ? e.out[1] : Math.min(1, n - 1);
-        fillSelect(outL, opts, n ? wantL : "");
-        fillSelect(outR, opts, n ? wantR : "");
-        ok.disabled = !n;
-      };
-      const fillDevices = (reset) => {
-        const outputs = store.masterOutputs();
-        const options = outputs.map((o) => [o.device, o.missing ? `${o.name} (not available)` : o.busy && !o.open ? `${o.name} (in use)` : o.name]);
-        if (device && !outputs.some((o) => o.device === device)) options.push([device, `${device} (not available)`]);
-        if (!device && outputs.length) device = outputs[0].device;
-        fillSelect(dev, options.length ? options : [["", "no output card found"]], device);
-        fillChannels(reset);
-      };
-      dev.addEventListener("change", () => { device = dev.value; fillChannels(true); });
-      fillDevices(true);
-      box.append(el("label", "fld", "Card", dev), el("label", "fld", "Left", outL), el("label", "fld", "Right", outR));
-      box.append(el("div", "hint", e.running
-        ? "Applying restarts the audio engine."
-        : "The engine is stopped: these are the cards of the settings."));
-      box.append(el("div", "dbtns", btn("btn", "Cancel", () => closePopover()), ok));
-      this.refreshOutput = () => {
-        if (!box.isConnected) { this.refreshOutput = null; return; }
-        fillDevices(false);
-      };
-    }, "form");
-    if (this.app.client?.link === "synced") this.app.client.call("devices.get").catch(() => {});
   }
 }

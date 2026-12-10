@@ -57,6 +57,7 @@ typedef uint64_t bm_frames_t;
 #define BM_MAX_INPUTS         128   /* input channels over all devices */
 #define BM_MAX_OUTPUTS         64   /* output channels of the master device */
 #define BM_MAX_BLOCK         4096   /* frames per block, upper bound */
+#define BM_STRIP_OUTPUTS        4   /* outputs a bus, a group or the master can have */
 #define BM_INLINE_INSERTS       4   /* original session/protocol slots */
 #define BM_MAX_INSERTS         32   /* addressable positions per strip */
 #define BM_EXTRA_INSERTS      128   /* occupied overflow slots across the session */

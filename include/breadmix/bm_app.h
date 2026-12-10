@@ -131,16 +131,53 @@ int bm_app_bus_remove(bm_app *app, uint32_t id);
 /* Also renames a group. */
 int bm_app_bus_rename(bm_app *app, uint32_t id, const char *name);
 /*
- * Changes any of a bus's (or group's) name (NULL = keep), width (channels
- * 1 or 2; 0 = keep) and where it plays (NULL = keep; device "" = the
- * master, else its direct out: bm_output_ref in bm_model.h).  A change of
- * width makes its insert effects again for the new channel count.  A
- * direct out on a card or channel the engine has no output for is kept
- * and silent, like a track's input that is not there.  BM_ERR_INVALID for
- * more than 2 channels, BM_ERR_NOT_FOUND for an unknown id.
+ * What bm_app_bus_change changes of a bus (or group); zero it and set
+ * `role` to BM_BUS_ROLE_KEEP for "nothing".
  */
+#define BM_BUS_ROLE_KEEP (-1)
+typedef struct bm_bus_change {
+    const char *name;             /* NULL = keep */
+    uint8_t     channels;         /* its width, 1 or 2; 0 = keep */
+    int8_t      role;             /* BM_BUS_ROLE_KEEP, or BM_BUS_ROLE_BUS (a send */
+                                  /* bus) / BM_BUS_ROLE_MIX (a mix bus)           */
+    bool        set_outputs;      /* false = keep where it plays */
+    const bm_output_ref *outputs; /* its outputs, n_outputs of them (bm_model.h): */
+    uint32_t    n_outputs;        /* device "" = the master, else a direct out    */
+} bm_bus_change;
+
+/*
+ * Changes any of a bus's (or group's) name, width, role and outputs, all
+ * of them or none: one change of structure, one step of undo.
+ *   - A change of width makes its insert effects again for the new
+ *     channel count.
+ *   - Outputs: up to BM_STRIP_OUTPUTS, the master at most once
+ *     (bm_output_list_set); none = it plays nowhere.  A direct out on a
+ *     card or channel the engine has no output for is kept and silent,
+ *     like a track's input that is not there.  An output that stays plays
+ *     on untouched; one that comes or goes fades.
+ *   - Role: a send bus becomes a mix bus (every track's send to it goes,
+ *     with the MIDI mappings of those sends; tracks can then be routed to
+ *     it with bm_app_group_assign) or a mix bus a send bus (the tracks
+ *     that went to it go to the master).  Not for a group.
+ * BM_ERR_INVALID for more than 2 channels, a role that is neither, a
+ * group asked to change its role, the master twice among the outputs;
+ * BM_ERR_FULL for too many outputs; BM_ERR_NOT_FOUND for an unknown id.
+ */
+int bm_app_bus_change(bm_app *app, uint32_t id, const bm_bus_change *change);
+
+/* bm_app_bus_change with a name, a width and one output (NULL = keep; it
+ * replaces all the bus has). */
 int bm_app_bus_configure(bm_app *app, uint32_t id, const char *name, uint8_t channels,
                          const bm_output_ref *output);
+
+/*
+ * Where the master plays besides the two outputs of the settings: up to
+ * BM_STRIP_OUTPUTS - 1 further outputs of the card the engine plays on,
+ * each a left and a right channel (n 0 = none).  A change of structure
+ * with undo, like a bus's outputs; no engine restart.  BM_ERR_INVALID for
+ * an output without a device, BM_ERR_FULL for too many.
+ */
+int bm_app_master_set_outputs(bm_app *app, const bm_output_ref *outputs, uint32_t n);
 
 /* ---- groups ---------------------------------------------------------------
  *
@@ -168,10 +205,10 @@ int bm_app_bus_configure(bm_app *app, uint32_t id, const char *name, uint8_t cha
  * and buses share BM_MAX_BUSES). */
 int bm_app_group_create(bm_app *app, const char *name, const uint32_t *track_ids, uint32_t n,
                         uint32_t *id_out);
-/* Routes the `n` tracks to group `group_id`, out of any group they were
- * in, or with group_id 0 out of their groups to the master.  Tracks that
- * are there already are left alone.  BM_ERR_NOT_FOUND for an unknown
- * group, BM_ERR_INVALID for a bus that is not a group. */
+/* Routes the main outputs of the `n` tracks to the group or mix bus
+ * `group_id`, out of whichever they went to, or with group_id 0 to the
+ * master.  Tracks that are there already are left alone.
+ * BM_ERR_NOT_FOUND for an unknown bus, BM_ERR_INVALID for a send bus. */
 int bm_app_group_assign(bm_app *app, uint32_t group_id, const uint32_t *track_ids, uint32_t n);
 /* Ungroups: removes the group strip (its values, inserts and MIDI
  * mappings); its members go to the master, everything else of them stays.

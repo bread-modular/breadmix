@@ -100,16 +100,17 @@ default. You can also click the number and type a value.
 | M | mute: the track and all its sends are silent |
 | S | solo |
 | R | record arm: the next take records this track. On for new tracks. |
-| MST | the track goes to the master directly, besides its sends. On by default. Switch it off to hear the track only through buses. In a group it reads **GRP**: the track goes to its group instead of the master. |
+| MST | the track goes to the master directly, besides its sends. On by default. Switch it off to hear the track only through buses. In a group it reads **GRP**: the track goes to its group instead of the master; with a mix bus as its output, **BUS**. |
 | Pan | the knob; MST sits beside it. On a stereo track this is a balance. |
 | Level | the fader, from −60 dB to +12 dB. The bottom means off. |
 
-**Sends and buses.** Each track has one send knob per bus, lettered as in
+**Sends and buses.** Each track has one send knob per send bus, lettered as in
 Ableton: send A feeds the first bus, send B the second, and so on (a bus strip
-shows its letter, "send A", under its name). There are 2 buses to begin with, so
-each track has sends A and B. **+ Bus** adds a bus, and its send appears on every
-track by itself. There can be 8 buses. Removing a bus removes its send from every
-track, and the letters after it move up.
+shows its letter, "Send A", on the button under its name). There are 2 buses to
+begin with, so each track has sends A and B. **+ Bus** adds a bus, and its send
+appears on every track by itself. There can be 8 buses. Removing a bus removes its
+send from every track, and the letters after it move up. A bus switched to **Mix**
+(below) has no send knob.
 
 A send starts switched off. It is after the fader (post). Click its letter to make
 it pre-fader (the letter turns amber): then the track's fader does not change what
@@ -133,41 +134,83 @@ track ──> fader ──> pan ──> group ──> master        (a track in 
 - The button with the number on the group's strip hides and shows its tracks. That is
   this page only: nothing is heard differently, and the browser remembers it.
 - A track's menu has **Into group …** and **Out of group …**; the group's menu (click
-  its name) has **Tracks…** (tick the tracks it has), **Rename…** and **Ungroup…**.
+  its name) has **Tracks…** (tick the tracks it has), **Make mono** / **Make stereo**, **Rename…** and **Ungroup…**.
   Ungrouping sends its tracks back to the master as they are; the group's fader,
   inserts and MIDI mappings go with it. Nothing recorded is deleted.
 - Groups and buses together can be 8. Groups cannot be changed while recording.
 
-**Mono or stereo, and direct outs.** The line under a bus's or a group's name says
-how wide it is and where it plays: `→ master`, `mono → master`, `→ out 3+4`,
-`mono → out 3`. Click it (or **Width and output…** in the strip's menu) to change
-both:
+**Send buses and mix buses.** A bus is one of two things. The two buttons under
+its name say which, and switch it:
 
-- **Width.** A bus is stereo to begin with. A **mono** bus has one channel: it
-  takes all of what is sent to it, wherever the track is panned (the two sides of a
-  stereo track are averaged), and its knob is a **Pan** that places it in the
-  master, not a balance. Its effects work on one channel. Use it for a mono
-  effect, a mono monitor mix or anything that leaves on one output.
-- **Output.** **Master** is where every bus plays to begin with. Choose the sound
-  card and a channel instead and the bus plays there, on one output if it is mono
-  and on two adjacent ones if it is stereo: a **direct out**. It is then *not* in
-  the master: the master's level, mute and effects do not reach it, and it is not
-  in an export of the master. Its own level, mute, solo and (stereo) balance work
-  as before. Use it for a headphone mix, a stage monitor or an outboard effect.
-- The outputs offered are those of the **clock master** card, the one card
-  BreadMix plays on ([Sound cards](SOUND_CARDS.md#2-choosing-cards)). Several
-  buses, and the master, can share an output: they are added.
-- A direct out is saved with the session. If its card or channel is not there
-  (another clock master, a smaller card), the line turns amber and the bus is
-  silent; it is not moved to the master behind your back.
+- **Send** (what a new bus is): every track has a send knob to it, as above. Use it
+  for an effect, a headphone mix or anything fed by a little of many tracks.
+- **Mix**: no track has a send knob to it. Instead each track can play *into* it:
+  when there is a mix bus, a line under a track's input says where the track goes,
+  **→ Master** to begin with. Click it and choose the bus (it is in the track's
+  menu too, **Output…**). The track then goes to that bus in place of the master,
+  and its **MST** switch reads **BUS**; its sends to the send buses stay. Use it for
+  a submix: all drums on one fader, with one compressor.
+
+```
+track ──> fader ──> pan ──> mix bus ──> master      (a track whose output is a mix bus)
+```
+
+- Switching a bus to **Mix** removes its send knob from every track (their levels
+  and MIDI mappings go with it). Switching it back to **Send** sends its tracks to
+  the master again, and the knob comes back switched off. Undo takes either back.
+- A track goes to one place: the master, a mix bus or its group. Choosing a mix bus
+  for a track that is in a group takes it out of the group. A mix bus is like a
+  group that stands with the buses instead of among the tracks, and is chosen
+  track by track.
+- A bus cannot be switched while recording.
+
+**Outputs.** Buses, groups and the master have an **OUTPUTS** section under their
+inserts: one line for each place the strip plays, and a dashed **+** for another,
+as with inserts. A bus or group has one to begin with, **Master**; the master has
+the two outputs of the sound card it plays on (`1+2 Scarlett 18i20`).
+
+- Click a line to change it, **+** to add one: choose the **Card**, then **Left**
+  and **Right**. Left and right can be any two outputs of the card, not only a
+  neighbouring pair (both on the same output if you want). **Remove** takes the
+  line away. There can be 4.
+- For a bus, the card can be **Master**: the bus plays into the master, once. Any
+  other line is a **direct out**: the bus plays straight to those outputs of the
+  sound card. The master's level, mute and effects do not reach a direct out; the
+  bus's own level, mute, solo and (stereo) balance do.
+- A bus with **Master** and a direct out plays in both: in the main mix and, say,
+  on the outputs of a headphone amplifier. A bus *without* a **Master** line is not
+  in the master at all, and not in an export of the master. With no line it says
+  *no output* and plays nowhere.
+- The master's first line is the output of the engine: changing it restarts the
+  audio engine, and choosing another card there makes that card the clock master
+  ([Sound cards](SOUND_CARDS.md#2-choosing-cards)). Its further lines play the same
+  master on more outputs of that card (a second pair of speakers, a recorder) and
+  change without a restart.
+- Lines that stay keep playing without a gap while you add or remove others; a line
+  that comes or goes fades in or out.
+- The outputs offered are those of the **clock master** card, the one card BreadMix
+  plays on. Several buses, and the master, can share an output: they are added.
+- Outputs are saved with the session. If a card or channel is not there (another
+  clock master, a smaller card), the line turns amber and is silent; it is not
+  moved to the master behind your back.
+- Outputs cannot be changed while recording.
+
+**Mono or stereo.** A bus or group is stereo to begin with. **Make mono** in its
+menu (click its name) gives it one channel; **Make stereo** takes it back. A mono
+bus takes all of what is sent to it, wherever the track is panned (the two sides
+of a stereo track are averaged), its knob is a **Pan** that places it in the
+master, not a balance, and each of its outputs is one channel (the OUTPUTS section
+says *mono*). Its effects work on one channel. Use it for a mono effect, a mono
+monitor mix or anything that leaves on one output.
 
 **Meters.** A stereo track, bus or group and the master show two bars beside the
 fader, left and right; a mono one shows one. A track has its input level left of
 the fader as well.
 
 **Master.** The sum of all tracks and buses. It goes to two outputs of the clock
-master card: choose them on the Audio tab ("Master out L" and "Master out R").
-It is not recorded.
+master card: choose them in the first line of its OUTPUTS section, or on the Audio
+tab ("Master out L" and "Master out R"); further lines play it on more outputs
+(above). It is not recorded.
 
 **Solo.**
 

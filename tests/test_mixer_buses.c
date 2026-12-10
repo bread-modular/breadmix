@@ -1,8 +1,9 @@
 /*
  * Bus widths and direct outs in the mixer (bm_mixer.h, docs/ARCHITECTURE.md
  * 5.4): a bus or group of one channel, what feeds it and how it reaches the
- * master; a bus that plays to its direct out instead of the master.  Exact
- * values, crossovers without a click, the same samples at any block size.
+ * master; a bus that plays to its direct out instead of the master, or to
+ * several outputs at once; the master's further outputs.  Exact values,
+ * crossovers without a click, the same samples at any block size.
  */
 #include "bm_test.h"
 
@@ -572,6 +573,188 @@ BM_TEST(a_bus_that_starts_or_ends_on_a_direct_out_never_touches_the_master)
     rig_close(&r);
 }
 
+/* ------------------------------------------------------------------------
+ * Several outputs
+ * --------------------------------------------------------------------- */
+
+BM_TEST(a_bus_plays_to_the_master_and_to_each_of_its_direct_outs)
+{
+    rig r;
+    BM_REQUIRE(rig_open(&r, RATE, 256, 65536));
+    rig_dc(&r, 0, 0, 1.0f);
+    rig_dc(&r, 0, 1, 0.5f);
+    rig_track(&r, 0, 2);
+    rig_bus(&r, 0, true);
+    T_SET(&r, 0, BM_PARAM_TO_MASTER, 0.0f);
+    T_SEND(&r, 0, 0, 0.0f);
+    B_SET(&r, 0, BM_PARAM_GAIN, -6.0206f);
+    /* the master (as it starts) and two direct outs, all at once */
+    rig_output_switch(&r, BM_STRIP_BUS, 0, 0, true);
+    rig_output_switch(&r, BM_STRIP_BUS, 0, 2, true);
+    float *al = rig_bout_at(&r, 0, 0, 0), *ar = rig_bout_at(&r, 0, 0, 1);
+    float *cl = rig_bout_at(&r, 0, 2, 0), *cr = rig_bout_at(&r, 0, 2, 1);
+    float *bl = rig_bout_at(&r, 0, 1, 0);          /* connected, never switched on */
+    settle(&r);
+    BM_CHECK_NEAR(LAST(r.out[0]), 0.5f, 1e-5);
+    BM_CHECK_NEAR(LAST(r.out[1]), 0.25f, 1e-5);
+    BM_CHECK_NEAR(LAST(al), 0.5f, 1e-5);
+    BM_CHECK_NEAR(LAST(ar), 0.25f, 1e-5);
+    BM_CHECK_NEAR(LAST(cl), 0.5f, 1e-5);
+    BM_CHECK_NEAR(LAST(cr), 0.25f, 1e-5);
+    BM_CHECK(all_zero(bl, 0, r.pos));
+    /* each is the bus itself: the same samples everywhere */
+    BM_CHECK(memcmp(al, cl, r.pos * sizeof(float)) == 0);
+    BM_CHECK(memcmp(ar, cr, r.pos * sizeof(float)) == 0);
+
+    /* One of them goes: it fades in the ramp, the others do not move. */
+    const uint32_t ramp = bm_mixer_ramp_frames(r.m, BM_PARAM_GAIN);
+    uint32_t from = r.pos;
+    rig_output_switch(&r, BM_STRIP_BUS, 0, 0, false);
+    rig_run(&r, ramp + 512);
+    BM_CHECK(max_step(al, from - 1, r.pos) <= 0.5 / ramp + 1e-6);
+    BM_CHECK_EQ_I(al[from + ramp - 1] == 0.0f && al[from + ramp - 2] > 0.0f, 1);
+    for (uint32_t i = from; i < r.pos; i++)
+        if (cl[i] != cl[from - 1] || r.out[0][i] != r.out[0][from - 1]) {
+            BM_CHECK(cl[i] == cl[from - 1] && r.out[0][i] == r.out[0][from - 1]);
+            break;
+        }
+
+    /* Off the master too: it plays on its one direct out alone. */
+    from = r.pos;
+    rig_output_switch(&r, BM_STRIP_BUS, 0, BM_OUT_MASTER, false);
+    settle(&r);
+    BM_CHECK_EQ_I(LAST(r.out[0]) == 0.0f && LAST(r.out[1]) == 0.0f, 1);
+    BM_CHECK_NEAR(LAST(cl), 0.5f, 1e-5);
+    BM_CHECK(max_step(r.out[0], from - 1, r.pos) <= 0.5 / ramp + 1e-6);
+    /* and with no output at all it plays nowhere, its meter still its own */
+    rig_output_switch(&r, BM_STRIP_BUS, 0, 2, false);
+    settle(&r);
+    bm_meter_snapshot *sn = calloc(1, sizeof *sn);
+    BM_REQUIRE(sn != NULL);
+    bm_mixer_rt_collect_meters(r.m, sn);
+    rig_run(&r, 512);
+    bm_mixer_rt_collect_meters(r.m, sn);
+    BM_CHECK_EQ_I(LAST(cl) == 0.0f && LAST(r.out[0]) == 0.0f, 1);
+    BM_CHECK_NEAR(sn->bus_out[0][0], 0.5f, 1e-5);
+    free(sn);
+
+    /* An output the bus does not have is nothing; the same switch again
+     * restarts nothing. */
+    rig_output_switch(&r, BM_STRIP_BUS, 0, BM_STRIP_OUTPUTS, true);
+    rig_output_switch(&r, BM_STRIP_BUS, 0, 2, false);
+    BM_CHECK(bm_mixer_rt_settled(r.m));
+    rig_close(&r);
+}
+
+BM_TEST(a_new_bus_in_a_slot_starts_on_the_master_without_direct_outs)
+{
+    rig r;
+    BM_REQUIRE(rig_open(&r, RATE, 64, 32768));
+    rig_dc(&r, 0, 0, 1.0f);
+    rig_track(&r, 0, 1);
+    T_SET(&r, 0, BM_PARAM_TO_MASTER, 0.0f);
+    rig_bus(&r, 4, true);
+    rig_output_switch(&r, BM_STRIP_BUS, 4, BM_OUT_MASTER, false);
+    rig_output_switch(&r, BM_STRIP_BUS, 4, 1, true);
+    rig_output_switch(&r, BM_STRIP_BUS, 4, 3, true);
+    float *x = rig_bout_at(&r, 4, 1, 0), *y = rig_bout_at(&r, 4, 3, 0);
+    T_SEND(&r, 0, 4, 0.0f);
+    settle(&r);
+    BM_CHECK_NEAR(LAST(x), SQ, 1e-6);
+    BM_CHECK_NEAR(LAST(y), SQ, 1e-6);
+    BM_CHECK(all_zero(r.out[0], 0, r.pos));
+
+    rig_bus(&r, 4, false);
+    settle(&r);
+    BM_CHECK_EQ_I(LAST(x) == 0.0f && LAST(y) == 0.0f, 1);
+    const uint32_t from = r.pos;
+    rig_bus(&r, 4, true);
+    T_SEND(&r, 0, 4, 0.0f);
+    settle(&r);
+    BM_CHECK_NEAR(LAST(r.out[0]), SQ, 1e-6);
+    BM_CHECK(all_zero(x, from, r.pos) && all_zero(y, from, r.pos));
+    rig_close(&r);
+}
+
+BM_TEST(the_master_plays_on_its_further_outputs_as_it_plays_on_its_own)
+{
+    rig r;
+    BM_REQUIRE(rig_open(&r, RATE, 256, 65536));
+    rig_dc(&r, 0, 0, 1.0f);
+    rig_dc(&r, 0, 1, 0.5f);
+    rig_track(&r, 0, 2);
+    M_SET(&r, BM_PARAM_GAIN, -6.0206f);
+    float *el = rig_mout(&r, 0, 0), *er = rig_mout(&r, 0, 1), *fl = rig_mout(&r, 2, 0);
+    rig_mout(&r, 1, 0);
+    /* switched on before anything has played: there from the first sample */
+    rig_output_switch(&r, BM_STRIP_MASTER, 0, 0, true);
+    settle(&r);
+    BM_CHECK_NEAR(LAST(r.out[0]), 0.5f, 1e-5);
+    BM_CHECK_NEAR(LAST(r.out[1]), 0.25f, 1e-5);
+    BM_CHECK(memcmp(el, r.out[0], r.pos * sizeof(float)) == 0);
+    BM_CHECK(memcmp(er, r.out[1], r.pos * sizeof(float)) == 0);
+    BM_CHECK(all_zero(fl, 0, r.pos) && all_zero(r.mout[1][0], 0, r.pos));
+
+    /* another one while the master plays: it fades in, the master and the
+     * first do not move */
+    const uint32_t ramp = bm_mixer_ramp_frames(r.m, BM_PARAM_GAIN);
+    uint32_t from = r.pos;
+    rig_output_switch(&r, BM_STRIP_MASTER, 0, 2, true);
+    BM_CHECK(!bm_mixer_rt_settled(r.m));
+    rig_run(&r, ramp + 512);
+    BM_CHECK(bm_mixer_rt_settled(r.m));
+    BM_CHECK(max_step(fl, from - 1, r.pos) <= 0.5 / ramp + 1e-6);
+    BM_CHECK_NEAR(LAST(fl), 0.5f, 1e-5);
+    BM_CHECK(fl[from] < 0.01f);
+    BM_CHECK(memcmp(el + from, r.out[0] + from, (r.pos - from) * sizeof(float)) == 0);
+    BM_CHECK_NEAR(r.out[0][from], 0.5f, 1e-5);
+
+    /* the master's mute and fader are in every one of them */
+    M_SET(&r, BM_PARAM_MUTE, 1.0f);
+    settle(&r);
+    BM_CHECK_EQ_I(LAST(el) == 0.0f && LAST(fl) == 0.0f && LAST(r.out[0]) == 0.0f, 1);
+    /* switched while nothing comes out of the master: unheard, at once */
+    rig_output_switch(&r, BM_STRIP_MASTER, 0, 0, false);
+    BM_CHECK(bm_mixer_rt_settled(r.m));
+    M_SET(&r, BM_PARAM_MUTE, 0.0f);
+    from = r.pos;
+    settle(&r);
+    BM_CHECK(all_zero(el, from, r.pos));
+    BM_CHECK_NEAR(LAST(fl), 0.5f, 1e-5);
+
+    /* off again while it plays: a fade, not a cut */
+    from = r.pos;
+    rig_output_switch(&r, BM_STRIP_MASTER, 0, 2, false);
+    rig_run(&r, ramp + 512);
+    BM_CHECK(max_step(fl, from - 1, r.pos) <= 0.5 / ramp + 1e-6);
+    BM_CHECK_EQ_I(LAST(fl) == 0.0f, 1);
+    BM_CHECK_NEAR(LAST(r.out[0]), 0.5f, 1e-5);
+    rig_close(&r);
+}
+
+BM_TEST(a_further_output_of_the_master_adds_to_what_shares_it)
+{
+    rig r;
+    BM_REQUIRE(rig_open(&r, RATE, 256, 32768));
+    rig_dc(&r, 0, 0, 1.0f);
+    rig_dc(&r, 0, 1, 1.0f);
+    rig_track(&r, 0, 2);
+    rig_bus(&r, 0, true);
+    rig_bus_direct(&r, 0, true);
+    T_SEND(&r, 0, 0, -6.0206f);
+    /* the master's further output and a bus's direct out on one pair */
+    float *sl = rig_mout(&r, 1, 0), *sr = rig_mout(&r, 1, 1);
+    r.bout[0][0] = sl;
+    r.bout[0][1] = sr;
+    rig_output_switch(&r, BM_STRIP_MASTER, 0, 1, true);
+    settle(&r);
+    BM_CHECK_NEAR(LAST(r.out[0]), 1.0f, 1e-6);
+    BM_CHECK_NEAR(LAST(sl), 1.5f, 1e-5);
+    BM_CHECK_NEAR(LAST(sr), 1.5f, 1e-5);
+    r.bout[0][0] = r.bout[0][1] = NULL;            /* the rig frees them once */
+    rig_close(&r);
+}
+
 BM_TEST(solo_rules_hold_for_a_bus_on_a_direct_out)
 {
     rig r;
@@ -663,5 +846,9 @@ BM_TEST_MAIN("mixer_buses",
              BM_CASE(a_direct_out_that_is_not_connected_is_silent_and_harmless),
              BM_CASE(a_bus_crosses_over_between_the_master_and_its_direct_out),
              BM_CASE(a_bus_that_starts_or_ends_on_a_direct_out_never_touches_the_master),
+             BM_CASE(a_bus_plays_to_the_master_and_to_each_of_its_direct_outs),
+             BM_CASE(a_new_bus_in_a_slot_starts_on_the_master_without_direct_outs),
+             BM_CASE(the_master_plays_on_its_further_outputs_as_it_plays_on_its_own),
+             BM_CASE(a_further_output_of_the_master_adds_to_what_shares_it),
              BM_CASE(solo_rules_hold_for_a_bus_on_a_direct_out),
              BM_CASE(widths_and_direct_outs_do_not_depend_on_the_block_size))
