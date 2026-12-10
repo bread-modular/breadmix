@@ -78,6 +78,12 @@ static float bus_mark(uint32_t slot, uint32_t ch)
     return 0.015625f * (float)(slot + 1) + 0.0009765625f * (float)ch;
 }
 
+/* ... and every further output of the master. */
+static float master_mark(uint32_t j, uint32_t ch)
+{
+    return 1024.0f * (float)(1 + 2 * j + ch);
+}
+
 void *bm_mixer_rt_apply(bm_mixer *m, const bm_ctl_msg *msg)
 {
     (void)m;
@@ -127,11 +133,18 @@ void bm_mixer_rt_process(bm_mixer *m, const bm_mix_io *io)
         if (io->out_left) io->out_left[i] = 0.5f;
         if (io->out_right) io->out_right[i] = 0.25f;
     }
-    /* Every direct out it is handed gets a mark of its own, on top. */
-    for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
-        for (uint32_t c = 0; c < 2; c++)
-            if (io->bus_out[k][c])
-                for (uint32_t i = 0; i < io->nframes; i++) io->bus_out[k][c][i] += bus_mark(k, c);
+    /* Every direct out it is handed gets a mark of its own, on top; and so
+     * does every further output of the master. */
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++)
+        for (uint32_t c = 0; c < 2; c++) {
+            for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
+                if (io->bus_out[k][j][c])
+                    for (uint32_t i = 0; i < io->nframes; i++)
+                        io->bus_out[k][j][c][i] += bus_mark(k, c) * (float)(j + 1);
+            if (io->master_out[j][c])
+                for (uint32_t i = 0; i < io->nframes; i++)
+                    io->master_out[j][c][i] += master_mark(j, c);
+        }
 }
 
 void bm_mixer_rt_collect_meters(bm_mixer *m, bm_meter_snapshot *out)
@@ -435,17 +448,30 @@ static void push_bus(fixture *f, uint16_t slot, uint32_t role)
     push(f, &m);
 }
 
-static void push_bus_output(fixture *f, uint16_t slot, bool direct, uint16_t out_l, uint16_t out_r)
+/* Output `index` of a bus slot (or of the master) on these channels, or off. */
+static void push_output(fixture *f, bm_strip_kind kind, uint16_t slot, uint8_t index, bool on,
+                        uint16_t out_l, uint16_t out_r)
 {
     bm_ctl_msg m = { 0 };
     m.frame = BM_FRAME_NOW;
     m.type = BM_CTL_BUS_OUTPUT;
-    m.strip_kind = BM_STRIP_BUS;
+    m.strip_kind = (uint8_t)kind;
     m.strip = slot;
-    m.value.u = direct ? BM_BUS_OUT_DIRECT : BM_BUS_OUT_MASTER;
+    m.index = index;
+    m.value.u = on ? 1u : 0u;
     m.aux = (uint32_t)out_l | ((uint32_t)out_r << 16);
     push(f, &m);
 }
+
+/* Direct out 0 of a bus slot. */
+static void push_bus_output(fixture *f, uint16_t slot, bool direct, uint16_t out_l, uint16_t out_r)
+{
+    push_output(f, BM_STRIP_BUS, slot, 0, direct, out_l, out_r);
+}
+
+/* Blocks enough for an output that was switched off to have faded: the
+ * engine keeps its channels that long. */
+#define FADE_BLOCKS ((RATE * BM_MIX_RAMP_MS / 1000u) / BLOCK + 2)
 
 /* The value output `ch` had in the block that was stepped last. */
 static float out_now(fixture *f, uint32_t ch)
@@ -459,7 +485,7 @@ BM_TEST(engine_routes_direct_outs)
     fixture f;
     bm_dummy_options opt = manual_options();
     opt.out_channels = 4;
-    opt.capture_frames = BLOCK * 64;
+    opt.capture_frames = BLOCK * 256;
     BM_REQUIRE(fixture_open(&f, &opt, true));
 
     /* Nothing is a direct out until a bus is switched to one. */
@@ -487,17 +513,58 @@ BM_TEST(engine_routes_direct_outs)
     BM_CHECK(out_now(&f, 0) == 0.5f);
     BM_CHECK(out_now(&f, 3) == bus_mark(2, 1) + bus_mark(1, 1));
 
-    /* Back on the master: the channels are forgotten. */
+    /* A second direct out of bus 2, on the master's own outputs: each of
+     * a bus's outputs has its channels. */
+    push_output(&f, BM_STRIP_BUS, 2, 1, true, 1, 0);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 1) == 0.25f + 2.0f * bus_mark(2, 0));
+    BM_CHECK(out_now(&f, 0) == 0.5f + 2.0f * bus_mark(2, 1));
+    BM_CHECK(out_now(&f, 2) == bus_mark(2, 0));                 /* the first plays on */
+    push_output(&f, BM_STRIP_BUS, 2, 1, false, BM_NO_INPUT, BM_NO_INPUT);
+    step(&f, FADE_BLOCKS);
+    BM_CHECK(out_now(&f, 0) == 0.5f && out_now(&f, 1) == 0.25f);
+    /* an output a bus does not have, and its way into the master, are no channels */
+    push_output(&f, BM_STRIP_BUS, 2, BM_STRIP_OUTPUTS, true, 0, 1);
+    push_output(&f, BM_STRIP_BUS, 2, BM_OUT_MASTER, false, 0, 1);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 0) == 0.5f && out_now(&f, 1) == 0.25f);
+
+    /* Switched off: the channels stay while the mixer fades it, then they
+     * are forgotten. */
     push_bus_output(&f, 2, false, 2, 3);
     step(&f, 1);
+    BM_CHECK(out_now(&f, 2) == bus_mark(2, 0));
+    step(&f, FADE_BLOCKS);
     BM_CHECK(out_now(&f, 2) == 0.0f && out_now(&f, 3) == bus_mark(1, 1));
-    /* A slot that is given up has no direct out, nor has its next bus. */
+    /* switched on again meanwhile, it stays */
+    push_bus_output(&f, 2, true, 2, 3);
+    push_bus_output(&f, 2, false, 2, 3);
+    push_bus_output(&f, 2, true, 2, BM_NO_INPUT);
+    step(&f, FADE_BLOCKS);
+    BM_CHECK(out_now(&f, 2) == bus_mark(2, 0));
+    push_bus_output(&f, 2, false, 0, 0);
+    /* A slot that is given up has no direct out once it has faded, nor
+     * has its next bus. */
     push_bus(&f, 1, 0);
-    step(&f, 1);
+    step(&f, FADE_BLOCKS);
     BM_CHECK(out_now(&f, 3) == 0.0f);
     push_bus(&f, 1, BM_BUS_CONFIG_BUS);
     step(&f, 1);
     for (uint32_t c = 2; c < 4; c++) BM_CHECK(out_now(&f, c) == 0.0f);
+
+    /* The master's further outputs: on top of whatever is there, each
+     * with channels of its own. */
+    push_output(&f, BM_STRIP_MASTER, 0, 0, true, 2, 3);
+    push_output(&f, BM_STRIP_MASTER, 0, 2, true, 3, 0);
+    step(&f, 1);
+    BM_CHECK(out_now(&f, 2) == master_mark(0, 0));
+    BM_CHECK(out_now(&f, 3) == master_mark(0, 1) + master_mark(2, 0));
+    BM_CHECK(out_now(&f, 0) == 0.5f + master_mark(2, 1) && out_now(&f, 1) == 0.25f);
+    push_output(&f, BM_STRIP_MASTER, 0, 0, false, 0, 0);
+    push_output(&f, BM_STRIP_MASTER, 0, 2, false, 0, 0);
+    step(&f, FADE_BLOCKS);
+    for (uint32_t c = 2; c < 4; c++) BM_CHECK(out_now(&f, c) == 0.0f);
+    BM_CHECK(out_now(&f, 0) == 0.5f);
 
     /* A new stream starts without any. */
     push_bus_output(&f, 2, true, 2, 3);

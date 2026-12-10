@@ -128,46 +128,113 @@ static int get_input(cmd *k, bm_input_ref *out)
     return rc;
 }
 
-/* "output" of a bus: {"device": "", ...} or null = the master, else its
- * direct out. */
-static int get_output(cmd *k, bm_output_ref *out)
+/* One output of a bus or the master: {"device": ""} or null = the master,
+ * else a direct out with "left" and "right" (or "channel": that output and
+ * the next, as before the two could be chosen). */
+static int get_output_ref(cmd *k, const bm_json *v, bm_output_ref *out)
 {
-    const bm_json *v = bm_json_get(k->msg, "output");
     char device[BM_ID_LEN] = "";
-    int64_t ch = 0;
+    int64_t l = 0, r = 0;
     memset(out, 0, sizeof *out);
     if (bm_json_typeof(v) == BM_JSON_NULL) return BM_OK;
     if (bm_json_typeof(v) != BM_JSON_OBJECT)
-        return explain(k, CMD_BAD_REQUEST, "\"output\" must be an object or null");
+        return explain(k, CMD_BAD_REQUEST, "an output must be an object or null");
     int rc = get_device_id(k, v, device);
-    if (rc == BM_OK && (device[0] || bm_json_get(v, "channel")))
-        rc = get_int(k, v, "channel", 0, BM_NO_INPUT - 1, &ch);
-    if (rc == BM_OK) bm_output_ref_set(out, device, (uint16_t)ch);
+    if (rc != BM_OK) return rc;
+    if (bm_json_get(v, "left") || bm_json_get(v, "right")) {
+        rc = get_int(k, v, "left", 0, BM_NO_INPUT - 1, &l);
+        if (rc == BM_OK) rc = get_int(k, v, "right", 0, BM_NO_INPUT - 1, &r);
+    } else if (device[0] || bm_json_get(v, "channel")) {
+        rc = get_int(k, v, "channel", 0, BM_NO_INPUT - 1, &l);
+        r = l < BM_NO_INPUT - 1 ? l + 1 : l;
+    }
+    if (rc == BM_OK) bm_output_ref_set_lr(out, device, (uint16_t)l, (uint16_t)r);
     return rc;
 }
 
-/* What bus.set and group_set change: any of the name, the width and where
- * it plays, at least one of them.  *asked: the message was in order and
- * the result is bm_app's. */
+/* "outputs": an array of them, at most `max`; or, as before a strip could
+ * have several, "output": the one.  *n: how many; -1 = neither is there. */
+static int get_outputs(cmd *k, bm_output_ref outs[BM_STRIP_OUTPUTS], uint32_t max, int *n)
+{
+    const bm_json *list = bm_json_get(k->msg, "outputs");
+    *n = -1;
+    if (!list) {
+        const bm_json *one = bm_json_get(k->msg, "output");
+        if (!one) return BM_OK;
+        *n = 1;
+        return get_output_ref(k, one, &outs[0]);
+    }
+    if (bm_json_typeof(list) != BM_JSON_ARRAY)
+        return explain(k, CMD_BAD_REQUEST, "\"outputs\" must be an array");
+    if (bm_json_len(list) > max)
+        return explain(k, BM_ERR_FULL, "no more than %u outputs", (unsigned)max);
+    *n = (int)bm_json_len(list);
+    for (int i = 0; i < *n; i++) {
+        const int rc = get_output_ref(k, bm_json_at(list, (size_t)i), &outs[i]);
+        if (rc != BM_OK) return rc;
+    }
+    return BM_OK;
+}
+
+/* What bus.set and group_set change: any of the name, the width, the role
+ * and where it plays, at least one of them.  *asked: the message was in
+ * order and the result is bm_app's. */
 static int bus_configure(cmd *k, uint32_t id, bool *asked)
 {
     *asked = false;
     char name[BM_NAME_LEN];
     int64_t channels = 0;
-    bm_output_ref out;
+    bm_output_ref outs[BM_STRIP_OUTPUTS];
+    int n_outs = -1;
+    bm_bus_change c;
+    memset(&c, 0, sizeof c);
+    c.role = BM_BUS_ROLE_KEEP;
     const bool has_name = bm_json_get(k->msg, "name") != NULL;
     const bool has_channels = bm_json_get(k->msg, "channels") != NULL;
-    const bool has_output = bm_json_get(k->msg, "output") != NULL;
-    if (!has_name && !has_channels && !has_output)
+    const bool has_role = bm_json_get(k->msg, "role") != NULL;
+    const bool has_output = bm_json_get(k->msg, "output") || bm_json_get(k->msg, "outputs");
+    if (!has_name && !has_channels && !has_output && !has_role)
         return explain(k, CMD_BAD_REQUEST, "\"name\" is missing");
     int rc = get_name(k, name);
     if (rc == BM_OK && has_name && !name[0]) rc = explain(k, BM_ERR_INVALID, "a name must not be empty");
     if (rc == BM_OK && has_channels) rc = get_int(k, k->msg, "channels", 1, 2, &channels);
-    if (rc == BM_OK && has_output) rc = get_output(k, &out);
+    if (rc == BM_OK && has_role) {
+        const char *role;
+        rc = get_str(k, k->msg, "role", &role);
+        if (rc != BM_OK) { /* said */ }
+        else if (!strcmp(role, "return") || !strcmp(role, "send")) c.role = BM_BUS_ROLE_BUS;
+        else if (!strcmp(role, "mix")) c.role = BM_BUS_ROLE_MIX;
+        else rc = explain(k, BM_ERR_INVALID, "\"role\" is \"return\" (a send bus) or \"mix\"");
+    }
+    if (rc == BM_OK && has_output) rc = get_outputs(k, outs, BM_STRIP_OUTPUTS, &n_outs);
     if (rc != BM_OK) return rc;
+    uint32_t masters = 0;
+    for (int i = 0; i < n_outs; i++) masters += outs[i].device[0] == '\0';
+    if (masters > 1) return explain(k, BM_ERR_INVALID, "the master is among the outputs more than once");
     *asked = true;
-    return bm_app_bus_configure(k->s->app, id, name[0] ? name : NULL, (uint8_t)channels,
-                                has_output ? &out : NULL);
+    c.name = name[0] ? name : NULL;
+    c.channels = (uint8_t)channels;
+    c.set_outputs = n_outs >= 0;
+    c.outputs = outs;
+    c.n_outputs = n_outs > 0 ? (uint32_t)n_outs : 0;
+    rc = bm_app_bus_change(k->s->app, id, &c);
+    if (rc == BM_ERR_INVALID && has_role)
+        return explain(k, rc, "a group has no role to change");
+    return rc;
+}
+
+/* master.set: its further outputs, besides the two of the settings. */
+static int cmd_master_set(cmd *k)
+{
+    bm_output_ref outs[BM_STRIP_OUTPUTS];
+    int n = -1;
+    int rc = get_outputs(k, outs, BM_STRIP_OUTPUTS - 1, &n);
+    if (rc != BM_OK) return rc;
+    if (n < 0) return explain(k, CMD_BAD_REQUEST, "\"outputs\" is missing");
+    for (int i = 0; i < n; i++)
+        if (outs[i].device[0] == '\0')
+            return explain(k, BM_ERR_INVALID, "an output of the master needs a \"device\"");
+    return bm_app_master_set_outputs(k->s->app, outs, (uint32_t)n);
 }
 
 /* t, id, p, bus: which parameter of which strip. */
@@ -476,7 +543,8 @@ static int explain_group(cmd *k, int rc, uint32_t id)
     if (rc == BM_ERR_NOT_FOUND && id)
         return explain(k, rc, "no group with id %u, or one of the tracks is not there", (unsigned)id);
     if (rc == BM_ERR_NOT_FOUND) return explain(k, rc, "one of the tracks is not there");
-    if (rc == BM_ERR_INVALID && id) return explain(k, rc, "bus %u is not a group", (unsigned)id);
+    if (rc == BM_ERR_INVALID && id && !k->text[0])
+        return explain(k, rc, "bus %u is not a group", (unsigned)id);
     if (rc == BM_ERR_FULL) return explain(k, rc, "no more groups or buses (%u in all)", BM_MAX_BUSES);
     return explain_strip(k, rc, "group", id);
 }
@@ -519,7 +587,8 @@ static int cmd_group_set(cmd *k)
     int rc = get_id(k, "id", &id);
     if (rc != BM_OK) return rc;
     if (!bm_json_get(k->msg, "name") && !bm_json_get(k->msg, "channels") &&
-        !bm_json_get(k->msg, "output"))
+        !bm_json_get(k->msg, "output") && !bm_json_get(k->msg, "outputs") &&
+        !bm_json_get(k->msg, "role"))
         return explain(k, CMD_BAD_REQUEST, "\"name\" is missing");
     bm_app_get_model(k->s->app, k->s->model);
     const int b = bm_model_find_bus(k->s->model, id);
@@ -1418,6 +1487,7 @@ static const struct {
     { "bus.add", cmd_bus_add },
     { "bus.remove", cmd_bus_remove },
     { "bus.set", cmd_bus_set },
+    { "master.set", cmd_master_set },
     { "group_create", cmd_group_create },
     { "group_assign", cmd_group_assign },
     { "group_remove", cmd_group_remove },

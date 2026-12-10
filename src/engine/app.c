@@ -112,6 +112,13 @@ typedef struct history_edit {
     uint64_t moved_ns;
 } history_edit;
 
+/* The switches of a strip's direct outs on the realtime side. */
+typedef struct rt_outs {
+    bool     used;                          /* the slot is a bus there */
+    bool     on[BM_STRIP_OUTPUTS];
+    uint16_t ch[BM_STRIP_OUTPUTS][2];       /* output channels, left and right */
+} rt_outs;
+
 struct bm_app {
     bm_app_config cfg;
     char          sessions_root[BM_PATH_LEN];   /* written under lock and vlock */
@@ -141,6 +148,12 @@ struct bm_app {
     bm_playback         *playback;
     bm_automation       *automation;
     bm_audio_stream_info info;
+    /* What the realtime side was last told of the direct outs of every bus
+     * slot and of the master's further outputs (vlock).  The mixer has one
+     * switch per output; an output that stays keeps the switch it has
+     * while others come and go (sync_outs_v). */
+    rt_outs rt_bus_outs[BM_MAX_BUSES];
+    rt_outs rt_master_outs;
     /* Meter subscriptions have no processor ownership and are not saved. */
     uint64_t insert_meter_cookie, insert_meter_epoch;
     struct {
@@ -301,7 +314,8 @@ static void notice_locked(bm_app *a, bm_log_level level, const char *fmt, ...)
 /* Queues a command.  While the stream runs a full queue empties within a
  * block, so wait for it a little; before the stream starts nobody reads. */
 /* A full mixer restore has room to enqueue as a single transaction. */
-#define GROUP_MAX (3u + BM_MAX_TRACKS * (11u + 2u * BM_MAX_BUSES) + BM_MAX_BUSES * 6u + \
+#define GROUP_MAX (3u + BM_MAX_TRACKS * (11u + 2u * BM_MAX_BUSES) + \
+                   BM_MAX_BUSES * (6u + BM_STRIP_OUTPUTS) + BM_STRIP_OUTPUTS + \
                    3u * BM_INSERT_CAPACITY + BM_INSERT_CAPACITY)
 
 static bool push_v(bm_app *a, const bm_ctl_msg *m)
@@ -382,12 +396,81 @@ static uint16_t resolve_input_locked(const bm_app *a, const bm_input_ref *in, ui
 /* (device id, channel) -> output channel of the open stream.  The stream
  * plays on the clock master only (device_ids[0]): the direct out of any
  * other card resolves to nothing and is silent. */
-static uint16_t resolve_output_locked(const bm_app *a, const bm_output_ref *out, uint16_t offset)
+static uint16_t resolve_output_locked(const bm_app *a, const bm_output_ref *out, uint16_t channel)
 {
     if (out->device[0] == '\0' || a->info.n_devices == 0) return BM_NO_INPUT;
     if (strcmp(a->info.device_ids[0], out->device) != 0) return BM_NO_INPUT;
-    const uint32_t ch = (uint32_t)out->channel + offset;
-    return ch < a->info.n_out ? (uint16_t)ch : BM_NO_INPUT;
+    return channel < a->info.n_out ? channel : BM_NO_INPUT;
+}
+
+static void push_output_v(bm_app *a, bm_strip_kind kind, uint16_t slot, uint8_t index, bool on,
+                          uint16_t left, uint16_t right)
+{
+    bm_ctl_msg m;
+    memset(&m, 0, sizeof m);
+    m.frame = BM_FRAME_NOW;
+    m.type = BM_CTL_BUS_OUTPUT;
+    m.strip_kind = (uint8_t)kind;
+    m.strip = slot;
+    m.index = index;
+    m.value.u = on ? 1u : 0u;
+    m.aux = (uint32_t)left | ((uint32_t)right << 16);
+    push_v(a, &m);
+}
+
+/*
+ * Brings the direct outs of a bus slot (or the master's further outputs)
+ * in step with `outs`: those that resolve to an output of the open stream
+ * (`mono`: the left channel alone).  An output that is on already keeps
+ * its switch, so it plays on untouched; one that has gone is switched off
+ * and fades; a new one takes a free switch and fades in, a switch that was
+ * not given up just now if there is one (then a change of channels
+ * crosses over).  Every switch is told what it is, also when nothing
+ * changed: the realtime side leaves alone what is so already, and a
+ * message that was lost on its way is made good by the next sync_all_v.
+ */
+static void sync_outs_v(bm_app *a, bm_strip_kind kind, uint16_t slot, rt_outs *rt,
+                        const bm_output_ref *outs, uint32_t n, bool mono)
+{
+    uint16_t want[BM_STRIP_OUTPUTS][2];
+    uint32_t nw = 0;
+    for (uint32_t i = 0; i < n && nw < BM_STRIP_OUTPUTS; i++) {
+        if (outs[i].device[0] == '\0') continue;             /* the master */
+        const uint16_t l = resolve_output_locked(a, &outs[i], outs[i].left);
+        const uint16_t r = mono ? BM_NO_INPUT : resolve_output_locked(a, &outs[i], outs[i].right);
+        if (l == BM_NO_INPUT && r == BM_NO_INPUT) continue;  /* not there: silent */
+        want[nw][0] = l;
+        want[nw][1] = r;
+        nw++;
+    }
+    bool keep[BM_STRIP_OUTPUTS] = { false }, placed[BM_STRIP_OUTPUTS] = { false };
+    bool gone[BM_STRIP_OUTPUTS] = { false };
+    for (uint32_t w = 0; w < nw; w++)
+        for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++)
+            if (rt->on[j] && !keep[j] && rt->ch[j][0] == want[w][0] && rt->ch[j][1] == want[w][1]) {
+                keep[j] = placed[w] = true;
+                break;
+            }
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++) {
+        if (!rt->on[j] || keep[j]) continue;
+        rt->on[j] = false;
+        gone[j] = true;
+    }
+    for (uint32_t w = 0; w < nw; w++) {
+        if (placed[w]) continue;
+        int j = -1;
+        for (int c = 0; c < BM_STRIP_OUTPUTS && j < 0; c++)
+            if (!rt->on[c] && !gone[c]) j = c;
+        for (int c = 0; c < BM_STRIP_OUTPUTS && j < 0; c++)
+            if (!rt->on[c]) j = c;
+        if (j < 0) break;                                    /* cannot be: nw <= the switches */
+        rt->on[j] = true;
+        rt->ch[j][0] = want[w][0];
+        rt->ch[j][1] = want[w][1];
+    }
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++)
+        push_output_v(a, kind, slot, (uint8_t)j, rt->on[j], rt->on[j] ? rt->ch[j][0] : BM_NO_INPUT,
+                      rt->on[j] ? rt->ch[j][1] : BM_NO_INPUT);
 }
 
 /* Where the track's main output goes: its group or the master.  After the
@@ -429,7 +512,7 @@ static void sync_track_v(bm_app *a, const bm_track_model *t)
                       t->source == BM_SOURCE_TAKE ? 1.0f : 0.0f);
     push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_REC_ARM, 0, t->rec_arm ? 1.0f : 0.0f);
     for (uint32_t b = 0; b < a->model.n_buses; b++) {
-        if (a->model.buses[b].role == BM_BUS_ROLE_GROUP) continue;   /* takes no sends */
+        if (bm_bus_takes_outputs(a->model.buses[b].role)) continue;   /* takes no sends */
         uint8_t bs = (uint8_t)a->model.buses[b].slot;
         push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND, bs, t->sends[bs].level_db);
         push_param_v(a, BM_STRIP_TRACK, t->slot, BM_PARAM_SEND_PRE, bs,
@@ -460,22 +543,29 @@ static void sync_bus_shape_v(bm_app *a, uint16_t slot, const bm_bus_model *b)
     m.type = BM_CTL_BUS_CONFIG;
     m.strip_kind = BM_STRIP_BUS;
     m.strip = slot;
-    m.value.u = !b ? 0u : b->role == BM_BUS_ROLE_GROUP ? BM_BUS_CONFIG_GROUP : BM_BUS_CONFIG_BUS;
+    /* a mix bus is fed like a group: the mixer knows the two as one */
+    m.value.u = !b ? 0u : bm_bus_takes_outputs(b->role) ? BM_BUS_CONFIG_GROUP : BM_BUS_CONFIG_BUS;
     m.aux = b && b->channels == 1 ? 1u : 2u;
     push_v(a, &m);
-    if (!b) return;
+    rt_outs *rt = slot < BM_MAX_BUSES ? &a->rt_bus_outs[slot] : NULL;
+    if (!rt) return;
+    if (!b) {
+        memset(rt, 0, sizeof *rt);      /* the slot's next bus starts without any */
+        return;
+    }
+    /* A slot that was not a bus starts on the master with no direct out
+     * (BM_CTL_BUS_CONFIG). */
+    if (!rt->used) memset(rt, 0, sizeof *rt);
+    rt->used = true;
+    push_output_v(a, BM_STRIP_BUS, slot, BM_OUT_MASTER, bm_bus_to_master(b), BM_NO_INPUT, BM_NO_INPUT);
+    sync_outs_v(a, BM_STRIP_BUS, slot, rt, b->outputs, b->n_outputs, b->channels == 1);
+}
 
-    const bool direct = bm_bus_is_direct(b);
-    const uint16_t out_l = resolve_output_locked(a, &b->output, 0);
-    const uint16_t out_r = b->channels != 1 ? resolve_output_locked(a, &b->output, 1) : BM_NO_INPUT;
-    memset(&m, 0, sizeof m);
-    m.frame = BM_FRAME_NOW;
-    m.type = BM_CTL_BUS_OUTPUT;
-    m.strip_kind = BM_STRIP_BUS;
-    m.strip = slot;
-    m.value.u = direct ? BM_BUS_OUT_DIRECT : BM_BUS_OUT_MASTER;
-    m.aux = (uint32_t)out_l | ((uint32_t)out_r << 16);
-    push_v(a, &m);
+/* The master's further outputs. */
+static void sync_master_outs_v(bm_app *a)
+{
+    sync_outs_v(a, BM_STRIP_MASTER, 0, &a->rt_master_outs, a->model.master.outputs,
+                a->model.master.n_outputs, false);
 }
 
 static void sync_bus_v(bm_app *a, uint16_t slot, const bm_bus_model *b)
@@ -512,6 +602,7 @@ static void sync_all_v(bm_app *a)
         sync_track_v(a, &a->model.tracks[i]);
     push_param_v(a, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, a->model.master.gain_db);
     push_param_v(a, BM_STRIP_MASTER, 0, BM_PARAM_MUTE, 0, a->model.master.mute ? 1.0f : 0.0f);
+    sync_master_outs_v(a);
 }
 
 /* ------------------------------------------------------------------------
@@ -1331,6 +1422,8 @@ static bool mixer_equal(const bm_model *a, const bm_model *b)
 {
     return a->n_tracks == b->n_tracks && a->n_buses == b->n_buses && a->n_mappings == b->n_mappings &&
            a->master.gain_db == b->master.gain_db && a->master.mute == b->master.mute &&
+           a->master.n_outputs == b->master.n_outputs &&
+           memcmp(a->master.outputs, b->master.outputs, sizeof a->master.outputs) == 0 &&
            a->n_extra_inserts == b->n_extra_inserts &&
            memcmp(a->extra_inserts, b->extra_inserts, a->n_extra_inserts * sizeof a->extra_inserts[0]) == 0 &&
            memcmp(a->master.inserts, b->master.inserts, sizeof a->master.inserts) == 0 &&
@@ -2294,6 +2387,9 @@ static int engine_start_locked(bm_app *a)
         /* The insert effects are made before vlock is taken. */
         fx_plan_locked(a, &a->model, 0, FX_SLOTS, 0);
         bm_mutex_lock(a->vlock);
+        /* a new mixer: no bus, no direct out */
+        memset(a->rt_bus_outs, 0, sizeof a->rt_bus_outs);
+        memset(&a->rt_master_outs, 0, sizeof a->rt_master_outs);
         sync_all_v(a);
         fx_push_v(a, &a->model);
         keys_push_v(a, &a->model);
@@ -3057,48 +3153,120 @@ int bm_app_bus_rename(bm_app *a, uint32_t id, const char *name)
     return rc;
 }
 
-int bm_app_bus_configure(bm_app *a, uint32_t id, const char *name, uint8_t channels,
-                         const bm_output_ref *output)
+int bm_app_bus_change(bm_app *a, uint32_t id, const bm_bus_change *c)
 {
-    if (channels > 2) return BM_ERR_INVALID;
-    bm_output_ref out;
-    if (output && !bm_output_ref_set(&out, output->device, output->channel)) return BM_ERR_INVALID;
+    if (!c || c->channels > 2) return BM_ERR_INVALID;
+    if (c->role != BM_BUS_ROLE_KEEP && c->role != BM_BUS_ROLE_BUS && c->role != BM_BUS_ROLE_MIX)
+        return BM_ERR_INVALID;
+    bm_output_ref outs[BM_STRIP_OUTPUTS];
+    uint8_t n_outs = 0;
+    if (c->set_outputs) {
+        const int ok = bm_output_list_set(outs, &n_outs, c->outputs, c->n_outputs, false);
+        if (ok != BM_OK) return ok;
+    }
+    const uint8_t channels = c->channels;
     structure_lock(a);
     /* Mono <-> stereo: its insert effects are made again for the new
      * channel count, before vlock is taken (as a track's are). */
     bool fx = false;
     const int found = bm_model_find_bus(&a->model, id);
     if (found >= 0 && channels && channels != a->model.buses[found].channels &&
-        bm_tp_shown(&a->tp) != BM_TRANSPORT_RECORDING) {
+        bm_tp_shown(&a->tp) != BM_TRANSPORT_RECORDING &&
+        (c->role == BM_BUS_ROLE_KEEP || a->model.buses[found].role != BM_BUS_ROLE_GROUP)) {
         uint32_t lo, hi;
         fx_range(BM_STRIP_BUS, a->model.buses[found].slot, &lo, &hi);
         fx_plan_locked(a, &a->model, lo, hi, channels);
         fx = true;
     }
     int rc = structure_begin_v(a);
+    const int i = bm_model_find_bus(&a->model, id);
+    if (rc == BM_OK && i < 0) rc = BM_ERR_NOT_FOUND;
+    /* a group stays a group: nothing of the message is done */
+    if (rc == BM_OK && c->role != BM_BUS_ROLE_KEEP && a->model.buses[i].role == BM_BUS_ROLE_GROUP)
+        rc = BM_ERR_INVALID;
     if (rc != BM_OK) {
         if (fx) fx_discard_locked(a);
     } else {
-        const int i = bm_model_find_bus(&a->model, id);
-        if (i < 0) {
-            rc = BM_ERR_NOT_FOUND;
-        } else {
-            bm_bus_model *b = &a->model.buses[i];
-            if (name && *name) bm_strlcpy(b->name, name, sizeof b->name);
-            if (channels) b->channels = channels;
-            if (output) b->output = out;
-            group_begin_v(a);
-            /* Its values stay: only what the slot is goes again. */
-            if (a->running && (channels || output)) sync_bus_shape_v(a, b->slot, b);
-            if (fx) {
-                fx_push_v(a, &a->model);      /* after the configuration */
-                keys_push_v(a, &a->model);    /* replacements reset to self */
-            }
-            group_end_v(a);
-            if (fx) fx_commit_locked(a, &a->model);
-            a->model.revision++;
-            emit_type_locked(a, BM_APP_EVT_STATE);
+        bm_bus_model *b = &a->model.buses[i];
+        const uint32_t maps = a->model.n_mappings;
+        const bool role = c->role != BM_BUS_ROLE_KEEP && (uint8_t)c->role != b->role;
+        bool member[BM_MAX_TRACKS] = { false };
+        for (uint32_t t = 0; role && t < a->model.n_tracks; t++)
+            member[t] = a->model.tracks[t].group_id == id;
+        if (c->name && *c->name) bm_strlcpy(b->name, c->name, sizeof b->name);
+        if (channels) b->channels = channels;
+        if (c->set_outputs) {
+            memcpy(b->outputs, outs, sizeof b->outputs);
+            b->n_outputs = n_outs;
         }
+        if (role) {
+            bm_model_set_bus_role(&a->model, id, (uint8_t)c->role);
+            /* The take's sends to it are not those of what it is now. */
+            for (uint32_t t = 0; t < BM_MAX_TRACKS; t++)
+                a->mix_track[t].has &= (uint16_t)~(1u << (MIX_SEND + b->slot));
+        }
+        group_begin_v(a);
+        if (a->running && role) {
+            /* no send is open into it, whichever it becomes */
+            for (uint32_t t = 0; t < a->model.n_tracks; t++) {
+                const uint16_t ts = a->model.tracks[t].slot;
+                push_param_v(a, BM_STRIP_TRACK, ts, BM_PARAM_SEND, (uint8_t)b->slot, BM_GAIN_MIN_DB);
+                push_param_v(a, BM_STRIP_TRACK, ts, BM_PARAM_SEND_PRE, (uint8_t)b->slot, 0.0f);
+            }
+        }
+        /* Its values stay: only what the slot is goes again. */
+        if (a->running && (channels || c->set_outputs || role)) sync_bus_shape_v(a, b->slot, b);
+        if (a->running && role) {
+            /* a send bus has no members: they go to the master */
+            for (uint32_t t = 0; t < a->model.n_tracks; t++)
+                if (member[t]) sync_output_v(a, &a->model.tracks[t]);
+        }
+        if (fx) {
+            fx_push_v(a, &a->model);      /* after the configuration */
+            keys_push_v(a, &a->model);    /* replacements reset to self */
+        }
+        group_end_v(a);
+        if (fx) fx_commit_locked(a, &a->model);
+        if (role) {
+            strips_changed_locked(a);
+            mappings_changed_locked(a, maps);
+        }
+        a->model.revision++;
+        emit_type_locked(a, BM_APP_EVT_STATE);
+    }
+    structure_end(a);
+    return rc;
+}
+
+int bm_app_bus_configure(bm_app *a, uint32_t id, const char *name, uint8_t channels,
+                         const bm_output_ref *output)
+{
+    bm_bus_change c;
+    memset(&c, 0, sizeof c);
+    c.name = name;
+    c.channels = channels;
+    c.role = BM_BUS_ROLE_KEEP;
+    c.set_outputs = output != NULL;
+    c.outputs = output;
+    c.n_outputs = output ? 1 : 0;
+    return bm_app_bus_change(a, id, &c);
+}
+
+int bm_app_master_set_outputs(bm_app *a, const bm_output_ref *outputs, uint32_t n)
+{
+    bm_output_ref outs[BM_STRIP_OUTPUTS];
+    uint8_t n_outs = 0;
+    int rc = bm_output_list_set(outs, &n_outs, outputs, n, true);
+    if (rc != BM_OK) return rc;
+    rc = structure_begin(a);
+    if (rc == BM_OK) {
+        memcpy(a->model.master.outputs, outs, sizeof a->model.master.outputs);
+        a->model.master.n_outputs = n_outs;
+        group_begin_v(a);
+        if (a->running) sync_master_outs_v(a);
+        group_end_v(a);
+        a->model.revision++;
+        emit_type_locked(a, BM_APP_EVT_STATE);
     }
     structure_end(a);
     return rc;
@@ -3164,7 +3332,7 @@ int bm_app_group_assign(bm_app *a, uint32_t group_id, const uint32_t *track_ids,
     if (rc == BM_OK && group_id != 0) {
         const int g = bm_model_find_bus(&a->model, group_id);
         if (g < 0) rc = BM_ERR_NOT_FOUND;
-        else if (a->model.buses[g].role != BM_BUS_ROLE_GROUP) rc = BM_ERR_INVALID;
+        else if (!bm_bus_takes_outputs(a->model.buses[g].role)) rc = BM_ERR_INVALID;
     }
     if (rc == BM_OK) rc = check_tracks_locked(a, track_ids, n);
     if (rc == BM_OK) {
@@ -3224,7 +3392,7 @@ static int locate_send(const bm_app *a, bm_param param, uint32_t bus_id, uint8_t
     if (param != BM_PARAM_SEND && param != BM_PARAM_SEND_PRE) return BM_OK;
     int b = bm_model_find_bus(&a->model, bus_id);
     if (b < 0) return BM_ERR_NOT_FOUND;
-    if (a->model.buses[b].role == BM_BUS_ROLE_GROUP) return BM_ERR_INVALID;   /* no sends */
+    if (bm_bus_takes_outputs(a->model.buses[b].role)) return BM_ERR_INVALID;   /* no sends */
     *slot = (uint8_t)a->model.buses[b].slot;
     return BM_OK;
 }

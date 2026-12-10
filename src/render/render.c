@@ -85,7 +85,7 @@ struct bm_render {
     uint32_t    bus_id[BM_MAX_BUSES];
     bool        bus_group[BM_MAX_BUSES];         /* the slot is a group */
     uint8_t     bus_ch[BM_MAX_BUSES];            /* its width: 1 or 2 */
-    bool        bus_direct[BM_MAX_BUSES];        /* it plays to a direct out: not in the master */
+    bool        bus_direct[BM_MAX_BUSES];        /* the master is not among its outputs: not in it */
     int         track_group[BM_MAX_TRACKS];      /* the bus slot of its group, or -1 */
     /* parameters the log does not reach: muted lanes, edits, a stem's */
     uint16_t    fixed_track[BM_MAX_TRACKS], fixed_bus[BM_MAX_BUSES], fixed_master;
@@ -658,13 +658,15 @@ static int prepare(bm_render *r, const bm_render_spec *spec, const char *dir,
         m.value.u = r->bus_group[k] ? BM_BUS_CONFIG_GROUP : BM_BUS_CONFIG_BUS;
         m.aux = r->bus_ch[k];
         bm_mixer_rt_apply(r->mx, &m);
-        /* A bus on a direct out is not in the master, and the render has
-         * no such output: it is not in the file either. */
+        /* A bus that plays to direct outs only is not in the master, and
+         * the render has no such outputs: it is not in the file either. */
         if (r->bus_direct[k]) {
             m.type = BM_CTL_BUS_OUTPUT;
-            m.value.u = BM_BUS_OUT_DIRECT;
-            m.aux = BM_NO_INPUT | (BM_NO_INPUT << 16);
+            m.index = BM_OUT_MASTER;
+            m.value.u = 0;
+            m.aux = 0;
             bm_mixer_rt_apply(r->mx, &m);
+            m.index = 0;
         }
     }
     for (uint32_t s = 0; s < BM_MAX_TRACKS; s++) {
@@ -801,11 +803,11 @@ int bm_render_open(bm_render **out, const bm_render_spec *spec, bm_render_info *
             break;
         }
         r->bus_id[b->slot] = b->id;
-        r->bus_group[b->slot] = b->role == BM_BUS_ROLE_GROUP;
+        r->bus_group[b->slot] = bm_bus_takes_outputs(b->role);
         /* A stem passes its group untouched: stereo, into the master. */
         const bool stem = spec->target == BM_RENDER_TRACK;
         r->bus_ch[b->slot] = !stem && b->channels == 1 ? 1 : 2;
-        r->bus_direct[b->slot] = !stem && bm_bus_is_direct(b);
+        r->bus_direct[b->slot] = !stem && !bm_bus_to_master(b);
     }
     for (int s = 0; s < BM_MAX_TRACKS; s++) r->track_group[s] = -1;
     for (uint32_t i = 0; rc == BM_OK && i < model->n_tracks; i++) {

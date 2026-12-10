@@ -73,6 +73,7 @@ void bm_msg_hello(bm_server *s, const bm_conn *c)
     key_int(o, "tracks", BM_MAX_TRACKS);
     key_int(o, "buses", BM_MAX_BUSES);
     key_int(o, "inserts", BM_MAX_INSERTS);
+    key_int(o, "outputs", BM_STRIP_OUTPUTS);
     key_float(o, "gain_min_db", BM_GAIN_MIN_DB);
     key_float(o, "gain_max_db", BM_GAIN_MAX_DB);
     key_float(o, "fader_taper", BM_FADER_TAPER);

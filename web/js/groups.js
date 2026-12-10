@@ -139,15 +139,15 @@ export class Groups {
   }
 
   // A group's.  rename: what "Rename…" does (the mixer renames on the strip itself).
-  // output: what "Width and output…" does (only the mixer's strip has it).
-  groupItems(id, rename = () => this.rename(id), output = null) {
+  // width: the mixer strip's "Make mono" / "Make stereo" item (only it has one).
+  groupItems(id, rename = () => this.rename(id), width = null) {
     const s = this.#state, g = this.#group(id), rec = this.#recording;
     if (!g) return [];
     const n = membersOf(s, id).length, open = this.isOpen(id);
     return [
       [open ? "Hide its tracks" : "Show its tracks", () => this.toggle(id), { disabled: !n }],
       ["Tracks…", () => this.edit(id), { disabled: rec }],
-      output && ["Width and output…", output, { disabled: rec }],
+      width,
       ["Rename…", rename, { disabled: rec }],
       ["Ungroup…", () => this.ungroup(id), { disabled: rec, danger: true }],
     ];

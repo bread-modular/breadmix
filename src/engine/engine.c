@@ -76,7 +76,15 @@ struct bm_engine {
     /* ---- realtime thread only ---- */
     rt_track     track[BM_MAX_TRACKS];
     uint16_t     out_left, out_right;
-    uint16_t     bus_out[BM_MAX_BUSES][2]; /* direct outs: output channel or BM_NO_INPUT */
+    /* Direct outs of the buses and further outputs of the master: the
+     * output channel of each side, or BM_NO_INPUT.  One that is switched
+     * off keeps its channels for out_hold frames more (`hold` counts them
+     * down), while the mixer fades it. */
+    uint16_t     bus_out[BM_MAX_BUSES][BM_STRIP_OUTPUTS][2];
+    uint32_t     bus_hold[BM_MAX_BUSES][BM_STRIP_OUTPUTS];
+    uint16_t     master_out[BM_STRIP_OUTPUTS][2];
+    uint32_t     master_hold[BM_STRIP_OUTPUTS];
+    uint32_t     out_hold;                 /* frames of the mixer's longest fade */
     uint8_t      bus_role[BM_MAX_BUSES];   /* BM_BUS_CONFIG_* of the slot, 0 = unused */
     uint32_t     state;                    /* bm_transport_state */
     bm_frames_t  pos;                      /* take frame of the next block */
@@ -146,6 +154,7 @@ bm_engine *bm_engine_create(void)
     e->out_left = 0;
     e->out_right = 1;
     memset(e->bus_out, 0xFF, sizeof e->bus_out);   /* BM_NO_INPUT */
+    memset(e->master_out, 0xFF, sizeof e->master_out);
     bm_mem_touch(e, sizeof *e);     /* calloc touches nothing */
     return e;
 }
@@ -228,6 +237,10 @@ int bm_engine_prepare(bm_engine *e, const bm_audio_stream_info *info,
     e->out_left = 0;
     e->out_right = 1;
     memset(e->bus_out, 0xFF, sizeof e->bus_out);   /* BM_NO_INPUT */
+    memset(e->master_out, 0xFF, sizeof e->master_out);
+    memset(e->bus_hold, 0, sizeof e->bus_hold);
+    memset(e->master_hold, 0, sizeof e->master_hold);
+    e->out_hold = (uint32_t)((uint64_t)info->sample_rate * BM_MIX_RAMP_MS / 1000u) + 1;
     memset(e->bus_role, 0, sizeof e->bus_role);
     e->state = BM_TRANSPORT_STOPPED;
     e->pos = 0;
@@ -540,6 +553,27 @@ static void rt_report_replayed(bm_engine *e, const bm_ctl_msg *m)
 /* Applies one message before a block is processed.  `engine_frame` is the
  * frame of that block's first sample, e->pos its take frame (in a play
  * that loops: the play's own count, which the timed queue is stamped with). */
+/* A direct out (or a further output of the master) is switched off: its
+ * channels go when the mixer has faded it.  One that is off already, or
+ * on its way, stays as it is. */
+static void rt_out_release(const bm_engine *e, const uint16_t out[2], uint32_t *hold)
+{
+    if (*hold == 0 && (out[0] != BM_NO_INPUT || out[1] != BM_NO_INPUT)) *hold = e->out_hold;
+}
+
+/* `n` frames were mixed: the outputs that have faded give up their
+ * channels. */
+static void rt_out_age(uint16_t out[2], uint32_t *hold, uint32_t n)
+{
+    if (*hold == 0) return;
+    if (*hold > n) {
+        *hold -= n;
+    } else {
+        *hold = 0;
+        out[0] = out[1] = BM_NO_INPUT;
+    }
+}
+
 static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame)
 {
     switch (m->type) {
@@ -649,18 +683,32 @@ static void rt_apply(bm_engine *e, const bm_ctl_msg *m, bm_frames_t engine_frame
         }
         if (m->strip < BM_MAX_BUSES) {
             e->bus_role[m->strip] = (uint8_t)m->value.u;
-            /* A slot that is given up has no direct out. */
-            if (!m->value.u) e->bus_out[m->strip][0] = e->bus_out[m->strip][1] = BM_NO_INPUT;
+            /* A slot that is given up has no direct out once it has faded. */
+            for (uint32_t j = 0; !m->value.u && j < BM_STRIP_OUTPUTS; j++)
+                rt_out_release(e, e->bus_out[m->strip][j], &e->bus_hold[m->strip][j]);
         }
         if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
         break;
 
     case BM_CTL_BUS_OUTPUT:
-        /* The channels are the engine's, the switch is the mixer's. */
-        if (m->strip < BM_MAX_BUSES) {
-            const bool direct = m->value.u == BM_BUS_OUT_DIRECT;
-            e->bus_out[m->strip][0] = direct ? (uint16_t)(m->aux & 0xFFFFu) : BM_NO_INPUT;
-            e->bus_out[m->strip][1] = direct ? (uint16_t)(m->aux >> 16) : BM_NO_INPUT;
+        /* The channels are the engine's, the switches are the mixer's. */
+        if (m->index < BM_STRIP_OUTPUTS) {
+            uint16_t *out = NULL;
+            uint32_t *hold = NULL;
+            if (m->strip_kind == BM_STRIP_MASTER) {
+                out = e->master_out[m->index];
+                hold = &e->master_hold[m->index];
+            } else if (m->strip_kind == BM_STRIP_BUS && m->strip < BM_MAX_BUSES) {
+                out = e->bus_out[m->strip][m->index];
+                hold = &e->bus_hold[m->strip][m->index];
+            }
+            if (out && m->value.u) {
+                out[0] = (uint16_t)(m->aux & 0xFFFFu);
+                out[1] = (uint16_t)(m->aux >> 16);
+                *hold = 0;
+            } else if (out) {
+                rt_out_release(e, out, hold);
+            }
         }
         if (e->mod.mixer) bm_mixer_rt_apply(e->mod.mixer, m);
         break;
@@ -925,10 +973,21 @@ void bm_engine_process(void *engine, const bm_audio_block *blk)
     /* 5. The mix. */
     io->out_left = e->out_left < blk->n_out ? blk->out[e->out_left] : NULL;
     io->out_right = e->out_right < blk->n_out ? blk->out[e->out_right] : NULL;
-    for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
-        for (uint32_t c = 0; c < 2; c++)
-            io->bus_out[k][c] = e->bus_out[k][c] < blk->n_out ? blk->out[e->bus_out[k][c]] : NULL;
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++) {
+        for (uint32_t c = 0; c < 2; c++) {
+            const uint16_t mo = e->master_out[j][c];
+            io->master_out[j][c] = mo < blk->n_out ? blk->out[mo] : NULL;
+            for (uint32_t k = 0; k < BM_MAX_BUSES; k++) {
+                const uint16_t bo = e->bus_out[k][j][c];
+                io->bus_out[k][j][c] = bo < blk->n_out ? blk->out[bo] : NULL;
+            }
+        }
+    }
     if (e->mod.mixer) bm_mixer_rt_process(e->mod.mixer, io);
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++) {
+        rt_out_age(e->master_out[j], &e->master_hold[j], n);
+        for (uint32_t k = 0; k < BM_MAX_BUSES; k++) rt_out_age(e->bus_out[k][j], &e->bus_hold[k][j], n);
+    }
 
     /* 6. The transport moves on; a take that ended stops itself, and a
      * stop that was waiting for its fade is carried out. */

@@ -224,55 +224,205 @@ try {
     await f.click("dialog .btn.active");
     await f.until(`document.querySelectorAll("#buses .strip").length === 2 && document.querySelectorAll("#tracks .strip:first-of-type .send").length === 2`);
   });
-  await step("buses: mono or stereo, into the master or a direct out; one meter bar or two", async () => {
+  await step("buses: mono or stereo from the menu; one meter bar or two", async () => {
+    const bus = await daemon("buses[0].id"), strip = `#strip-bus-${bus}`;
+    const view = `(() => { const s = document.querySelector("${strip}"), c = s.querySelector(".fadrow canvas.vmeter");
+      return [[...s.querySelectorAll(".outrow")].map((n) => n.textContent), s.querySelector(".outputs .owidth").textContent, s.querySelector(".pansec .cap").textContent, c.dataset.bars, c.width]; })()`;
+    const set = () => f.eval(`breadmix.mock.received.filter((m) => m?.op === "bus.set").map(({ op, seq, ...m }) => m)`);
+    await shows(view, [["Master"], "", "Balance", "2", 18], "a bus is stereo on the master: one output line, two bars, a balance");
+    is(await f.eval(`[...document.querySelectorAll(".strip.master .fadrow canvas.vmeter")].map((c) => c.dataset.bars)`), ["2"], "the master has two bars");
+    await f.click(`${strip} .shead`);
+    is(await f.eval(`[...document.querySelectorAll(".popover .mitem")].map((n) => n.textContent)`), ["Rename…", "Make mono", "Make mix bus", "Remove bus…"], "the bus's menu");
+    await f.click(".popover .mitem:nth-of-type(2)");
+    await f.until(`breadmix.mock.state.buses[0].channels === 1`, "the daemon has it");
+    is((await set()).at(-1), { id: bus, channels: 1 }, "one bus.set with the width alone");
+    await shows(view, [["Master"], "mono", "Pan", "1", 8], "mono: it says so, one bar, a pan");
+    await f.click(`${strip} .shead`);
+    is(await f.eval(`document.querySelector(".popover .mitem:nth-of-type(2)").textContent`), "Make stereo", "and back");
+    await f.click(".popover .mitem:nth-of-type(2)");
+    await shows(view, [["Master"], "", "Balance", "2", 18], "stereo again");
+  });
+  await step("outputs: one line each as the master's, left and right of any channel, several of them", async () => {
     const bus = await daemon("buses[0].id"), strip = `#strip-bus-${bus}`, card = "mock:Scarlett18i20:0";
-    const view = `(() => { const s = document.querySelector("${strip}"), o = s.querySelector(".sout"), c = s.querySelector(".fadrow canvas.vmeter");
-      return [o.textContent, s.querySelector(".pansec .cap").textContent, c.dataset.bars, c.width, o.classList.contains("missing")]; })()`;
+    const rows = (s = strip) => f.eval(`[...document.querySelectorAll("${s} .outrow")].map((n) => [n.textContent, n.classList.contains("missing")])`);
     const set = () => f.eval(`breadmix.mock.received.filter((m) => m?.op === "bus.set").map(({ op, seq, ...m }) => m)`);
     const choose = (label, value) => f.eval(`(() => { const s = document.querySelector('.popover select[aria-label="${label}"]'); s.value = ${JSON.stringify(String(value))}; s.dispatchEvent(new Event("change")); return [...s.options].map((o) => o.text); })()`);
-    await shows(view, ["→ master", "Balance", "2", 18, false], "a bus is stereo on the master: two bars, a balance");
-    is(await f.eval(`[...document.querySelectorAll(".strip.master .fadrow canvas.vmeter")].map((c) => c.dataset.bars)`), ["2"], "the master has two bars");
-    ok((await f.eval(`document.querySelector("${strip} .sout").title`)).startsWith("Stereo, into the master"), "its title says so");
+    const fields = () => f.eval(`[...document.querySelectorAll(".popover .fld")].filter((n) => !n.hidden).map((n) => n.firstChild.textContent)`);
+    const master = { device: "", left: 0, right: 0 };
+    is(await f.eval(`[...document.querySelectorAll("${strip} .sec")].map((n) => n.className.replace("sec ", ""))`), ["pansec", "inserts", "outputs", "fad"], "the outputs come after the inserts");
+    is(await f.eval(`document.querySelector("${strip} .outputs .cap").textContent`), "Outputs");
 
-    // the line under the name: mono, on outputs of the card
-    await f.click(`${strip} .sout`);
+    // the line that is there: the same form as the master's, with the master as one of the cards
+    await f.click(`${strip} .outrow`);
     await f.until(`!!document.querySelector(".popover.form")`, "the form");
-    is(await f.eval(`[...document.querySelectorAll(".popover .seg button")].map((b) => [b.textContent, b.classList.contains("sel")])`), [["Mono", false], ["Stereo", true]], "its width now");
-    is(await f.eval(`document.querySelector('.popover select[aria-label="Channel"]').closest(".fld").hidden`), true, "the master has no channel");
-    await f.click(".popover .seg button:first-child");
-    is(await choose("Output", card), ["Master", "Scarlett 18i20 USB"], "the master, or the card that plays");
-    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Channel"]').options].length`), 20, "mono: one output each");
-    await choose("Channel", 2);
+    is(await fields(), ["Card"], "the master has no channels");
+    is(await choose("Output card", card), ["Master", "Scarlett 18i20 USB"], "the master, or the card that plays");
+    is(await fields(), ["Card", "Left", "Right"], "a card: left and right, as the master has them");
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Left output"]').options].map((o) => o.text).slice(0, 2).concat(document.querySelector('.popover select[aria-label="Right output"]').options.length)`), ["Output 1", "Output 2", 20], "every output for either side");
+    is(await f.eval(`["Left output", "Right output"].map((l) => document.querySelector('.popover select[aria-label="' + l + '"]').value)`), ["0", "1"], "the first free pair to begin with");
+    await choose("Left output", 7);
+    await choose("Right output", 2);
+    await f.shot(join(shots, "bus-output-form.png"));
     await f.click(".popover .btn.primary");
-    await f.until(`breadmix.mock.state.buses[0].channels === 1 && breadmix.mock.state.buses[0].output.device === "${card}"`, "the daemon has it");
-    is((await set()).at(-1), { id: bus, channels: 1, output: { device: card, channel: 2 } }, "one bus.set with the width and the output");
-    await shows(view, ["mono → out 3", "Pan", "1", 8, false], "mono on output 3: one bar, a pan");
-    ok((await f.eval(`document.querySelector("${strip} .sout").title`)).includes("direct out 3 of Scarlett 18i20 USB, not in the master"), "the card is in its title");
+    await f.until(`breadmix.mock.state.buses[0].outputs[0].device === "${card}"`, "the daemon has it");
+    is((await set()).at(-1), { id: bus, outputs: [{ device: card, left: 7, right: 2 }] }, "one bus.set with the list");
+    await shows(`[...document.querySelectorAll("${strip} .outrow")].map((n) => [n.textContent, n.classList.contains("missing")])`, [["8+3 Scarlett 18i20 USB", false]], "the line reads as the master's does");
+    ok((await f.eval(`document.querySelector("${strip} .outrow").title`)).includes("Output L 8, R 3 of Scarlett 18i20 USB, not through the master"), "its title says where");
+
+    // "+": another one; the master is offered while the bus is not in it
+    await f.click(`${strip} .outadd`);
+    is(await f.eval(`[document.querySelector(".popover .mhead").textContent, document.querySelector(".popover .btn.primary").textContent, [...document.querySelectorAll(".popover .dbtns .btn")].map((b) => b.textContent)]`), ["Bus 1: add an output", "Add", ["Cancel", "Add"]], "the form of a new one");
+    is(await choose("Output card", ""), ["Master", "Scarlett 18i20 USB"]);
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.buses[0].outputs.length === 2`);
+    await shows(`[...document.querySelectorAll("${strip} .outrow")].map((n) => [n.textContent, n.classList.contains("missing")])`, [["8+3 Scarlett 18i20 USB", false], ["Master", false]], "two lines");
+    await f.click(`${strip} .outadd`);
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Scarlett 18i20 USB"], "the master only once");
+    is(await f.eval(`["Left output", "Right output"].map((l) => document.querySelector('.popover select[aria-label="' + l + '"]').value)`), ["0", "1"], "a pair no other line has");
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.buses[0].outputs.length === 3 && document.querySelectorAll("${strip} .outrow").length === 3`);
+    await f.click(`${strip} .outadd`);
+    is(await f.eval(`["Left output", "Right output"].map((l) => document.querySelector('.popover select[aria-label="' + l + '"]').value)`), ["4", "5"], "the next free pair");
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.buses[0].outputs.length === 4`);
+    await shows(`document.querySelector("${strip} .outadd").hidden`, true, "four is all a bus can have");
+    is((await set()).at(-1).outputs, [{ device: card, left: 7, right: 2 }, master, { device: card, left: 0, right: 1 }, { device: card, left: 4, right: 5 }], "the whole list every time");
+    const fad = await f.eval(`[...document.querySelectorAll(".fader")].map((n) => Math.round(n.getBoundingClientRect().top))`);
+    is([...new Set(fad)].length, 1, `the faders still line up ${fad}`);
     await sleep(300);
-    await f.shot(join(shots, "bus-mono-direct.png"));
+    await f.shot(join(shots, "bus-outputs.png"));
 
-    // the header's menu: stereo, a pair of outputs
-    await f.click(`${strip} .shead`);
-    is(await f.eval(`[...document.querySelectorAll(".popover .mitem")].map((n) => n.textContent)`), ["Rename…", "Width and output…", "Remove bus…"], "the bus's menu");
-    await f.click(".popover .mitem:nth-of-type(2)");
-    await f.until(`!!document.querySelector(".popover.form")`, "the form again");
-    is(await f.eval(`[document.querySelector('.popover select[aria-label="Output"]').value, document.querySelector('.popover select[aria-label="Channel"]').value]`), [card, "2"], "it shows what the bus has");
-    await f.click(".popover .seg button:last-child");
-    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Channel"]').options].map((o) => o.text).slice(0, 3).concat([...document.querySelector('.popover select[aria-label="Channel"]').options].length)`), ["1 + 2", "2 + 3", "3 + 4", 19], "stereo: pairs of outputs");
-    await choose("Channel", 4);
-    await f.click(".popover .btn.primary");
-    await shows(view, ["→ out 5+6", "Balance", "2", 18, false], "stereo on outputs 5 and 6");
+    // Remove: any line, the last one too
+    await f.click(`${strip} .outrow:nth-child(3)`);
+    is(await f.eval(`[...document.querySelectorAll(".popover .dbtns .btn")].map((b) => b.textContent)`), ["Remove", "Cancel", "Set"], "a line can be removed");
+    await f.click(".popover .dbtns .btn:first-child");
+    await f.until(`breadmix.mock.state.buses[0].outputs.length === 3`);
+    await shows(`[...document.querySelectorAll("${strip} .outrow")].map((n) => [n.textContent, n.classList.contains("missing")])`, [["8+3 Scarlett 18i20 USB", false], ["Master", false], ["5+6 Scarlett 18i20 USB", false]], "the others stay as they are");
+    is(await f.eval(`document.querySelector("${strip} .outadd").hidden`), false);
 
-    // a card the engine does not play on: kept, marked, silent
-    await f.eval(`breadmix.client.call("bus.set", { id: ${bus}, output: { device: "alsa:Gone:0", channel: 0 } })`);
-    await shows(view, ["→ out 1+2", "Balance", "2", 18, true], "a direct out that is not there");
-    await f.click(`${strip} .sout`);
-    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output"]').options].map((o) => o.text)`), ["Master", "Scarlett 18i20 USB", "alsa:Gone:0 (not available)"], "it is still listed");
-    await choose("Output", "");
+    // a mono bus plays one channel on each
+    await f.eval(`breadmix.client.call("bus.set", { id: ${bus}, channels: 1 })`);
+    await shows(`[...document.querySelectorAll("${strip} .outrow")].map((n) => n.textContent)`, ["8 Scarlett 18i20 USB", "Master", "5 Scarlett 18i20 USB"], "mono: one channel each");
+    await f.click(`${strip} .outrow:first-child`);
+    is(await fields(), ["Card", "Channel"], "one channel to choose");
+    await choose("Channel", 9);
     await f.click(".popover .btn.primary");
-    await shows(view, ["→ master", "Balance", "2", 18, false], "back on the master");
-    is((await set()).at(-1), { id: bus, channels: 2, output: { device: "", channel: 0 } }, "the master is the empty device");
+    await f.until(`breadmix.mock.state.buses[0].outputs[0].left === 9`);
+    is(await daemon("buses[0].outputs[0]"), { device: card, left: 9, right: 9 });
+    await f.eval(`breadmix.client.call("bus.set", { id: ${bus}, channels: 2 })`);
+    await shows(`document.querySelector("${strip} .outputs .owidth").textContent`, "", "stereo again");
+
+    // a card the engine does not play on, a channel it does not have: kept, marked, still listed
+    await f.eval(`breadmix.client.call("bus.set", { id: ${bus}, outputs: [{ device: "alsa:Gone:0", left: 0, right: 1 }, { device: "${card}", left: 30, right: 31 }] })`);
+    await shows(`[...document.querySelectorAll("${strip} .outrow")].map((n) => [n.textContent, n.classList.contains("missing")])`, [["1+2 alsa:Gone:0", true], ["31+32 Scarlett 18i20 USB", true]], "outputs that are not there");
+    await f.click(`${strip} .outrow:first-child`);
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Master", "Scarlett 18i20 USB", "alsa:Gone:0 (not available)"], "the card is still listed");
+    await f.key("Escape");
+    await f.click(`${strip} .outrow:nth-child(2)`);
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Left output"]').options].at(-1).text`), "Output 31 (not available)", "and so is the channel");
+    await f.click(".popover .dbtns .btn:first-child");
+    await f.until(`breadmix.mock.state.buses[0].outputs.length === 1 && document.querySelectorAll("${strip} .outrow").length === 1`);
+    await f.click(`${strip} .outrow`);
+    await f.click(".popover .dbtns .btn:first-child");
+    await f.until(`breadmix.mock.state.buses[0].outputs.length === 0`);
+    await shows(`[document.querySelectorAll("${strip} .outrow").length, document.querySelector("${strip} .outnone").hidden, document.querySelector("${strip} .outnone").textContent]`, [0, false, "no output"], "no output: it says so");
+    await f.click(`${strip} .outadd`);
+    is(await f.eval(`document.querySelector('.popover select[aria-label="Output card"]').value`), "", "the master is what an empty bus is offered first");
+    await f.click(".popover .btn.primary");
+    await shows(`[...document.querySelectorAll("${strip} .outrow")].map((n) => n.textContent)`, ["Master"], "back on the master");
+    is((await set()).at(-1), { id: bus, outputs: [master] }, "the master is the empty device");
     is(await f.eval(`!!document.querySelector(".popover")`), false, "the form is closed");
+
+    // the master: its own two first (the engine's), then further ones without a restart
+    const sent = () => f.eval(`breadmix.mock.received.filter((m) => m?.op === "master.set").map(({ op, seq, ...m }) => m)`);
+    is(await rows("#master"), [["1+2 Scarlett 18i20 USB", false]], "the master has the same section");
+    is(await f.eval(`document.querySelector("#master .outrow").classList.contains("soutput")`), true);
+    await f.click("#master .outadd");
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Scarlett 18i20 USB"], "the card that plays; no master in the master");
+    is(await f.eval(`["Left output", "Right output"].map((l) => document.querySelector('.popover select[aria-label="' + l + '"]').value)`), ["0", "1"]);
+    await choose("Left output", 9);
+    await choose("Right output", 8);
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.master.outputs.length === 1`);
+    is(await sent(), [{ outputs: [{ device: card, left: 9, right: 8 }] }], "master.set with its further outputs");
+    await shows(`[...document.querySelectorAll("#master .outrow")].map((n) => n.textContent)`, ["1+2 Scarlett 18i20 USB", "10+9 Scarlett 18i20 USB"], "its second line");
+    is(await daemon("engine.running"), true, "the engine was not restarted");
+    await f.click("#master .outadd");
+    await f.click(".popover .btn.primary");
+    await f.until(`document.querySelectorAll("#master .outrow").length === 3`);
+    await f.click("#master .outadd");
+    await f.click(".popover .btn.primary");
+    await f.until(`breadmix.mock.state.master.outputs.length === 3`);
+    await shows(`document.querySelector("#master .outadd").hidden`, true, "four lines with its own");
+    await sleep(300);
+    await f.shot(join(shots, "master-outputs.png"));
+    // the first line is the engine's: no Remove there
+    await f.click("#master .outrow:first-child");
+    is(await f.eval(`[document.querySelector(".popover .mhead").textContent, [...document.querySelectorAll(".popover .dbtns .btn")].map((b) => b.textContent)]`), ["Master: output", ["Cancel", "Set"]], "its own two are the settings'");
+    await f.key("Escape");
+    for (let n = 2; n >= 0; n--) {
+      await f.click("#master .outrow:nth-child(2)");
+      await f.click(".popover .dbtns .btn:first-child");
+      await f.until(`breadmix.mock.state.master.outputs.length === ${n} && document.querySelectorAll("#master .outrow").length === ${n + 1}`);
+    }
+    is(await rows("#master"), [["1+2 Scarlett 18i20 USB", false]], "as it was");
+  });
+  await step("buses: a send bus or a mix bus; a track's output is the master or a mix bus", async () => {
+    const [b1, b2] = await daemon("buses.map((b) => b.id)"), t0 = await id(0), strip = `#strip-bus-${b2}`, track = `#strip-track-${t0}`;
+    const role = (s = strip) => f.eval(`[...document.querySelectorAll("${s} .srole button")].map((b) => [b.textContent, b.classList.contains("sel"), b.getAttribute("aria-pressed")])`);
+    const letters = () => f.eval(`[...document.querySelectorAll("${track} .send .sletter")].map((n) => n.textContent)`);
+    const set = () => f.eval(`breadmix.mock.received.filter((m) => m?.op === "bus.set" || m?.op === "group_assign").map(({ seq, ...m }) => m)`);
+    is(await role(`#strip-bus-${b1}`), [["Send A", true, "true"], ["Mix", false, "false"]], "a bus is a send bus to begin with");
+    is(await role(), [["Send B", true, "true"], ["Mix", false, "false"]]);
+    is(await letters(), ["A", "B"]);
+    is(await f.eval(`document.querySelector("${track} .sroute").hidden`), true, "no mix bus: a track has no output line");
+    await f.eval(`breadmix.client.call("param", { t: "track", id: ${t0}, p: "send", bus: ${b2}, v: -6 })`);
+
+    // Mix: its send knob goes from every track, and the tracks get an output line
+    await f.click(`${strip} .srole button:last-child`);
+    await f.until(`breadmix.mock.state.buses[1].role === "mix"`, "the daemon has it");
+    is((await set()).at(-1), { op: "bus.set", id: b2, role: "mix" });
+    await shows(`[...document.querySelectorAll("${strip} .srole button")].map((b) => [b.textContent, b.classList.contains("sel")])`, [["Send", false], ["Mix", true]], "a mix bus");
+    await shows(`[...document.querySelectorAll("${track} .send .sletter")].map((n) => n.textContent)`, ["A"], "send B is gone from the tracks");
+    is(await f.eval(`[...document.querySelectorAll("#tracks .strip.track .sroute")].map((n) => [n.hidden, n.textContent])`), Array(8).fill([false, "→ Master"]), "every track: the master by default");
+    is(await f.eval(`document.querySelector("${track} .mb.mst").textContent`), "MST");
+    const fad = await f.eval(`[...document.querySelectorAll(".fader")].map((n) => Math.round(n.getBoundingClientRect().top))`);
+    is([...new Set(fad)].length, 1, `the faders still line up ${fad}`);
+
+    // the track's output line: the master or the mix bus
+    await f.click(`${track} .sroute`);
+    is(await f.eval(`[document.querySelector(".popover .mhead").textContent, [...document.querySelectorAll(".popover .mitem")].map((n) => n.textContent)]`), ["Kick: output", ["✓ Master", "Bus 2"]], "the choice");
+    await f.click(".popover .mitem:nth-of-type(2)");
+    await f.until(`breadmix.mock.state.tracks[0].group_id === ${b2}`, "the track plays into the bus");
+    is((await set()).at(-1), { op: "group_assign", group_id: b2, tracks: [t0] });
+    await shows(`[document.querySelector("${track} .sroute").textContent, document.querySelector("${track} .mb.mst").textContent, document.querySelector("${track}").classList.contains("member")]`, ["→ Bus 2", "BUS", false], "its line and its switch say so; it is in no group");
+    ok((await f.eval(`document.querySelector("${track} .mb.mst").title`)).includes("feeds the mix bus Bus 2 instead of the master"), "the switch's help");
+    is(await f.eval(`[...document.querySelectorAll("#tracks .strip .sname")].map((n) => n.textContent).slice(0, 2)`), ["Kick", "Snare top"], "the track stays where it is");
+    await sleep(300);
+    await f.shot(join(shots, "bus-mix.png"));
+    // the track's menu has it too
+    await f.click(`${track} .shead`);
+    ok((await f.eval(`[...document.querySelectorAll(".popover .mitem")].map((n) => n.textContent)`)).includes("Output…"), "Output… in the track's menu");
+    await f.eval(`[...document.querySelectorAll(".popover .mitem")].find((n) => n.textContent === "Output…").click()`);
+    is(await f.eval(`[...document.querySelectorAll(".popover .mitem")].map((n) => n.textContent)`), ["Master", "✓ Bus 2"]);
+    await f.key("Escape");
+
+    // Send again: the track is back on the master, the knob is back and off
+    await f.click(`${strip} .shead`);
+    is(await f.eval(`[...document.querySelectorAll(".popover .mitem")].map((n) => n.textContent)`), ["Rename…", "Make mono", "Make send bus", "Remove bus…"], "the menu says the same");
+    await f.key("Escape");
+    await f.click(`${strip} .srole button:first-child`);
+    await f.until(`breadmix.mock.state.buses[1].role === "return"`);
+    is((await set()).at(-1), { op: "bus.set", id: b2, role: "return" });
+    await shows(`[...document.querySelectorAll("${track} .send .sletter")].map((n) => n.textContent)`, ["A", "B"], "send B again");
+    is(await daemon("tracks[0].group_id"), 0, "the track is on the master");
+    is(await daemon(`tracks[0].sends.find((d) => d.bus === ${b2}).level`), -60, "its send starts off");
+    await shows(`[document.querySelector("${track} .sroute").hidden, document.querySelector("${track} .mb.mst").textContent]`, [true, "MST"], "and the line is gone with the last mix bus");
+    is(await role(), [["Send B", true, "true"], ["Mix", false, "false"]]);
+    const n = (await set()).length;
+    await f.click(`${strip} .srole button:first-child`);
+    await sleep(50);
+    is((await set()).length, n, "what it is already sends nothing");
   });
 
   // ---- insert slots and their editor at the bottom of the mixer (inserts.js); the mock offers the 32bit Master's effects
@@ -866,7 +1016,7 @@ try {
     const g = await group(), sel = (p) => `#tracks .strip.group [data-map="bus:${g}:${p}"]`;
     is(await f.eval(`[...document.querySelectorAll("#tracks .strip.group .pansec .cap, #tracks .strip.group .fad .cap > span:first-child")].map((n) => n.textContent)`), ["Balance", "Level"], "a bus's sections");
     ok(await f.eval(`!!document.querySelector("#tracks .strip.group .inserts") && !document.querySelector("#tracks .strip.group .sendsec, #tracks .strip.group .mb.arm, #tracks .strip.group .sinput")`), "inserts; no sends, arm or input");
-    is(await f.eval(`[document.querySelector("#tracks .strip.group .sout").textContent, document.querySelector("#tracks .strip.group .fadrow canvas.vmeter").dataset.bars]`), ["→ master", "2"], "its output line, as a bus's: stereo on the master, two bars");
+    is(await f.eval(`[[...document.querySelectorAll("#tracks .strip.group .outrow")].map((n) => n.textContent), !!document.querySelector("#tracks .strip.group .srole"), document.querySelector("#tracks .strip.group .fadrow canvas.vmeter").dataset.bars]`), [["Master"], false, "2"], "its outputs, as a bus's: the master, two bars; a group is neither send nor mix");
     await f.drag(sel("gain"), 0, -30, { steps: 10 }); await flushed();
     ok(await daemon(`buses.find((b) => b.id === ${g}).gain`) > 0, "level");
     await f.click(`#tracks .strip.group .fadfoot input`); await f.type("-4"); await f.key("Enter"); await flushed();
@@ -948,7 +1098,7 @@ try {
   await step("groups: rename, choose the tracks in the dialog; the group's menu", async () => {
     const g = await group();
     await f.click("#tracks .strip.group .shead");
-    is(await items(), ["Hide its tracks", "Tracks…", "Width and output…", "Rename…", "Ungroup…"], "a group's menu");
+    is(await items(), ["Hide its tracks", "Tracks…", "Make mono", "Rename…", "Ungroup…"], "a group's menu");
     is(await item("Tracks…"), true);
     await f.until(`document.querySelectorAll("dialog .gpick input:checked").length === 3`, "its tracks are ticked");
     is(await f.eval(`document.querySelector("dialog .dtitle").textContent`), "Tracks of Drums");

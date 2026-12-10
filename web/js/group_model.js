@@ -8,12 +8,18 @@
 // Groups and buses share the bus limit, the meter frame's bus records and the strip ids; a
 // group's id is never used again.
 //
+// A mix bus (role "mix") is fed the same way and shown as a bus: nothing sends to it, and a track
+// whose `group_id` names it plays into it in place of the master.  A track is in a group or goes to
+// a mix bus, never both; `group_assign` routes it to either.
+//
 // Every reading of the daemon's group contract is in this section and nowhere else:
-//   state.buses[i].role       "group" for a group; "return" (or none, before groups) a send bus
-//   state.tracks[i].group_id  the id of the group its main output feeds; 0 (ids start at 1), null
-//                             or missing: the master
+//   state.buses[i].role       "group" for a group; "mix" a mix bus; "return" (or none, before
+//                             groups) a send bus
+//   state.tracks[i].group_id  the id of the group or mix bus its main output feeds; 0 (ids start
+//                             at 1), null or missing: the master
 //   commands                  GROUP_OPS below
 export const isGroup = (bus) => bus?.role === "group";
+export const isMix = (bus) => bus?.role === "mix";
 export function groupOf(track) {
   const g = Number(track?.group_id ?? 0);
   return Number.isInteger(g) && g > 0 ? g : 0;
@@ -32,8 +38,16 @@ export const GROUP_OPS = Object.freeze({
 // ---- lookups
 
 // The buses that tracks send to (lettered A, B, C… on the tracks), in display order.
-export const sendBuses = (state) => state.buses.filter((b) => !isGroup(b));
+export const sendBuses = (state) => state.buses.filter((b) => !isGroup(b) && !isMix(b));
 export const groupBuses = (state) => state.buses.filter(isGroup);
+// The buses a track's main output can be sent to instead of the master.
+export const mixBuses = (state) => state.buses.filter(isMix);
+// Where a track's main output goes: its group or mix bus, as a bus of the state, or null = the
+// master (also for an id that names neither).
+export function outputOfTrack(state, track) {
+  const g = groupOf(track);
+  return g ? state.buses.find((b) => b.id === g && (isGroup(b) || isMix(b))) ?? null : null;
+}
 // The group a track is in, as a bus of the state, or null (also for an id that names no group).
 export function groupOfTrack(state, track) {
   const g = groupOf(track);

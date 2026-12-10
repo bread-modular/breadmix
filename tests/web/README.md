@@ -41,14 +41,20 @@ Group tracks:
   undoes a group on the real daemon, with its fader, mute, meter and inserts,
   and its arrangement header's S and FX (the insert editor under the lanes).
 
-Bus widths and direct outs:
+Bus widths, outputs and roles:
 
-- `node --test tests/web/buses.test.js`: the mock daemon's `bus.set` and
-  `group_set` with `channels` and `output` (PROTOCOL.md 5.2.2), their errors,
+- `node --test tests/web/buses.test.js`: the page's reading of the lists of
+  outputs (`web/js/outputs.js`: the one line of each, what "+" offers, the
+  commands) and of send and mix buses (`group_model.js`); the mock daemon's
+  `bus.set`, `group_set` and `master.set` with `channels`, `outputs` (and the
+  one `output` of before), `role` (PROTOCOL.md 5.2.2, 5.2.3), their errors,
   `state.engine.outs` and the store's `outputs()`, the one level of a mono
-  bus in the meter frame, a bus on a direct out missing from the master.
-  `browser.mjs` drives the strip's output line and its form: mono and stereo,
-  the master and a direct out, one meter bar or two.
+  bus in the meter frame, a bus without the master among its outputs missing
+  from the master, a track heard through its mix bus. `browser.mjs` drives
+  the strips: mono and stereo from the menu, one meter bar or two; the
+  OUTPUTS section of a bus and of the master (a line, its form with card,
+  left and right, "+", Remove, outputs that are not there); the Send / Mix
+  switch and a track's output line.
 
 The transport:
 

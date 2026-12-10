@@ -26,9 +26,9 @@ card's name, not its number, so it normally survives a reboot.
 In the page, each card on the **Audio** tab is one of:
 
 - **Off**: not used.
-- **Clock master**: exactly one card. It plays the master output and the direct outs
-  of buses and groups ([User guide](USER_GUIDE.md#2-the-mixer)), and its inputs can be
-  used too.
+- **Clock master**: exactly one card. It plays the master output, the master's further
+  outputs and the direct outs of buses and groups
+  ([User guide](USER_GUIDE.md#2-the-mixer)), and its inputs can be used too.
 - **Input**: a further card. Only its inputs are used: BreadMix does not play on it,
   so a bus cannot have its direct out there.
 

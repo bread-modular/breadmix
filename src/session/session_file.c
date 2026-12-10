@@ -415,6 +415,41 @@ static bool read_strip_id(reader *r, const bm_json *v, const char *what, uint32_
     return true;
 }
 
+/* One output: "left" and "right" ("right" absent: the output after
+ * "left"), or "channel" for "left", as it was written before the two
+ * could be chosen.  Without a "device": the master. */
+static bool read_output(reader *r, const bm_json *ov, bm_output_ref *out)
+{
+    uint32_t left = 0;
+    char device[BM_ID_LEN] = "";
+    if (!read_device_id(r, ov, "device", device) ||
+        !read_uint(r, ov, "channel", 0, 0xFFFE, &left) ||
+        !read_uint(r, ov, "left", 0, 0xFFFE, &left))
+        return false;
+    uint32_t right = left < 0xFFFE ? left + 1 : left;
+    if (!read_uint(r, ov, "right", 0, 0xFFFE, &right)) return false;
+    bm_output_ref_set_lr(out, device, (uint16_t)left, (uint16_t)right);
+    return true;
+}
+
+/* The outputs of a bus, or the further ones of the master. */
+static bool read_outputs(reader *r, const bm_json *list, bool master, bm_output_ref *outs,
+                         uint8_t *n_outs)
+{
+    bm_output_ref got[BM_STRIP_OUTPUTS];
+    const size_t max = master ? BM_STRIP_OUTPUTS - 1 : BM_STRIP_OUTPUTS;
+    if (!want(r, list, BM_JSON_ARRAY, "\"outputs\"")) return false;
+    if (bm_json_len(list) > max) return damaged(r, "more than %u outputs", (unsigned)max);
+    for (size_t i = 0; i < bm_json_len(list); i++) {
+        const bm_json *ov = bm_json_at(list, i);
+        if (!want(r, ov, BM_JSON_OBJECT, "an output") || !read_output(r, ov, &got[i])) return false;
+    }
+    if (bm_output_list_set(outs, n_outs, got, (uint32_t)bm_json_len(list), master) != BM_OK)
+        return damaged(r, master ? "an output of the master has no \"device\""
+                                 : "the master is among the outputs of a bus more than once");
+    return true;
+}
+
 static bool read_buses(reader *r, const bm_json *v)
 {
     bm_model *m = r->m;
@@ -433,7 +468,7 @@ static bool read_buses(reader *r, const bm_json *v)
         if (role) {
             bm_bus_role br;
             if (!bm_bus_role_parse(bm_json_str(role, ""), &br))
-                return damaged(r, "the \"role\" of bus %u is neither \"return\" nor \"group\"",
+                return damaged(r, "the \"role\" of bus %u is none of \"return\", \"mix\" and \"group\"",
                                (unsigned)id);
             b->role = (uint8_t)br;
         }
@@ -441,15 +476,15 @@ static bool read_buses(reader *r, const bm_json *v)
         uint32_t channels = 2;
         if (!read_uint(r, bv, "channels", 1, 2, &channels)) return false;
         b->channels = (uint8_t)channels;
-        const bm_json *ov = bm_json_get(bv, "output");
-        if (ov) {
-            uint32_t channel = 0;
-            char device[BM_ID_LEN] = "";
-            if (!want(r, ov, BM_JSON_OBJECT, "\"output\"") ||
-                !read_device_id(r, ov, "device", device) ||
-                !read_uint(r, ov, "channel", 0, 0xFFFE, &channel))
+        /* "outputs", or the one "output" of a file from before a bus could
+         * have several; neither: the master, as bm_model_add_bus left it */
+        const bm_json *ov = bm_json_get(bv, "output"), *list = bm_json_get(bv, "outputs");
+        if (list) {
+            if (!read_outputs(r, list, false, b->outputs, &b->n_outputs)) return false;
+        } else if (ov) {
+            if (!want(r, ov, BM_JSON_OBJECT, "\"output\"") || !read_output(r, ov, &b->outputs[0]))
                 return false;
-            bm_output_ref_set(&b->output, device, (uint16_t)channel);
+            b->n_outputs = 1;
         }
         if (!read_name(r, bv, b->name) || !read_level(r, bv, "gain", BM_PARAM_GAIN, &b->gain_db) ||
             !read_level(r, bv, "pan", BM_PARAM_PAN, &b->pan) ||
@@ -471,7 +506,7 @@ static bool read_sends(reader *r, const bm_json *v, bm_track_model *t)
         if (!bm_json_int(bm_json_get(sv, "bus"), 0, UINT32_MAX, &bus))
             return damaged(r, "a send has no valid \"bus\"");
         int b = bm_model_find_bus(r->m, (uint32_t)bus);
-        if (b < 0 || r->m->buses[b].role == BM_BUS_ROLE_GROUP) {
+        if (b < 0 || bm_bus_takes_outputs(r->m->buses[b].role)) {
             bm_log(BM_LOG_WARN, "%s: \"%s\" sends to bus %u, which is not there: left out",
                    r->path, t->name, (unsigned)bus);
             continue;
@@ -565,7 +600,7 @@ static bool read_mappings(reader *r, const bm_json *v)
 
         int b = bm_param_is_send(param) ? bm_model_find_bus(m, (uint32_t)bus) : -1;
         if (!bm_param_applies(kind, param) ||
-            (bm_param_is_send(param) && (b < 0 || m->buses[b].role == BM_BUS_ROLE_GROUP)) ||
+            (bm_param_is_send(param) && (b < 0 || bm_bus_takes_outputs(m->buses[b].role))) ||
             (kind == BM_STRIP_TRACK && bm_model_find_track(m, (uint32_t)id) < 0) ||
             (kind == BM_STRIP_BUS && bm_model_find_bus(m, (uint32_t)id) < 0)) {
             bm_log(BM_LOG_WARN, "%s: MIDI mapping %u points at nothing: left out", r->path,
@@ -620,6 +655,9 @@ static bool read_model(reader *r, const bm_json *root)
     if (master && (!want(r, master, BM_JSON_OBJECT, "\"master\"") ||
                    !read_level(r, master, "gain", BM_PARAM_GAIN, &m->master.gain_db) ||
                    !read_bool(r, master, "mute", &m->master.mute) ||
+                   (bm_json_get(master, "outputs") &&
+                    !read_outputs(r, bm_json_get(master, "outputs"), true, m->master.outputs,
+                                  &m->master.n_outputs)) ||
                    !read_inserts(r, master, "Master", BM_STRIP_MASTER, 0)))
         return false;
     /* a side-chain's track that is gone keeps its id from new strips */

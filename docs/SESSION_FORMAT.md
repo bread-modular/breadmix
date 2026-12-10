@@ -130,20 +130,28 @@ the server's code for them is shared.
                  null, null, null]}
   ],
   "buses": [
-    {"id": 1, "name": "Bus 1", "role": "return", "channels": 2, "output": {"device": "", "channel": 0},
+    {"id": 1, "name": "Bus 1", "role": "return", "channels": 2,
+     "outputs": [{"device": "", "left": 0, "right": 0}],
      "gain": 0, "pan": 0, "mute": false, "solo": false,
      "inserts": [null, null, null, null]},
     {"id": 2, "name": "Cue", "role": "return", "channels": 1,
-     "output": {"device": "alsa:Scarlett18i20:0", "channel": 2},
+     "outputs": [{"device": "alsa:Scarlett18i20:0", "left": 2, "right": 2}],
      "gain": 0, "pan": 0, "mute": false, "solo": false,
      "inserts": [null, null, null, null]},
-    {"id": 9, "name": "Drums", "role": "group", "channels": 2, "output": {"device": "", "channel": 0},
+    {"id": 7, "name": "Band", "role": "mix", "channels": 2,
+     "outputs": [{"device": "", "left": 0, "right": 0},
+                 {"device": "alsa:Scarlett18i20:0", "left": 4, "right": 5}],
+     "gain": 0, "pan": 0, "mute": false, "solo": false,
+     "inserts": [null, null, null, null]},
+    {"id": 9, "name": "Drums", "role": "group", "channels": 2,
+     "outputs": [{"device": "", "left": 0, "right": 0}],
      "gain": -2, "pan": 0, "mute": false, "solo": false,
      "inserts": [{"type": "glue", "bypass": false, "params": [-10, 0, 5, 6, 0, 40, 100, 20, 0],
                   "sidechain": {"on": true, "track": 3}},
                  null, null, null]}
   ],
   "master": {"gain": 0, "mute": false,
+             "outputs": [{"device": "alsa:Scarlett18i20:0", "left": 6, "right": 7}],
              "inserts": [null, null, null,
                          {"type": "limiter", "bypass": false, "params": [0, -1, 100, 1, 1.5]}]},
   "midi": {
@@ -170,10 +178,12 @@ Member by member (`bm_model.h` holds the same data):
 | `settings.master`, `extra` | clock-master device and further input devices; `device` `""` = backend default, `in_channels` 0 = all |
 | `settings.out` | output channels of the master device for master left, right |
 | `tracks[]`, `buses[]` | in display order; members as in PROTOCOL.md 4.2. Sends and mappings name a bus by its **id**. |
-| `buses[].role` | `"return"` (an ordinary bus, fed by sends) or `"group"` (ARCHITECTURE.md 5.3); absent = `"return"`, as in files written before groups. Anything else: the file is damaged. |
+| `buses[].role` | `"return"` (a send bus, fed by sends), `"mix"` (a mix bus, fed by the main outputs of the tracks whose `group_id` names it) or `"group"` (ARCHITECTURE.md 5.3); absent = `"return"`, as in files written before groups. Anything else: the file is damaged. |
 | `buses[].channels` | the width of a bus or group: `1` (mono) or `2` (stereo); absent = `2`, as in files written before widths. Anything else: the file is damaged. |
-| `buses[].output` | where it plays (ARCHITECTURE.md 5.4): `device` `""` = into the master; otherwise its direct out, output `channel` (from 0, and `channel + 1` for a stereo bus) of that sound card. Absent, or without `device` = the master. Not an object, or a `channel` that is no whole number from 0 to 65534: the file is damaged. |
-| `tracks[].group_id` | id of the group the track's main output feeds; `0` or absent = the master. A track names its group, so membership does not depend on the order of `tracks`. |
+| `buses[].outputs` | where it plays (ARCHITECTURE.md 5.4): up to 4 entries. `device` `""` or absent = into the master, at most once; otherwise a direct out on outputs `left` and `right` (from 0, any two) of that sound card. `right` absent = the output after `left`; `channel` is read for `left` (below). `[]` = it plays nowhere. Absent = the master alone. Not an array, an entry that is no object, more than 4, the master twice, or a channel that is no whole number from 0 to 65534: the file is damaged. |
+| `buses[].output` | as files were written before a bus could have several outputs: one, `{"device", "channel"}`, `channel` and `channel + 1`. Read when there is no `outputs`; never written. |
+| `master.outputs` | the master's further outputs, besides `settings.out`: up to 3 direct outs as in `buses[].outputs`, each with a `device`. Absent = none. |
+| `tracks[].group_id` | id of the group or mix bus the track's main output feeds; `0` or absent = the master. A track names it, so membership does not depend on the order of `tracks`. |
 | `inserts` | of every track, bus (a group too) and the master: the effects in its insert slots, slot 0 first; `null` = empty. `type` names the effect (`bm_fx.h`, PROTOCOL.md 4.1 `fx`), `bypass` whether it is switched out, `params` its parameter values in the effect's order, `sidechain` its external side-chain (PROTOCOL.md 4.2, 5.9): `on` and the keying track's `track` id; written only for an effect that has one, when it is not off with no track. Written through the last occupied position, with a minimum of four entries. Earlier holes stay `null`. |
 | `midi.mappings[]` | as in PROTOCOL.md 4.5 |
 
@@ -188,11 +198,20 @@ Rules:
   bus's slot (`bm_send_model` and `bm_midi_mapping.index` are indexed by
   slot in memory).
 - A track whose `input.device` is not open keeps its setting and is silent.
-  So does a bus whose `output.device` is not the card the engine plays on,
-  or whose `channel` that card does not have: it is not moved to the master.
+  So does an output of a bus or the master whose `device` is not the card
+  the engine plays on, or the side of it whose channel that card does not
+  have: it is not moved to the master.
 - Widths and outputs did not change `format`: a reader from before them
   loads every bus as stereo on the master, and does not keep `channels` and
-  `output` when it saves.
+  `outputs` when it saves. A reader from before the lists of outputs (one
+  `output`) loads a bus written with `outputs` on the master, and the
+  master without its further outputs.
+- Mix buses did not change `format` either, but a reader from before them
+  does not know the role `"mix"` and refuses a file that has such a bus
+  (the role "is neither"). A session without a mix bus opens there as
+  before.
+- No `sends` entry names a mix bus, as none names a group; one that does
+  is left out with a warning, like a MIDI mapping of such a send.
 - Groups are buses: they take a slot of `buses` and an id like any strip.
   No `sends` entry names a group; one that does (an edited file) is left out
   with a warning, and so is a MIDI mapping of a send to a group. A `group_id`

@@ -18,7 +18,7 @@
  *                            +-> send gate k (pre-fader) -+   |  send k
  *                                                         v   v
  *   bus k:    sum of sends k -> inserts -> mute/solo -> fader -> balance
- *                                         --> master sum, or its direct out
+ *                                         --> master sum and its direct outs
  *   group g:  sum of its members' outputs -> (the same as a bus)
  *   master:   sum -> inserts -> mute -> fader --> out_left, out_right
  *
@@ -28,11 +28,15 @@
  *   send after the fader or before it as it is set, a member's main output
  *   after its fader.  Its inserts and its meter have one channel.  Into
  *   the master it is panned like a mono track (constant power).
- * - Direct out: a bus or group plays into the master or, switched by
- *   BM_CTL_BUS_OUTPUT, to bm_mix_io.bus_out instead: after its fader and,
- *   if stereo, its balance (a mono one's pan does not count there).  It is
- *   then not in the master: the master's inserts, fader and mute do not
- *   reach it.  Its mute and the solo rules hold as before.
+ * - Outputs: a bus or group plays into the master and, each switched by
+ *   BM_CTL_BUS_OUTPUT, to up to BM_STRIP_OUTPUTS direct outs
+ *   (bm_mix_io.bus_out): after its fader and, if stereo, its balance (a
+ *   mono one's pan does not count there).  Switched off the master it is
+ *   not in it: the master's inserts, fader and mute do not reach it.  Its
+ *   mute and the solo rules hold as before.  The master plays to out_left
+ *   and out_right and, switched the same way, to up to BM_STRIP_OUTPUTS
+ *   further outputs (bm_mix_io.master_out): the same signal, after its
+ *   inserts, mute and fader.
  *
  * - Groups: a bus slot switched on as a group (BM_BUS_CONFIG_GROUP) takes
  *   no sends; the tracks routed to it (BM_CTL_TRACK_OUTPUT) feed it their
@@ -113,14 +117,20 @@ typedef struct bm_mix_io {
     bm_sample_t *out_left;
     bm_sample_t *out_right;
     /*
-     * Where the direct out of bus slot k goes: bus_out[k][0] its left or
-     * only channel, [k][1] the right channel of a stereo bus; nframes
-     * samples each, NULL = not connected.  Used only while the bus is
-     * switched to its direct out (BM_CTL_BUS_OUTPUT).  The bus is ADDED to
-     * what is there, after the master has been written: several buses and
-     * the master may share a buffer.
+     * Where direct out j of bus slot k goes: bus_out[k][j][0] its left or
+     * only channel, [k][j][1] the right channel of a stereo bus; nframes
+     * samples each, NULL = not connected.  Used only while that direct out
+     * is switched on (BM_CTL_BUS_OUTPUT).  The bus is ADDED to what is
+     * there, after the master has been written: several buses and the
+     * master may share a buffer.
      */
-    bm_sample_t *bus_out[BM_MAX_BUSES][2];
+    bm_sample_t *bus_out[BM_MAX_BUSES][BM_STRIP_OUTPUTS][2];
+    /*
+     * Where further output j of the master goes, left and right; used
+     * while it is switched on, and ADDED like a direct out, after out_left
+     * and out_right have been written.
+     */
+    bm_sample_t *master_out[BM_STRIP_OUTPUTS][2];
 } bm_mix_io;
 
 /* Control thread.  Allocates every strip up to the BM_MAX_* limits and
@@ -173,9 +183,10 @@ void bm_mixer_destroy(bm_mixer *m);
  * group that has gone, or is no group any more, cross over to the master
  * (BM_MIX_RAMP_FAST_MS) while it fades.  A track's output moved to another
  * place (BM_CTL_TRACK_OUTPUT) crosses over in BM_MIX_RAMP_MS, and so does a
- * bus between the master and its direct out (BM_CTL_BUS_OUTPUT; a bus
- * switched on starts on the master, and one from which nothing comes is
- * switched unheard).  A track changed
+ * bus between the master and a direct out: every output switched on or
+ * off fades in that time (BM_CTL_BUS_OUTPUT; a bus switched on starts on
+ * the master, and one from which nothing comes is switched unheard; the
+ * same for the master's further outputs).  A track changed
  * between mono and stereo keeps its values; its gains move to the other
  * pan law on a ramp, but the signal itself changes with the block.  A bus
  * changed between mono and stereo keeps its values as well, and changes

@@ -115,7 +115,7 @@ clients stay in step because each receives every change made by the others.
 
 ```json
 {"op":"hello","proto":1,"version":"0.1.0-phase1","client":3,
- "limits":{"tracks":64,"buses":8,"inserts":32,
+ "limits":{"tracks":64,"buses":8,"inserts":32,"outputs":4,
            "gain_min_db":-60,"gain_max_db":12,"fader_taper":2,
            "meter_hz":30,"meter_floor_db":-120},
  "fx":[{"type":"filter","label":"Filter","params":[
@@ -188,18 +188,26 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
     "inserts":[{"type":"filter","bypass":false,"params":[1,60,0.7071,1,0,16000,0.7071,0]},
                null,null,null]}
  ],
- "buses":[{"id":1,"name":"Bus 1","role":"return","channels":2,"output":{"device":"","channel":0},
+ "buses":[{"id":1,"name":"Bus 1","role":"return","channels":2,
+           "outputs":[{"device":"","left":0,"right":0}],
            "gain":0,"pan":0,"mute":false,"solo":false,
            "inserts":[null,null,null,null]},
           {"id":2,"name":"Cue","role":"return","channels":1,
-           "output":{"device":"alsa:Scarlett18i20:0","channel":2},
+           "outputs":[{"device":"alsa:Scarlett18i20:0","left":2,"right":2}],
            "gain":0,"pan":0,"mute":false,"solo":false,
            "inserts":[null,null,null,null]},
-          {"id":9,"name":"Drums","role":"group","channels":2,"output":{"device":"","channel":0},
+          {"id":7,"name":"Band","role":"mix","channels":2,
+           "outputs":[{"device":"","left":0,"right":0},
+                      {"device":"alsa:Scarlett18i20:0","left":4,"right":5}],
+           "gain":0,"pan":0,"mute":false,"solo":false,
+           "inserts":[null,null,null,null]},
+          {"id":9,"name":"Drums","role":"group","channels":2,
+           "outputs":[{"device":"","left":0,"right":0}],
            "gain":-2,"pan":0,"mute":false,"solo":false,
            "inserts":[{"type":"glue","bypass":false,"params":[-10,0,5,6,0,40,100,20,0],
                        "sidechain":{"on":true,"track":3}},null,null,null]}],
  "master":{"gain":0,"mute":false,
+           "outputs":[{"device":"alsa:Scarlett18i20:0","left":6,"right":7}],
            "inserts":[null,null,null,{"type":"limiter","bypass":true,"params":[0,-1,100,1,1.5]}]}}
 ```
 
@@ -215,25 +223,32 @@ from it. (`bm_app_get_model`, on `BM_APP_EVT_STATE`.)
 - `engine.inputs` lists what is actually open while the engine runs (empty
   when it is stopped): the choices for a track's input. `latency` is in
   frames. `outputs` is the number of output channels of the master device.
-- `engine.outs` lists the cards a bus's direct out can play on while the
+- `engine.outs` lists the cards a direct out can play on while the
   engine runs (empty when it is stopped), each with its number of output
   `channels`: the one card the engine plays on, the clock master. (A
   further card gives inputs only.)
 - `channels` of a bus or group: `2` (stereo, the default) or `1` (mono).
-  `output` says where it plays: `device` `""` = into the master (`channel`
-  is then 0); otherwise its direct out, output `channel` (from 0) of that
-  card, and `channel + 1` as well for a stereo bus. It is then not in the
-  master. A direct out on a card that is not in `engine.outs`, or beyond
-  its `channels`, is kept and silent (5.2.2).
+- `outputs` of a bus or group: where it plays, up to `limits.outputs`
+  entries, in the order they were given. `device` `""` = into the master
+  (`left` and `right` are then 0), at most once; otherwise a **direct
+  out**: outputs `left` and `right` (from 0) of that card, any two; a mono
+  bus plays on `left` alone. A bus without the master among them is not in
+  the master; `[]` = it plays nowhere. A direct out on a card that is not
+  in `engine.outs`, or on a channel beyond its `channels`, is kept and
+  silent (5.2.2).
+- `master.outputs`: the master's **further outputs**, direct outs like a
+  bus's (never `device` `""`), at most `limits.outputs − 1`. Its first
+  output is not in this list: it is `engine.out` on `engine.master.device`.
 - `input.device` `""` = the track has no input. A stereo track takes
   `channel` and `channel + 1`.
 - `source`: `"live"` or `"take"`; it follows the selected take (5.4).
-- `role` of a bus: `"return"` (an ordinary bus: sends feed it) or `"group"`
-  (its members' main outputs feed it; 5.2.1). `group_id` of a track: the id
-  of the group its main output goes to, `0` for none (the master). Ids start
-  at 1, so `0` is never a strip.
+- `role` of a bus: `"return"` (a send bus: sends feed it), `"mix"` (a mix
+  bus: the main outputs of the tracks routed to it feed it; 5.2.3) or
+  `"group"` (its members' main outputs feed it; 5.2.1). `group_id` of a
+  track: the id of the group or mix bus its main output goes to, `0` for
+  none (the master). Ids start at 1, so `0` is never a strip.
 - Every track has one `sends` entry per bus whose `role` is `"return"`, in
-  bus order; none for a group.
+  bus order; none for a group or a mix bus.
 - Every track, bus (a group too) and the master has `inserts`: always
   `limits.inserts` entries, slot 0 first (the order the audio goes through
   them). `null` is an empty slot. Otherwise `type` is one of `hello.fx`,
@@ -558,15 +573,16 @@ parameter; a send to a group).
 | `track.move` | `id`, `index` (new position from 0) | `bm_app_track_move` | `state` |
 | `bus.add` | `name`? | `bm_app_bus_add` | `ack` with `id`; `state` |
 | `bus.remove` | `id` | `bm_app_bus_remove` | `state`, `midi` if mappings went |
-| `bus.set` | `id`, any of `name`, `channels` (1 or 2), `output` (`{"device","channel"}`, or `null` = the master) | `bm_app_bus_configure` | `state` |
+| `bus.set` | `id`, any of `name`, `channels` (1 or 2), `outputs` (array of `{"device","left","right"}`; `null` or `"device":""` = the master), `role` (`"return"` or `"mix"`) | `bm_app_bus_change` | `state`, `midi` if mappings went |
+| `master.set` | `outputs` (array of `{"device","left","right"}`: its further outputs) | `bm_app_master_set_outputs` | `state` |
 | `group_create` | `name`?, `tracks`? (array of track ids) | `bm_app_group_create` | `ack` with `id`; `state` |
-| `group_assign` | `group_id` (a group's id, or `0` / `null` = none: the master), `tracks` (array of track ids) | `bm_app_group_assign` | `state` if a track moved |
-| `group_set` | `id`, any of `name`, `channels`, `output` (as `bus.set`) | `bm_app_bus_configure` | `state` |
+| `group_assign` | `group_id` (the id of a group or a mix bus, or `0` / `null` = none: the master), `tracks` (array of track ids) | `bm_app_group_assign` | `state` if a track moved |
+| `group_set` | `id`, any of `name`, `channels`, `outputs` (as `bus.set`) | `bm_app_bus_change` | `state` |
 | `group_remove` | `id` | `bm_app_group_remove` | `state`, `midi` if mappings went |
 
 All fail with `state` while recording, `full` at the limits, `not_found` for
 an unknown id. Names are cut to 47 bytes of UTF-8. `bus.remove` and `bus.set`
-work on a group as well. The group ops are also accepted spelt with a dot
+work on a group as well (not `role`: 5.2.3). The group ops are also accepted spelt with a dot
 like the others (`group.create`, `group.assign`, `group.set`,
 `group.remove`), with the same members.
 
@@ -617,11 +633,13 @@ they look (ARCHITECTURE.md 5.3 has the mixer's side).
 - **Undo.** `session.undo` and `session.redo` take group changes back like
   any change of structure.
 
-#### 5.2.2 Bus width and direct out
+#### 5.2.2 Bus width and outputs
 
 `bus.set` (and `group_set`: a group is a bus) changes any of a bus's name,
-its width and where it plays; at least one of the three must be there
-(`bad_request` otherwise). ARCHITECTURE.md 5.4 has the mixer's side.
+its width, its outputs and its role (5.2.3); at least one of them must be
+there (`bad_request` otherwise). All of a message is done or none of it,
+as one step of undo. `master.set` changes the master's further outputs.
+ARCHITECTURE.md 5.4 has the mixer's side.
 
 - **Width.** `{"op":"bus.set","id":2,"channels":1}` makes the bus mono,
   `2` stereo. A mono bus has one channel: what feeds it is taken before the
@@ -630,26 +648,86 @@ its width and where it plays; at least one of the three must be there
   balance, its insert effects run on one channel, and its meter has one
   level: `out_r` of its record in the meter frame is silence (section 6).
   The values of the bus stay; its effects are made again for the new width.
-- **Output.** `{"op":"bus.set","id":2,"output":{"device":"alsa:Scarlett18i20:0","channel":2}}`
-  plays the bus on output 3 of that card (a stereo bus on 3 and 4) *instead
-  of* into the master: the master's inserts, fader and mute do not reach
-  it, and it is not in an export of the master. Its own fader, mute, solo
-  and (stereo) balance count as before; a mono bus's pan does not, on one
-  output. `"output":{"device":""}` or `"output":null` puts it back into the
-  master. The change crosses over in 20 ms. Several buses, and the master,
-  may share an output: they are added.
+- **Outputs.** `outputs` replaces the whole list of the bus:
+  `{"op":"bus.set","id":2,"outputs":[null,{"device":"alsa:Scarlett18i20:0","left":2,"right":3}]}`
+  plays the bus into the master (`null`, or an object with `"device":""`)
+  *and* on outputs 3 and 4 of that card. `left` and `right` are any two
+  output channels, from 0; the same one twice puts both sides on it. A
+  mono bus plays on `left` alone (`right` is kept for when it is stereo
+  again). Up to `hello.limits.outputs` (4) entries, the master at most
+  once; the order is kept and means nothing. `[]`: the bus plays nowhere.
+- **Not in the master.** A bus whose list has no master entry is not in
+  the master: the master's inserts, fader and mute do not reach it, and it
+  is not in an export of the master. Its own fader, mute, solo and (stereo)
+  balance count on every output; a mono bus's pan counts in the master
+  only. Several buses, and the master, may share an output: they are added.
+- **What is heard on a change.** An output that is in the old list and in
+  the new one (the same card and channels) plays on untouched, wherever it
+  stands in the list. One that goes fades out and one that comes fades in,
+  in 20 ms; a bus moved from the master to a direct out therefore crosses
+  over.
+- **The master's outputs.** The master plays on `engine.out` of the clock
+  master (`engine.set`; that restarts the engine) and on its further
+  outputs: `{"op":"master.set","outputs":[{"device":"alsa:Scarlett18i20:0","left":6,"right":7}]}`.
+  Each carries the master as it is after its inserts, mute and fader. At
+  most `hello.limits.outputs − 1` (3), each with a `device`; `[]` = none.
+  No restart; a change of structure with undo, refused while recording.
 - **Which outputs.** Those of `state.engine.outs`. Any `device` and
-  `channel` are accepted and kept, like a track's `input`: a card the
-  engine does not play on, or a channel it does not have, is silent until
-  it is there (a stereo bus whose `channel` is the card's last output plays
-  its left side only). `channel` is required with a `device`.
-- **Errors.** `bad_request`: none of the three members, `channels` or
-  `channel` not a whole number, `output` neither an object nor `null`, a
-  `device` without `channel`. `invalid`: `channels` other than 1 or 2, an
-  empty name, a `channel` out of range, a device id that is too long,
-  `group_set` on a bus that is no group. `not_found`, `state` (while
+  channels are accepted and kept, like a track's `input`: a card the
+  engine does not play on is silent until it is there, and so is the side
+  whose channel the card does not have. `left` and `right` are required
+  with a `device`.
+- **As before the lists.** `"output":{"device","channel"}` (or `null`) is
+  still read by `bus.set` and `group_set`: one output, `channel` and
+  `channel + 1`, in place of all the bus has. `"channel"` in an entry of
+  `outputs` means the same pair. When both `outputs` and `output` are
+  there, `outputs` counts. `state` has `outputs` only.
+- **Errors.** `bad_request`: none of the members, `channels`, `left`,
+  `right` or `channel` not a whole number, `outputs` not an array, an
+  entry neither an object nor `null`, a `device` without its channels,
+  `left` without `right`, `master.set` without `outputs`. `invalid`:
+  `channels` other than 1 or 2, an empty name, a channel out of range, a
+  device id that is too long, the master twice in a bus's list, an entry
+  without a device in `master.set`, `group_set` on a bus that is no group.
+  `full`: more entries than there are places. `not_found`, `state` (while
   recording).
-- **Undo.** `session.undo` and `session.redo` take both back.
+- **Undo.** `session.undo` and `session.redo` take all of it back.
+
+#### 5.2.3 Send buses and mix buses
+
+A bus that is no group has one of two roles, `state.buses[].role`:
+
+- **`"return"`, a send bus** (what `bus.add` makes): every track has a
+  send to it (`sends`, `param` `send` and `send_pre`).
+- **`"mix"`, a mix bus**: no track sends to it (no `sends` entry; a `param`
+  `send` to it is `invalid`). Instead a track can be *routed* to it: its
+  main output (after its fader and pan, switched by `to_master`) then goes
+  to the bus in place of the master, and its sends to the send buses stay.
+  Everything else of a bus holds: fader, balance, mute, solo, inserts,
+  width, outputs, meter.
+
+- **Switch.** `{"op":"bus.set","id":2,"role":"mix"}` and `"role":"return"`
+  (`"send"` says the same). To a mix bus: every track's send to it goes,
+  with the MIDI mappings of those sends (a `midi` follows). To a send bus:
+  the tracks that were routed to it go back to the master, and every track
+  has a send to it again, off and post-fader. Its values, inserts and
+  outputs stay either way.
+- **Route a track.** `{"op":"group_assign","group_id":2,"tracks":[5]}`
+  sends track 5's main output to mix bus 2; `"group_id":0` (or `null`) back
+  to the master, where a track is by default. `state.tracks[].group_id`
+  says where it goes. A track's main output goes to *one* place: the
+  master, a mix bus, or its group (5.2.1); routing it to a mix bus takes it
+  out of its group, and the other way round. A page tells the two apart by
+  the `role` of the bus that `group_id` names.
+- **What is heard.** As with groups: a move crosses over in 20 ms, a
+  soloed mix bus solos the tracks routed to it, muting it mutes its output
+  only. Mix buses are flat: a bus is never routed to a bus.
+- **Errors.** `invalid`: a `role` that is neither, `role` for a group
+  (`bus.set` or `group_set`: a group stays a group), `group_assign` with
+  the id of a send bus. `bad_request`: `role` not a string.
+- **Removal.** `bus.remove` of a mix bus sends its tracks to the master.
+- **Undo.** Like any change of structure: the sends and the routing come
+  back with it.
 
 ### 5.3 Engine and devices
 
@@ -1105,8 +1183,8 @@ Track record (8 bytes), four `i16` levels:
 Bus record and master record (4 bytes): `out_l`, `out_r` (after the strip's
 fader). A mono bus (`state.buses[].channels` 1) has its one level in `out_l`
 and silence in `out_r`: show one bar for it, two for a stereo bus and for
-the master. The levels are the bus's own wherever it plays (the master or
-its direct out).
+the master. The levels are the bus's own wherever it plays (the master,
+direct outs, or nowhere).
 
 A **level** is the peak since the previous frame in **hundredths of a dB**
 relative to full scale: `round(100 · 20·log10(peak))`, limited to

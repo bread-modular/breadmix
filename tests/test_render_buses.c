@@ -90,7 +90,7 @@ BM_TEST(a_group_on_a_direct_out_is_not_in_the_master)
     const uint32_t gid = setup(&f, "render-buses-direct");
     BM_REQUIRE(gid != 0);
     const int gi = bm_model_find_bus(f.model, gid);
-    BM_REQUIRE(bm_output_ref_set(&f.model->buses[gi].output, "alsa:USB:0", 2));
+    BM_REQUIRE(bm_output_ref_set(&f.model->buses[gi].outputs[0], "alsa:USB:0", 2));
     int rc;
     bm_render_spec spec = rt_spec(&f, BM_RENDER_MASTER, 0, 0, BM_FRAME_NOW);
     float *out = rt_render(&spec, 4096, NULL, &rc);
@@ -106,10 +106,64 @@ BM_TEST(a_group_on_a_direct_out_is_not_in_the_master)
     BM_REQUIRE(out != NULL);
     BM_CHECK_EQ_U(mismatches(out, 0, LEN - TAIL, &f, 0.0f, 0.0f, 2.0f), 0);   /* direct + through bus 1 */
     free(out);
-    BM_REQUIRE(bm_output_ref_set(&m->buses[0].output, "alsa:USB:0", 4));
+    BM_REQUIRE(bm_output_ref_set(&m->buses[0].outputs[0], "alsa:USB:0", 4));
     out = rt_render(&spec, 4096, NULL, &rc);
     BM_REQUIRE(out != NULL);
     BM_CHECK_EQ_U(mismatches(out, 0, LEN - TAIL, &f, 0.0f, 0.0f, 1.0f), 0);
+    free(out);
+    rt_fixture_free(&f);
+}
+
+BM_TEST(a_mix_bus_and_several_outputs_are_rendered_as_they_are_heard)
+{
+    static rt_fixture f;
+    const uint32_t gid = setup(&f, "render-buses-mix");
+    BM_REQUIRE(gid != 0);
+    bm_model *m = f.model;
+    /* bus 0 becomes a mix bus at -6 dB that takes track 1; track 0 stays
+     * in its group at -6 dB */
+    const float g6 = bm_db_to_gain(-6.0f);
+    m->tracks[1].sends[m->buses[0].slot].level_db = 0.0f;        /* goes with the role */
+    BM_REQUIRE(bm_model_set_bus_role(m, m->buses[0].id, BM_BUS_ROLE_MIX) == BM_OK);
+    BM_REQUIRE(bm_model_set_group(m, m->tracks[1].id, m->buses[0].id) == BM_OK);
+    m->buses[0].gain_db = -6.0f;
+    int rc;
+    bm_render_spec spec = rt_spec(&f, BM_RENDER_MASTER, 0, 0, BM_FRAME_NOW);
+    float *out = rt_render(&spec, 4096, NULL, &rc);
+    BM_REQUIRE(out != NULL);
+    BM_CHECK_EQ_U(mismatches(out, 0, LEN - TAIL, &f, g6, 0.0f, g6), 0);   /* once, through the bus */
+    free(out);
+
+    /* the master and direct outs: in the render as in the master, once */
+    m->buses[0].n_outputs = 3;
+    BM_REQUIRE(bm_output_ref_set_lr(&m->buses[0].outputs[1], "alsa:USB:0", 5, 2));
+    BM_REQUIRE(bm_output_ref_set(&m->buses[0].outputs[2], "alsa:USB:0", 6));
+    out = rt_render(&spec, 4096, NULL, &rc);
+    BM_REQUIRE(out != NULL);
+    BM_CHECK_EQ_U(mismatches(out, 0, LEN - TAIL, &f, g6, 0.0f, g6), 0);
+    free(out);
+
+    /* direct outs alone, or no output at all: not in the master */
+    m->buses[0].outputs[0] = m->buses[0].outputs[2];
+    m->buses[0].n_outputs = 2;
+    out = rt_render(&spec, 4096, NULL, &rc);
+    BM_REQUIRE(out != NULL);
+    BM_CHECK_EQ_U(mismatches(out, 0, LEN - TAIL, &f, g6, 0.0f, 0.0f), 0);
+    free(out);
+    m->buses[0].n_outputs = 0;
+    out = rt_render(&spec, 4096, NULL, &rc);
+    BM_REQUIRE(out != NULL);
+    BM_CHECK_EQ_U(mismatches(out, 0, LEN - TAIL, &f, g6, 0.0f, 0.0f), 0);
+    free(out);
+
+    /* the master's further outputs change nothing in its file */
+    m->buses[0].n_outputs = 1;
+    memset(&m->buses[0].outputs[0], 0, sizeof m->buses[0].outputs[0]);
+    m->master.n_outputs = 1;
+    BM_REQUIRE(bm_output_ref_set(&m->master.outputs[0], "alsa:USB:0", 2));
+    out = rt_render(&spec, 4096, NULL, &rc);
+    BM_REQUIRE(out != NULL);
+    BM_CHECK_EQ_U(mismatches(out, 0, LEN - TAIL, &f, g6, 0.0f, g6), 0);
     free(out);
     rt_fixture_free(&f);
 }
@@ -127,7 +181,7 @@ BM_TEST(a_members_stem_does_not_depend_on_its_groups_width_or_output)
 
     f.model->buses[gi].channels = 1;
     f.model->buses[gi].pan = 0.7f;
-    BM_REQUIRE(bm_output_ref_set(&f.model->buses[gi].output, "alsa:USB:0", 2));
+    BM_REQUIRE(bm_output_ref_set(&f.model->buses[gi].outputs[0], "alsa:USB:0", 2));
     float *out = rt_render(&spec, 4096, NULL, &rc);
     BM_REQUIRE(out != NULL);
     BM_CHECK(memcmp(out, plain, (size_t)LEN * 2 * sizeof(float)) == 0);
@@ -144,4 +198,5 @@ BM_TEST(a_members_stem_does_not_depend_on_its_groups_width_or_output)
 BM_TEST_MAIN("render_buses",
              BM_CASE(a_mono_group_is_rendered_as_it_is_heard),
              BM_CASE(a_group_on_a_direct_out_is_not_in_the_master),
+             BM_CASE(a_mix_bus_and_several_outputs_are_rendered_as_they_are_heard),
              BM_CASE(a_members_stem_does_not_depend_on_its_groups_width_or_output))

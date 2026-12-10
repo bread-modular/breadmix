@@ -24,7 +24,9 @@ typedef struct rig {
     float      *src[BM_MAX_TRACKS][2];       /* NULL = silent */
     float      *out[2];
     bool        no_out[2];                   /* hand the mixer NULL instead */
-    float      *bout[BM_MAX_BUSES][2];       /* direct outs; NULL = not connected */
+    float      *bout[BM_MAX_BUSES][2];       /* direct out 0; NULL = not connected */
+    float      *bout_x[BM_MAX_BUSES][BM_STRIP_OUTPUTS][2];   /* direct outs 1.. ([0] unused) */
+    float      *mout[BM_STRIP_OUTPUTS][2];   /* the master's further outputs */
     bm_mix_io   io;
 } rig;
 
@@ -47,7 +49,12 @@ static inline void rig_close(rig *r)
     for (uint32_t s = 0; s < BM_MAX_TRACKS; s++)
         for (uint32_t c = 0; c < 2; c++) free(r->src[s][c]);
     for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
-        for (uint32_t c = 0; c < 2; c++) free(r->bout[k][c]);
+        for (uint32_t c = 0; c < 2; c++) {
+            free(r->bout[k][c]);
+            for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++) free(r->bout_x[k][j][c]);
+        }
+    for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++)
+        for (uint32_t c = 0; c < 2; c++) free(r->mout[j][c]);
     free(r->out[0]);
     free(r->out[1]);
     memset(r, 0, sizeof *r);
@@ -64,6 +71,21 @@ static inline float *rig_bout(rig *r, uint32_t slot, uint32_t ch)
 {
     if (!r->bout[slot][ch]) r->bout[slot][ch] = calloc(r->cap, sizeof(float));
     return r->bout[slot][ch];
+}
+
+/* The same for direct out `j` (0 is rig_bout's), and for the master's
+ * further output `j`. */
+static inline float *rig_bout_at(rig *r, uint32_t slot, uint32_t j, uint32_t ch)
+{
+    if (j == 0) return rig_bout(r, slot, ch);
+    if (!r->bout_x[slot][j][ch]) r->bout_x[slot][j][ch] = calloc(r->cap, sizeof(float));
+    return r->bout_x[slot][j][ch];
+}
+
+static inline float *rig_mout(rig *r, uint32_t j, uint32_t ch)
+{
+    if (!r->mout[j][ch]) r->mout[j][ch] = calloc(r->cap, sizeof(float));
+    return r->mout[j][ch];
 }
 
 /* A constant: with 1.0 the output IS the gain the signal went through. */
@@ -98,8 +120,14 @@ static inline void rig_run(rig *r, uint32_t frames)
         r->io.out_left = r->no_out[0] ? NULL : r->out[0] + r->pos;
         r->io.out_right = r->no_out[1] ? NULL : r->out[1] + r->pos;
         for (uint32_t k = 0; k < BM_MAX_BUSES; k++)
+            for (uint32_t c = 0; c < 2; c++) {
+                r->io.bus_out[k][0][c] = r->bout[k][c] ? r->bout[k][c] + r->pos : NULL;
+                for (uint32_t j = 1; j < BM_STRIP_OUTPUTS; j++)
+                    r->io.bus_out[k][j][c] = r->bout_x[k][j][c] ? r->bout_x[k][j][c] + r->pos : NULL;
+            }
+        for (uint32_t j = 0; j < BM_STRIP_OUTPUTS; j++)
             for (uint32_t c = 0; c < 2; c++)
-                r->io.bus_out[k][c] = r->bout[k][c] ? r->bout[k][c] + r->pos : NULL;
+                r->io.master_out[j][c] = r->mout[j][c] ? r->mout[j][c] + r->pos : NULL;
         bm_mixer_rt_process(r->m, &r->io);
         r->pos += n;
     }
@@ -166,17 +194,27 @@ static inline void rig_bus_wide(rig *r, uint16_t slot, uint32_t role, uint32_t c
     bm_mixer_rt_apply(r->m, &m);
 }
 
-/* Where the bus plays: its direct out, or the master. */
-static inline void rig_bus_direct(rig *r, uint16_t slot, bool direct)
+/* One output of a strip on or off: `index` BM_OUT_MASTER (a bus's way into
+ * the master) or which direct out; kind BM_STRIP_MASTER: which of the
+ * master's further outputs. */
+static inline void rig_output_switch(rig *r, bm_strip_kind kind, uint16_t slot, uint8_t index, bool on)
 {
     bm_ctl_msg m;
     memset(&m, 0, sizeof m);
     m.frame = BM_FRAME_NOW;
     m.type = BM_CTL_BUS_OUTPUT;
-    m.strip_kind = BM_STRIP_BUS;
+    m.strip_kind = (uint8_t)kind;
     m.strip = slot;
-    m.value.u = direct ? BM_BUS_OUT_DIRECT : BM_BUS_OUT_MASTER;
+    m.index = index;
+    m.value.u = on ? 1u : 0u;
     bm_mixer_rt_apply(r->m, &m);
+}
+
+/* Where the bus plays: its direct out 0 alone, or the master alone. */
+static inline void rig_bus_direct(rig *r, uint16_t slot, bool direct)
+{
+    rig_output_switch(r, BM_STRIP_BUS, slot, BM_OUT_MASTER, !direct);
+    rig_output_switch(r, BM_STRIP_BUS, slot, 0, direct);
 }
 
 /* A parameter change at the next block. */

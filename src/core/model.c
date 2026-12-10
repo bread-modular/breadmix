@@ -94,6 +94,7 @@ int bm_model_add_bus(bm_model *m, const char *name)
     b->id = m->next_id++;
     b->slot = slot;
     b->channels = 2;
+    b->n_outputs = 1;             /* outputs[0], all zero: the master */
     if (name && *name) bm_strlcpy(b->name, name, sizeof b->name);
     else snprintf(b->name, sizeof b->name, "Bus %u", (unsigned)(m->n_buses + 1));
     b->gain_db = 0.0f;
@@ -105,7 +106,7 @@ int bm_model_add_bus(bm_model *m, const char *name)
     return (int)m->n_buses++;
 }
 
-bool bm_output_ref_set(bm_output_ref *out, const char *device, uint16_t channel)
+bool bm_output_ref_set_lr(bm_output_ref *out, const char *device, uint16_t left, uint16_t right)
 {
     memset(out, 0, sizeof *out);
     if (!device || !*device) return true;
@@ -113,8 +114,38 @@ bool bm_output_ref_set(bm_output_ref *out, const char *device, uint16_t channel)
         memset(out, 0, sizeof *out);
         return false;
     }
-    out->channel = channel;
+    out->left = left;
+    out->right = right;
     return true;
+}
+
+bool bm_output_ref_set(bm_output_ref *out, const char *device, uint16_t channel)
+{
+    /* the last channel there is has no neighbour: both sides on it */
+    const uint16_t right = channel < BM_NO_INPUT - 1 ? (uint16_t)(channel + 1) : channel;
+    return bm_output_ref_set_lr(out, device, channel, right);
+}
+
+int bm_output_list_set(bm_output_ref *dst, uint8_t *n_dst, const bm_output_ref *src,
+                       uint32_t n, bool master)
+{
+    const uint32_t max = master ? BM_STRIP_OUTPUTS - 1 : BM_STRIP_OUTPUTS;
+    if (n > max) return BM_ERR_FULL;
+    if (n && !src) return BM_ERR_INVALID;
+    bm_output_ref list[BM_STRIP_OUTPUTS];
+    memset(list, 0, sizeof list);
+    bool to_master = false;
+    for (uint32_t i = 0; i < n; i++) {
+        if (!bm_output_ref_set_lr(&list[i], src[i].device, src[i].left, src[i].right))
+            return BM_ERR_INVALID;
+        if (list[i].left == BM_NO_INPUT || list[i].right == BM_NO_INPUT) return BM_ERR_INVALID;
+        if (list[i].device[0] != '\0') continue;
+        if (master || to_master) return BM_ERR_INVALID;
+        to_master = true;
+    }
+    memcpy(dst, list, max * sizeof list[0]);
+    *n_dst = (uint8_t)n;
+    return BM_OK;
 }
 
 /* Drops the mappings for which `gone` says so, keeping the others' order. */
@@ -218,7 +249,26 @@ int bm_model_add_group(bm_model *m, const char *name)
 bool bm_model_slot_is_group(const bm_model *m, uint16_t bus_slot)
 {
     const int b = bm_model_find_bus_slot(m, bus_slot);
-    return b >= 0 && m->buses[b].role == BM_BUS_ROLE_GROUP;
+    return b >= 0 && bm_bus_takes_outputs(m->buses[b].role);
+}
+
+int bm_model_set_bus_role(bm_model *m, uint32_t id, uint8_t role)
+{
+    const int i = bm_model_find_bus(m, id);
+    if (i < 0) return BM_ERR_NOT_FOUND;
+    bm_bus_model *b = &m->buses[i];
+    if (role != BM_BUS_ROLE_BUS && role != BM_BUS_ROLE_MIX) return BM_ERR_INVALID;
+    if (b->role == BM_BUS_ROLE_GROUP) return BM_ERR_INVALID;
+    if (b->role == role) return BM_OK;
+    b->role = role;
+    for (uint32_t t = 0; t < m->n_tracks; t++) {
+        /* nothing sends to a mix bus, and a send bus starts with none */
+        m->tracks[t].sends[b->slot].level_db = BM_GAIN_MIN_DB;
+        m->tracks[t].sends[b->slot].pre_fader = false;
+        if (role == BM_BUS_ROLE_BUS && m->tracks[t].group_id == id) m->tracks[t].group_id = 0;
+    }
+    if (role == BM_BUS_ROLE_MIX) drop_mappings(m, 0, 0, true, (uint8_t)b->slot);
+    return BM_OK;
 }
 
 int bm_model_set_group(bm_model *m, uint32_t track_id, uint32_t group_id)
@@ -228,7 +278,7 @@ int bm_model_set_group(bm_model *m, uint32_t track_id, uint32_t group_id)
     if (group_id != 0) {
         const int b = bm_model_find_bus(m, group_id);
         if (b < 0) return BM_ERR_NOT_FOUND;
-        if (m->buses[b].role != BM_BUS_ROLE_GROUP) return BM_ERR_INVALID;
+        if (!bm_bus_takes_outputs(m->buses[b].role)) return BM_ERR_INVALID;
     }
     m->tracks[t].group_id = group_id;
     return BM_OK;
@@ -238,12 +288,12 @@ int bm_model_track_group(const bm_model *m, const bm_track_model *t)
 {
     if (t->group_id == 0) return -1;
     const int b = bm_model_find_bus(m, t->group_id);
-    return b >= 0 && m->buses[b].role == BM_BUS_ROLE_GROUP ? b : -1;
+    return b >= 0 && bm_bus_takes_outputs(m->buses[b].role) ? b : -1;
 }
 
 uint32_t bm_model_group_size(const bm_model *m, uint32_t bus_index)
 {
-    if (bus_index >= m->n_buses || m->buses[bus_index].role != BM_BUS_ROLE_GROUP) return 0;
+    if (bus_index >= m->n_buses || !bm_bus_takes_outputs(m->buses[bus_index].role)) return 0;
     uint32_t n = 0;
     for (uint32_t t = 0; t < m->n_tracks; t++) n += m->tracks[t].group_id == m->buses[bus_index].id;
     return n;

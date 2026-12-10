@@ -26,10 +26,20 @@
  * order, and flat: a group is never in a group.  Groups and buses share
  * the BM_MAX_BUSES slots and the id space of the strips.
  *
- * Bus width and output.  A bus or group is stereo (the default) or mono
- * (`channels`), and plays into the master (the default) or straight to
- * outputs of a sound card, its "direct out" (`output`): then it is not in
- * the master at all.  docs/ARCHITECTURE.md, section 5.4.
+ * Mix buses.  A bus with the role BM_BUS_ROLE_MIX is fed like a group:
+ * nothing sends to it, and the tracks whose `group_id` names it send it
+ * their main output in place of the master.  It differs from a group only
+ * in how it is made and shown (a bus the user switched from "send" to
+ * "mix", among the buses), so a track is in a group or goes to a mix bus,
+ * never both.  bm_bus_takes_outputs() says whether a bus is one of the two.
+ *
+ * Bus width and outputs.  A bus or group is stereo (the default) or mono
+ * (`channels`), and plays to each of its `outputs`, up to BM_STRIP_OUTPUTS:
+ * the master (the default, and the only one of a new bus) or outputs of a
+ * sound card, a "direct out".  A bus without the master among them is not
+ * in the master at all; one with no output plays nowhere.  The master goes
+ * to the two outputs of the settings and to its own further `outputs`.
+ * docs/ARCHITECTURE.md, section 5.4.
  */
 #ifndef BREADMIX_BM_MODEL_H
 #define BREADMIX_BM_MODEL_H
@@ -49,15 +59,19 @@ typedef struct bm_input_ref {
 } bm_input_ref;
 
 /*
- * Where a bus plays.  device "" = into the master.  Otherwise its direct
- * out: output `channel` of that sound card (a stereo bus also takes
- * channel + 1).  Only a card whose outputs the engine has open can play
- * (the clock master); the direct out of any other card is kept and silent.
- * Zero-filled after the id, so that two of them compare with memcmp.
+ * One place a bus or the master plays.  device "" = into the master (a
+ * bus only; left and right are then 0).  Otherwise a direct out: output
+ * `left` of that sound card for its left (or only) channel and output
+ * `right` for its right one, any two channels of the card (a mono bus
+ * uses `left` alone).  Only a card whose outputs the engine has open can
+ * play (the clock master); the direct out of any other card is kept and
+ * silent.  Zero-filled after the id, so that two of them compare with
+ * memcmp.
  */
 typedef struct bm_output_ref {
     char     device[BM_ID_LEN];   /* audio device id; "" = the master */
-    uint16_t channel;             /* first output channel on that device, from 0 */
+    uint16_t left;                /* output channel on that device, from 0 */
+    uint16_t right;
 } bm_output_ref;
 
 /*
@@ -110,17 +124,27 @@ typedef struct bm_track_model {
 
 /* What a bus is (bm_bus_model.role); the numbers are not stored anywhere. */
 typedef enum bm_bus_role {
-    BM_BUS_ROLE_BUS   = 0,        /* send k of every track feeds bus k */
-    BM_BUS_ROLE_GROUP = 1         /* its members' main outputs feed it */
+    BM_BUS_ROLE_BUS   = 0,        /* a send bus: send k of every track feeds bus k */
+    BM_BUS_ROLE_GROUP = 1,        /* its members' main outputs feed it */
+    BM_BUS_ROLE_MIX   = 2         /* a mix bus: fed like a group, shown as a bus */
 } bm_bus_role;
+
+/* Whether tracks' main outputs feed a bus of this role (a group or a mix
+ * bus) instead of their sends: no track has a send to it. */
+static inline bool bm_bus_takes_outputs(uint8_t role)
+{
+    return role != BM_BUS_ROLE_BUS;
+}
 
 typedef struct bm_bus_model {
     uint32_t id;
     uint16_t slot;
-    uint8_t  role;                /* bm_bus_role; fixed when it is added */
+    uint8_t  role;                /* bm_bus_role (bm_model_set_bus_role) */
     uint8_t  channels;            /* 1 or 2 (the default) */
+    uint8_t  n_outputs;           /* 0 = it plays nowhere */
     char     name[BM_NAME_LEN];
-    bm_output_ref output;         /* the master, or its direct out */
+    bm_output_ref outputs[BM_STRIP_OUTPUTS];   /* the master and / or direct outs; */
+                                  /* the rest zero-filled */
     float    gain_db;
     float    pan;                 /* balance; of a mono bus its pan */
     bool     mute;
@@ -131,6 +155,10 @@ typedef struct bm_bus_model {
 typedef struct bm_master_model {
     float gain_db;
     bool  mute;
+    /* Where it plays besides out_left / out_right of the settings: direct
+     * outs only (no device ""), the rest zero-filled. */
+    uint8_t n_outputs;
+    bm_output_ref outputs[BM_STRIP_OUTPUTS - 1];
     bm_fx_slot_model inserts[BM_INLINE_INSERTS];
 } bm_master_model;
 
@@ -212,21 +240,45 @@ void bm_model_init(bm_model *m);
 int bm_model_add_track(bm_model *m, const char *name, uint8_t channels,
                        const bm_input_ref *input);
 
-/* Appends a bus (stereo, into the master, every insert slot empty); returns
+/* Appends a send bus (stereo, into the master, every insert slot empty); returns
  * its index or BM_ERR_FULL.  The matching send of every track is reset to
  * "off, post-fader". */
 int bm_model_add_bus(bm_model *m, const char *name);
 
-/* Whether the bus plays to a direct out instead of the master. */
-static inline bool bm_bus_is_direct(const bm_bus_model *b)
+/* Whether the bus plays into the master (one of its outputs is it). */
+static inline bool bm_bus_to_master(const bm_bus_model *b)
 {
-    return b->output.device[0] != '\0';
+    for (uint32_t i = 0; i < b->n_outputs && i < BM_STRIP_OUTPUTS; i++)
+        if (b->outputs[i].device[0] == '\0') return true;
+    return false;
 }
 
 /* An output reference from its parts, zero-filled (see bm_output_ref).
- * NULL or "" = the master (the channel is then 0).  False when the id does
- * not fit. */
+ * NULL or "" = the master (the channels are then 0).  False when the id
+ * does not fit.  bm_output_ref_set takes two adjacent outputs: `channel`
+ * and channel + 1. */
+bool bm_output_ref_set_lr(bm_output_ref *out, const char *device, uint16_t left, uint16_t right);
 bool bm_output_ref_set(bm_output_ref *out, const char *device, uint16_t channel);
+
+/*
+ * Checks a list of outputs for a bus (`master` false) or for the master's
+ * further outputs (`master` true) and copies it to `dst`, zero-filled:
+ * at most BM_STRIP_OUTPUTS (the master: one less), the master at most once
+ * among a bus's and never among the master's own.  BM_ERR_FULL for too
+ * many, BM_ERR_INVALID otherwise; `dst` is then untouched.
+ */
+int bm_output_list_set(bm_output_ref *dst, uint8_t *n_dst, const bm_output_ref *src,
+                       uint32_t n, bool master);
+
+/*
+ * Makes a send bus a mix bus or the other way round (BM_BUS_ROLE_BUS,
+ * BM_BUS_ROLE_MIX).  To a mix bus: every track's send to it is reset to
+ * "off, post-fader" and the MIDI mappings of those sends go.  To a send
+ * bus: the tracks that went to it go to the master.  BM_ERR_NOT_FOUND for
+ * an unknown id, BM_ERR_INVALID for a group (a group stays one) or another
+ * role.  Does not change the revision.
+ */
+int bm_model_set_bus_role(bm_model *m, uint32_t id, uint8_t role);
 
 /* Removes a strip, keeping the order of the others, and drops the MIDI
  * mappings that pointed at it.  BM_ERR_NOT_FOUND for an unknown id.  A
@@ -252,19 +304,21 @@ int bm_model_find_bus_slot(const bm_model *m, uint16_t slot);
  */
 int bm_model_add_group(bm_model *m, const char *name);
 
-/* Whether the bus in this slot exists and is a group. */
+/* Whether the bus in this slot exists and takes no sends: a group or a mix
+ * bus (bm_bus_takes_outputs). */
 bool bm_model_slot_is_group(const bm_model *m, uint16_t bus_slot);
 
 /*
- * Routes the main output of track `track_id` to group `group_id`, or to
- * the master with group_id 0, leaving it any group it was in.
- * BM_ERR_NOT_FOUND for an unknown track or group, BM_ERR_INVALID when
- * group_id names a bus that is not a group.  Does not change the revision.
+ * Routes the main output of track `track_id` to the group or mix bus
+ * `group_id`, or to the master with group_id 0, leaving whichever it went
+ * to.  BM_ERR_NOT_FOUND for an unknown track or bus, BM_ERR_INVALID when
+ * group_id names a send bus.  Does not change the revision.
  */
 int bm_model_set_group(bm_model *m, uint32_t track_id, uint32_t group_id);
 
-/* The index in m->buses of the group the track's main output feeds, or -1
- * when it feeds the master (also for a group_id that names no group). */
+/* The index in m->buses of the group or mix bus the track's main output
+ * feeds, or -1 when it feeds the master (also for a group_id that names
+ * neither). */
 int bm_model_track_group(const bm_model *m, const bm_track_model *t);
 
 /* How many tracks the group in m->buses[index] has. */
