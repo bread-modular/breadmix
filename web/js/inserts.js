@@ -289,13 +289,14 @@ export class Inserts {
     this.#setExpanded(false);
     this.narrow.addEventListener("change", () => this.#setExpanded(this.expanded));
 
-    // Changing views should reveal that view, without closing or rebuilding the selected FX.
+    // Leaving the mixer closes the insert editor: FX is only accessible in the mixer view.
     const mixer = $("mixer");
     let wasHidden = mixer.hidden;
     new MutationObserver(() => {
       if (wasHidden === mixer.hidden) return;
       wasHidden = mixer.hidden;
-      if (this.expanded) this.#setExpanded(false);
+      if (mixer.hidden && this.isOpen) this.close();
+      else if (this.expanded) this.#setExpanded(false);
     }).observe(mixer, { attributes: true, attributeFilter: ["hidden"] });
 
     // The overlay is non-modal. Let native Tab reach transport, settings and the drawer
@@ -331,13 +332,21 @@ export class Inserts {
     }
   }
 
+  // Maximum compact editor height that leaves the channel strips intact above it.
+  #maxHeight() {
+    const work = $("work");
+    if (!work) return Math.max(MIN_EDITOR_PX, $("main").clientHeight - 160);
+    const minMixer = this.app.mixer?.minHeight || 0;
+    if (minMixer > 0) return Math.max(MIN_EDITOR_PX, Math.floor(work.clientHeight - 10 - minMixer));
+    return Math.max(MIN_EDITOR_PX, work.clientHeight - 300);
+  }
+
   // The editor's upper edge sets its height (kept in this browser); a double-click, the default.
   #grip() {
     const g = this.grip, root = document.documentElement, KEY = "bm-fx-h";
     const put = (px) => {
       if (px === null) { root.style.removeProperty("--fx-h"); localStorage.removeItem(KEY); return; }
-      const max = Math.max(MIN_EDITOR_PX, $("main").clientHeight - 160);
-      px = Math.round(clamp(px, MIN_EDITOR_PX, max));
+      px = Math.round(clamp(px, MIN_EDITOR_PX, this.#maxHeight()));
       root.style.setProperty("--fx-h", `${px}px`);
       localStorage.setItem(KEY, String(px));
     };
@@ -375,6 +384,7 @@ export class Inserts {
   // ---- opening and closing
 
   open(sel, { focus = false } = {}) {
+    if (this.app.views?.current === "arrange" || $("mixer")?.hidden) return;
     const same = this.sel && this.sel.t === sel.t && this.sel.id === sel.id && this.sel.slot === sel.slot;
     if (!same) {
       this.sel = { t: sel.t, id: sel.t === "master" ? 0 : sel.id, slot: sel.slot };
@@ -410,11 +420,10 @@ export class Inserts {
     for (const s of this.strips) s.mark();
     this.app.mixer.layout();
     if (inside) {
-      const arrange = this.app.views.current === "arrange";
-      if (arrange && this.app.store.strip(this.sel.t, this.sel.id)) this.app.arrange.focusFx(this.sel.t, this.sel.id);
-      else if (!arrange) slot?.querySelector(".fxopen")?.focus({ preventScroll: true });
+      const arrange = this.app.views?.current === "arrange";
+      if (!arrange) slot?.querySelector(".fxopen")?.focus({ preventScroll: true });
       if (document.activeElement === document.body || this.root.contains(document.activeElement))
-        $(arrange ? "viewArrange" : "viewMixer").focus({ preventScroll: true });
+        $(arrange ? "viewArrange" : "viewMixer")?.focus({ preventScroll: true });
     }
   }
 

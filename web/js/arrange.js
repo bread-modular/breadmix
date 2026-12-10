@@ -55,6 +55,7 @@ export class Views {
     document.body.classList.toggle("view-arrange", arr);
     $("mixer").hidden = arr;
     $("arrange").hidden = !arr;
+    if (arr) this.app.fx?.close();
     for (const [id, on] of [["viewMixer", !arr], ["viewArrange", arr]]) { $(id).classList.toggle("sel", on); $(id).setAttribute("aria-pressed", on); }
     if (remember) localStorage.setItem("bm-view", which);
     if (arr) this.app.arrange.shown(); else this.app.mixer.layout();
@@ -85,11 +86,6 @@ class Head {
     if (kind !== "master") put(controls.toggle(this.k("solo"), "mb solo", "S", "Solo"));
     if (kind === "track") {
       put(controls.toggle(this.k("arm"), "mb arm", "R", "Record arm: the next take records this track"));
-    } else {
-      // a bus's, a group's, the master's inserts: the editor under the view (inserts.js), without the mixer
-      this.fx = btn("mb fxb", "FX", (e) => view.openFx(this, e.detail === 0));
-      this.fx.setAttribute("aria-controls", "fxEditor");
-      row.append(this.fx);
     }
     this.main = el("div", "amain", top, row);
     this.meterBox = el("div", "ameter");
@@ -129,20 +125,6 @@ class Head {
       this.meterBox.replaceChildren(...(input ? [input.node] : []), out.node);
       if (this.meterBox.isConnected) this.meters.resize();
     }
-  }
-
-  // FX: the strip's effects in its title, lit if it has one; pressed while the editor shows the strip.
-  fxShow(open) {
-    if (!this.fx) return;
-    const { store } = this.app, names = [];
-    for (let i = 0; i < store.limits.inserts; i++) {
-      const x = store.insert(this.kind, this.id, i);
-      if (x) names.push(`${store.fx.get(x.type)?.label ?? x.type}${x.bypass ? " (bypassed)" : ""}`);
-    }
-    this.fx.classList.toggle("used", names.length > 0);
-    this.fx.setAttribute("aria-expanded", open);
-    this.fx.setAttribute("aria-label", `Inserts of ${this.model.name}`);
-    setTitle(this.fx, `${this.model.name}: ${names.length ? names.join(", ") : "no insert effects"}. ${open ? "Click to close the insert editor" : "Click to edit the inserts below"}`);
   }
 
   #gripDrag() {
@@ -480,29 +462,6 @@ export class Arrange {
     this.order = order;
     this.#rows();
     this.app.controls.tagAll();
-    this.inserts();
-  }
-
-  // ---- the insert editor (inserts.js) under the view, for a header's FX
-
-  #fxShown() { const { fx } = this.app; return fx?.isOpen && fx.sel ? `${fx.sel.t}:${fx.sel.id}` : ""; }
-  // The strip's first slot with an effect, or its first; FX again closes the editor.
-  openFx(head, focus) {
-    const { fx, store } = this.app;
-    if (this.#fxShown() === head.key) { fx.close(); return; }
-    const used = Array.from({ length: store.limits.inserts }, (_, i) => i).find((i) => store.insert(head.kind, head.id, i));
-    fx.open({ t: head.kind, id: head.id, slot: used ?? 0 }, { focus });
-    this.#fxMark();
-  }
-  // After a state: a change of the inserts alone comes here only (main.js).
-  inserts() { this.fxOn = this.#fxShown(); for (const h of this.heads.values()) h.fxShow(this.fxOn === h.key); }
-  // Closing from inside the editor returns focus to the visible view's FX button.
-  focusFx(t, id) {
-    [...this.heads.values()].find((h) => h.fx && h.key === `${t}:${id}`)?.fx.focus({ preventScroll: true });
-  }
-  // Every frame: reflect editor changes made from either view.
-  #fxMark() {
-    if (this.#fxShown() !== this.fxOn) this.inserts();
   }
 
   // buses and the master have no clips: a low lane is enough until somebody wants more
@@ -825,7 +784,6 @@ export class Arrange {
     if (!this.visible || !this.raster) return;
     const live = now - this.lastFrame < METER_NO_DATA_MS;
     for (const h of this.heads.values()) h.meters.tick(now, dt, live);
-    this.#fxMark();
     const t = this.app.store.transport, moving = t.state !== "stopped", total = this.total();
     if (moving && this.saved.follow) this.followNow(false);
     const p = this.playhead(), x = p ? this.win.x(p.frame) : -1;
