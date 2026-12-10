@@ -226,16 +226,17 @@ BM_TEST(refused_requests)
         tc_response_free(&r);
     }
     /* The answer arrives although a body is under way. */
-    char *post = malloc(300000);
+    size_t cap = 300000;
+    char *post = malloc(cap);
     BM_REQUIRE(post);
-    int n = sprintf(post, "POST / HTTP/1.1\r\nHost: localhost:%u\r\nContent-Length: 200000\r\n\r\n",
-                    (unsigned)d.port);
+    int n = snprintf(post, cap, "POST / HTTP/1.1\r\nHost: localhost:%u\r\nContent-Length: 200000\r\n\r\n",
+                     (unsigned)d.port);
     memset(post + n, 'x', 200000);
     tc_response r = tc_http_raw(d.port, post, (size_t)n + 200000);
     BM_CHECK_EQ_I(r.status, 405);
     tc_response_free(&r);
 
-    n = sprintf(post, "GET / HTTP/1.1\r\nHost: localhost:%u\r\nX: ", (unsigned)d.port);
+    n = snprintf(post, cap, "GET / HTTP/1.1\r\nHost: localhost:%u\r\nX: ", (unsigned)d.port);
     memset(post + n, 'x', 100000);
     r = tc_http_raw(d.port, post, (size_t)n + 100000);
     BM_CHECK_EQ_I(r.status, 431);

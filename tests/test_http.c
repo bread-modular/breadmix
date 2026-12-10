@@ -90,9 +90,10 @@ BM_TEST(malformed_requests)
 BM_TEST(size_limits)
 {
     bm_http_request r;
-    char *big = malloc(BM_HTTP_MAX_HEAD + 100);
+    size_t cap = BM_HTTP_MAX_HEAD + 100;
+    char *big = malloc(cap);
     BM_REQUIRE(big);
-    int n = sprintf(big, "GET / HTTP/1.1\r\nA: ");
+    int n = snprintf(big, cap, "GET / HTTP/1.1\r\nA: ");
     memset(big + n, 'x', BM_HTTP_MAX_HEAD + 50 - (size_t)n);
     /* Exactly the limit is allowed, a byte more is not. */
     memcpy(big + BM_HTTP_MAX_HEAD - 4, "\r\n\r\n", 4);
@@ -103,9 +104,9 @@ BM_TEST(size_limits)
     BM_CHECK_EQ_I(bm_http_parse(big, BM_HTTP_MAX_HEAD, &r), -431);
 
     for (int count = BM_HTTP_MAX_HEADERS; count <= BM_HTTP_MAX_HEADERS + 1; count++) {
-        n = sprintf(big, "GET / HTTP/1.1\r\n");
-        for (int i = 0; i < count; i++) n += sprintf(big + n, "A: b\r\n");
-        n += sprintf(big + n, "\r\n");
+        n = snprintf(big, cap, "GET / HTTP/1.1\r\n");
+        for (int i = 0; i < count; i++) n += snprintf(big + n, cap - (size_t)n, "A: b\r\n");
+        n += snprintf(big + n, cap - (size_t)n, "\r\n");
         BM_CHECK_EQ_I(bm_http_parse(big, (size_t)n, &r), count > BM_HTTP_MAX_HEADERS ? -431 : n);
     }
     free(big);
