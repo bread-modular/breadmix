@@ -1661,6 +1661,115 @@ BM_TEST(kernel_shutdown_while_master_gone)
     bm_log_set_level((bm_log_level)-1);
 }
 
+/* Multi-device output routing and resilient clock failover on the ALSA kernel
+ * backend: master (capture+playback) + extra output-only DAC (headphones).
+ * Live audio routes to the extra DAC; unplugging the master promotes the DAC
+ * to fallback clock master; replugging restores the preferred clock master. */
+BM_TEST(kernel_multi_output_and_resilient_clock)
+{
+    fk_card cards[2];
+    fk_card_init(&cards[0], "Eurorack", "Eurorack IO", 2, 2, FMT(S32_LE));
+    fk_card_init(&cards[1], "Phones", "Headphone DAC", 0, 2, FMT(S32_LE));
+    cards[1].ppm = 150.0;
+    fk_boot(cards, 2);
+    bm_log_set_level((bm_log_level)-1);
+
+    char root[BM_PATH_LEN];
+    BM_REQUIRE(bm_test_tmpdir(root, sizeof root, "alsamulti"));
+    bm_audio_backend *audio = bm_audio_alsa_create();
+    bm_app_config cfg = { audio, NULL, root, NULL };
+    bm_app *app = bm_app_create(&cfg);
+    BM_REQUIRE(audio && app);
+
+    bm_model *m = malloc(sizeof *m);
+    BM_REQUIRE(m != NULL);
+    bm_app_get_model(app, m);
+    bm_settings set = m->settings;
+    free(m);
+    set.sample_rate = 48000;
+    set.block_frames = 256;
+    set.n_devices = 2;
+    memset(set.devices, 0, sizeof set.devices);
+    bm_strlcpy(set.devices[0].id, "alsa:Eurorack:0", sizeof set.devices[0].id);
+    bm_strlcpy(set.devices[1].id, "alsa:Phones:0", sizeof set.devices[1].id);
+    bm_strlcpy(set.clock_master, "alsa:Eurorack:0", sizeof set.clock_master);
+    BM_REQUIRE(bm_app_set_settings(app, &set) == BM_OK);
+
+    /* Route Master exclusively to the extra output-only DAC (alsa:Phones:0). */
+    bm_output_ref mout;
+    bm_output_ref_set_lr(&mout, "alsa:Phones:0", 0, 1);
+    BM_REQUIRE(bm_app_master_set_outputs(app, &mout, 1) == BM_OK);
+
+    bm_input_ref in = { "alsa:Eurorack:0", 0 };
+    uint32_t tid = 0;
+    BM_REQUIRE(bm_app_track_add(app, "Mod", 1, &in, &tid) == BM_OK);
+    BM_REQUIRE(bm_app_engine_start(app) == BM_OK);
+
+    bm_audio_stream_info info;
+    bm_app_engine_state es;
+    bm_app_get_stream_info(app, &info);
+    bm_app_get_engine_state(app, &es);
+    BM_CHECK_EQ_U(info.n_devices, 2);
+    BM_CHECK_EQ_U(info.n_in, 2);
+    BM_CHECK_EQ_U(info.n_out, 4);
+    BM_CHECK_STR(es.active_clock_master, "alsa:Eurorack:0");
+    BM_CHECK_EQ_U(es.devices[0].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[0].role, BM_DEV_ROLE_MASTER);
+    BM_CHECK_EQ_U(es.devices[1].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[1].role, BM_DEV_ROLE_EXTRA);
+    BM_CHECK_EQ_U(es.devices[1].open_out, 2);
+    BM_CHECK(es.devices[1].out_latency_frames > es.devices[0].out_latency_frames);
+
+    /* Wait for live audio from Eurorack input to flow out through Phones DAC. */
+    bm_app_event ev[32];
+    const uint64_t wait_audio = bm_time_ns() + 2000000000ull;
+    while (atomic_load(&cards[1].play_nonzero) < 2000 && bm_time_ns() < wait_audio) {
+        while (bm_app_poll(app, ev, 32) > 0) {}
+        run_ms(10);
+    }
+    BM_CHECK(atomic_load(&cards[1].play_nonzero) >= 2000);
+    BM_CHECK_EQ_U(atomic_load(&cards[0].play_nonzero), 0);
+
+    /* Unplug Eurorack while stopped -> Phones DAC promoted to fallback master. */
+    atomic_store(&cards[0].gone, true);
+    const uint64_t wait_failover = bm_time_ns() + 4000000000ull;
+    while (bm_time_ns() < wait_failover) {
+        while (bm_app_poll(app, ev, 32) > 0) {}
+        bm_app_get_engine_state(app, &es);
+        if (strcmp(es.active_clock_master, "alsa:Phones:0") == 0) break;
+        run_ms(20);
+    }
+    bm_app_get_engine_state(app, &es);
+    BM_CHECK_STR(es.active_clock_master, "alsa:Phones:0");
+    BM_CHECK_EQ_U(es.devices[0].status, BM_DEV_OFFLINE);
+    BM_CHECK_EQ_U(es.devices[1].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[1].role, BM_DEV_ROLE_FALLBACK_MASTER);
+
+    /* Replug Eurorack -> automatically reconnects as preferred clock master. */
+    atomic_store(&cards[0].gone, false);
+    bm_app_devices_changed(app);
+    const uint64_t wait_return = bm_time_ns() + 4000000000ull;
+    while (bm_time_ns() < wait_return) {
+        while (bm_app_poll(app, ev, 32) > 0) {}
+        bm_app_get_engine_state(app, &es);
+        if (strcmp(es.active_clock_master, "alsa:Eurorack:0") == 0) break;
+        run_ms(20);
+    }
+    bm_app_get_engine_state(app, &es);
+    BM_CHECK_STR(es.active_clock_master, "alsa:Eurorack:0");
+    BM_CHECK_EQ_U(es.devices[0].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[0].role, BM_DEV_ROLE_MASTER);
+    BM_CHECK_EQ_U(es.devices[1].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[1].role, BM_DEV_ROLE_EXTRA);
+
+    bm_app_destroy(app);
+    audio->vt->destroy(audio);
+    BM_CHECK_EQ_I(fk_open_files(&cards[0]), 0);
+    BM_CHECK_EQ_I(fk_open_files(&cards[1]), 0);
+    bm_test_rmtree(root);
+    bm_log_set_level((bm_log_level)-1);
+}
+
 BM_TEST_MAIN("alsa-kernel",
              BM_CASE(kernel_enumerate),
              BM_CASE(kernel_formats),
@@ -1671,4 +1780,5 @@ BM_TEST_MAIN("alsa-kernel",
              BM_CASE(kernel_playback_master_wakeups),
              BM_CASE(kernel_setup_errors),
              BM_CASE(kernel_take_while_cards_go),
-             BM_CASE(kernel_shutdown_while_master_gone))
+             BM_CASE(kernel_shutdown_while_master_gone),
+             BM_CASE(kernel_multi_output_and_resilient_clock))
