@@ -111,7 +111,7 @@ BM_TEST(dummy_open_errors)
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_UNSUPPORTED);
 
     cfg = basic_config(&p);
-    cfg.out_channels = 3;                       /* it has 2 */
+    cfg.master.out_channels = 3;                /* it has 2 */
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_UNSUPPORTED);
 
     BM_CHECK_EQ_I(b->vt->start(b), BM_ERR_STATE);           /* not open */
@@ -332,6 +332,7 @@ BM_TEST(dummy_several_devices)
     opt.in_channels[1] = 2;
     opt.in_channels[2] = 6;
     opt.out_channels = 4;
+    opt.dev_out_channels[1] = 2;
     bm_audio_backend *b = bm_audio_dummy_create(&opt);
     BM_REQUIRE(b != NULL);
 
@@ -339,35 +340,45 @@ BM_TEST(dummy_several_devices)
     BM_CHECK_EQ_I(b->vt->enumerate(b, dev, 8), 3);
     BM_CHECK_EQ_I(dev[2].in_channels, 6);
     BM_CHECK_EQ_I(dev[2].out_channels, 0);
+    BM_CHECK_EQ_I(dev[1].out_channels, 2);
     BM_CHECK_EQ_I(dev[0].out_channels, 4);
     BM_CHECK_EQ_I(b->vt->enumerate(b, dev, 1), 3);   /* count, even if cut */
 
-    /* Master dummy:0 (all 4 inputs), plus dummy:2 with 3 of its 6. */
+    /* Master dummy:0 (4 in, 4 out), plus dummy:2 (3 of 6 in, 0 out) and dummy:1 (2 in, 2 out). */
     bm_audio_config cfg = basic_config(&p);
-    cfg.n_extra = 1;
+    cfg.n_extra = 2;
     snprintf(cfg.extra[0].id, sizeof cfg.extra[0].id, "dummy:2");
     cfg.extra[0].in_channels = 3;
+    snprintf(cfg.extra[1].id, sizeof cfg.extra[1].id, "dummy:1");
     bm_audio_stream_info info;
     BM_REQUIRE(b->vt->open(b, &cfg, &info) == BM_OK);
-    BM_CHECK_EQ_U(info.n_devices, 2);
-    BM_CHECK_EQ_U(info.n_in, 7);
-    BM_CHECK_EQ_U(info.n_out, 4);
+    BM_CHECK_EQ_U(info.n_devices, 3);
+    BM_CHECK_EQ_U(info.n_in, 9);
+    BM_CHECK_EQ_U(info.n_out, 6);
     BM_CHECK_STR(info.device_ids[1], "dummy:2");
+    BM_CHECK_STR(info.device_ids[2], "dummy:1");
     BM_CHECK_EQ_U(info.in_map[3].device, 0);
     BM_CHECK_EQ_U(info.in_map[3].channel, 3);
     BM_CHECK_EQ_U(info.in_map[4].device, 1);
     BM_CHECK_EQ_U(info.in_map[4].channel, 0);
     BM_CHECK_EQ_U(info.in_map[6].channel, 2);
+    BM_CHECK_EQ_U(info.out_map[3].device, 0);
+    BM_CHECK_EQ_U(info.out_map[3].channel, 3);
+    BM_CHECK_EQ_U(info.out_map[4].device, 2);
+    BM_CHECK_EQ_U(info.out_map[4].channel, 0);
+    BM_CHECK_EQ_U(info.out_map[5].device, 2);
+    BM_CHECK_EQ_U(info.out_map[5].channel, 1);
 
     BM_REQUIRE(b->vt->start(b) == BM_OK);
     BM_CHECK_EQ_I(bm_audio_dummy_step(b, 10), 10);
     BM_CHECK_EQ_U(p.bad_input, 0);
     bm_audio_stats st;
     b->vt->get_stats(b, &st);
-    BM_CHECK_EQ_U(st.n_devices, 2);
+    BM_CHECK_EQ_U(st.n_devices, 3);
     b->vt->close(b);
 
     /* The same device twice is refused. */
+    cfg.n_extra = 1;
     snprintf(cfg.extra[0].id, sizeof cfg.extra[0].id, "dummy:0");
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_INVALID);
     b->vt->destroy(b);

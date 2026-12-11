@@ -562,7 +562,7 @@ test("global history: the mock retains exactly 500 accepted edits", async () => 
   } finally { a.client.stop(); server.destroy(); }
 });
 
-test("store output helpers: device list, channel changes and switching cards", () => {
+test("store device helpers: inputs, outputs across multiple cards and offline names", () => {
   const s = new Store();
   s.apply({
     op: "devices",
@@ -571,7 +571,6 @@ test("store output helpers: device list, channel changes and switching cards", (
       { id: "dev:b", name: "Card B", in: 8, out: 8, default: false, busy: false },
       { id: "dev:mic", name: "USB Mic", in: 2, out: 0, default: false, busy: false },
       { id: "dev:spk", name: "Speakers", in: 0, out: 2, default: false, busy: false },
-      { id: "dev:busy", name: "HDMI", in: 0, out: 2, default: false, busy: true },
     ],
     midi: [],
   });
@@ -580,91 +579,59 @@ test("store output helpers: device list, channel changes and switching cards", (
     session: { open: false, name: "", dir: "", root: "/" },
     engine: {
       running: true, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
-      master: { device: "", in_channels: 0 },
-      extra: [],
-      out: [0, 1],
+      clock_master: "", active_clock_master: "", reconnect_pending: false,
+      devices: [],
       inputs: [],
       outputs: 0,
+      outs: [],
     },
-    tracks: [], buses: [], master: { gain: 0, mute: false, inserts: [] },
+    tracks: [], buses: [], master: { gain: 0, mute: false, outputs: [], inserts: [] },
   });
 
-  // When no card is selected, masterDevice() is "" and all output-capable cards are listed as closed.
-  assert.equal(s.masterDevice(), "");
-  assert.deepEqual(s.masterOutputs().map((o) => [o.device, o.channels, o.open, o.busy, o.missing]), [
-    ["dev:a", 20, false, false, false],
-    ["dev:b", 8, false, false, false],
-    ["dev:spk", 2, false, false, false],
-    ["dev:busy", 2, false, true, false],
-  ], "capture-only mic excluded; all output-capable cards listed when none selected");
-  assert.deepEqual(s.outputSettings("dev:a", 0, 1), {
-    master: { device: "dev:a", in_channels: 0 },
-    extra: [],
-    out: [0, 1],
-  }, "selecting an initial output card sets master without pushing empty extra");
+  assert.deepEqual(s.inputs(), []);
+  assert.deepEqual(s.outputs(), []);
+  assert.equal(s.deviceName("dev:a"), "Card A");
 
+  // Running with multiple interfaces, including an offline preferred master
   s.apply({
     op: "state", rev: 2,
     session: { open: true, name: "Show", dir: "/Show", root: "/" },
     engine: {
       running: true, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
-      master: { device: "dev:a", in_channels: 0 },
-      extra: [{ device: "dev:b", in_channels: 4 }],
-      out: [0, 1],
-      inputs: [{ device: "dev:a", name: "Card A", channels: 18, latency: 256 }, { device: "dev:b", name: "Card B", channels: 4, latency: 612 }],
-      outputs: 20,
+      clock_master: "dev:eurorack", active_clock_master: "dev:a", reconnect_pending: false,
+      devices: [
+        { device: "dev:eurorack", name: "ES-9 Eurorack", in_channels: 0, out_channels: 0, status: "offline", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 },
+        { device: "dev:a", name: "Card A", in_channels: 0, out_channels: 0, status: "active", role: "fallback_master", open_in: 18, open_out: 20, latency_in: 256, latency_out: 256 },
+        { device: "dev:spk", name: "Speakers", in_channels: 0, out_channels: 0, status: "active", role: "extra", open_in: 0, open_out: 2, latency_in: 0, latency_out: 512 },
+      ],
+      inputs: [{ device: "dev:a", name: "Card A", channels: 18, latency: 256 }],
+      outputs: 22,
+      outs: [
+        { device: "dev:a", name: "Card A", channels: 20, latency: 256 },
+        { device: "dev:spk", name: "Speakers", channels: 2, latency: 512 },
+      ],
     },
-    tracks: [], buses: [], master: { gain: 0, mute: false, inserts: [] },
+    tracks: [], buses: [], master: { gain: 0, mute: false, outputs: [{ device: "dev:spk", left: 0, right: 1 }], inserts: [] },
   });
 
-  assert.equal(s.masterDevice(), "dev:a");
-  assert.deepEqual(s.masterOutputs().map((o) => [o.device, o.channels, o.open, o.busy, o.missing]), [
-    ["dev:a", 20, true, false, false],
-    ["dev:b", 8, true, false, false],
-    ["dev:spk", 2, false, false, false],
-    ["dev:busy", 2, false, true, false],
-  ], "capture-only mic excluded; all output-capable cards listed");
+  assert.equal(s.deviceName("dev:eurorack"), "ES-9 Eurorack", "offline configured device resolves last-known name");
+  assert.deepEqual(s.inputs(), [{ device: "dev:a", name: "Card A", channels: 18, latency: 256, open: true }]);
+  assert.deepEqual(s.outputs(), [
+    { device: "dev:a", name: "Card A", channels: 20, latency: 256, open: true },
+    { device: "dev:spk", name: "Speakers", channels: 2, latency: 512, open: true },
+  ]);
 
-  assert.equal(s.outputSettings("dev:a", 0, 1), null, "no-op returns null");
-  assert.deepEqual(s.outputSettings("dev:a", 2, 3), { out: [2, 3] }, "same card only sends out");
-  assert.deepEqual(s.outputSettings("dev:b", 4, 5), {
-    master: { device: "dev:b", in_channels: 4 },
-    extra: [{ device: "dev:a", in_channels: 0 }],
-    out: [4, 5],
-  }, "promoting an extra card keeps its in_channels and keeps old master as input");
-  assert.deepEqual(s.outputSettings("dev:spk", 0, 1), {
-    master: { device: "dev:spk", in_channels: 0 },
-    extra: [{ device: "dev:b", in_channels: 4 }, { device: "dev:a", in_channels: 0 }],
-    out: [0, 1],
-  }, "switching to an unused output-only card keeps existing inputs");
-
-  // Switching away from an output-only master does not add it to extra.
-  s.state.engine.master = { device: "dev:spk", in_channels: 0 };
-  s.state.engine.extra = [{ device: "dev:b", in_channels: 4 }];
-  assert.deepEqual(s.outputSettings("dev:a", 0, 1), {
-    master: { device: "dev:a", in_channels: 0 },
-    extra: [{ device: "dev:b", in_channels: 4 }],
-    out: [0, 1],
-  });
-
-  // Switching away from a virtual CoreAudio default pair does not push the pair into extra.
-  s.devices.audio.unshift({ id: "coreaudio-pair:abc", name: "Default input + output", in: 1, out: 2, default: true, busy: false });
-  s.state.engine.master = { device: "coreaudio-pair:abc", in_channels: 0 };
-  s.state.engine.extra = [];
-  assert.equal(s.masterDevice(), "coreaudio-pair:abc");
-  assert.deepEqual(s.outputSettings("dev:b", 0, 1), {
-    master: { device: "dev:b", in_channels: 0 },
-    extra: [],
-    out: [0, 1],
-  });
-
-  // A disconnected master card still appears as missing.
+  // Stopped: configured devices present in OS enumeration show as closed with configured channel caps
   s.state.engine.running = false;
-  s.state.engine.outputs = 0;
-  s.state.engine.master = { device: "dev:gone", in_channels: 0 };
-  assert.deepEqual(s.masterOutputs().find((o) => o.device === "dev:gone"), {
-    device: "dev:gone", name: "dev:gone", channels: 0, busy: false, open: false, missing: true,
-  });
+  s.state.engine.inputs = [];
+  s.state.engine.outs = [];
+  s.state.engine.devices[1].in_channels = 4;
+  s.state.engine.devices[1].out_channels = 6;
+  assert.deepEqual(s.inputs(), [{ device: "dev:a", name: "Card A", channels: 4, open: false }]);
+  assert.deepEqual(s.outputs(), [
+    { device: "dev:a", name: "Card A", channels: 6, open: false },
+    { device: "dev:spk", name: "Speakers", channels: 2, open: false },
+  ]);
 });
 
 test("audio engine: no cards selected without a project, running by default, cards become available on select and session open", async () => {
@@ -673,25 +640,41 @@ test("audio engine: no cards selected without a project, running by default, car
     await until(() => a.client.link === "synced");
     assert.equal(a.store.state.session.open, false);
     assert.equal(a.store.state.engine.running, true);
-    assert.equal(a.store.state.engine.master.device, "");
-    assert.deepEqual(a.store.state.engine.extra, []);
+    assert.equal(a.store.state.engine.clock_master, "");
+    assert.deepEqual(a.store.state.engine.devices, []);
     assert.deepEqual(a.store.inputs(), []);
     assert.deepEqual(a.store.outputs(), []);
 
-    await assert.rejects(a.client.call("engine.set", { extra: [{ device: "mock:UMC1820:0", in_channels: 0 }] }), { code: "invalid" });
+    await assert.rejects(a.client.call("engine.set", { devices: [{ device: "mock:Scarlett18i20:0" }, { device: "mock:Scarlett18i20:0" }] }), { code: "invalid" });
 
-    await a.client.call("engine.set", { master: { device: "mock:Scarlett18i20:0", in_channels: 0 }, extra: [] });
-    await until(() => a.store.state.engine.master.device === "mock:Scarlett18i20:0");
+    await a.client.call("engine.set", { devices: [{ device: "mock:Scarlett18i20:0", in_channels: 0, out_channels: 0 }], clock_master: "mock:Scarlett18i20:0" });
+    await until(() => a.store.state.engine.clock_master === "mock:Scarlett18i20:0");
     assert.equal(a.store.state.engine.running, true);
     assert.deepEqual(a.store.inputs().map((i) => i.device), ["mock:Scarlett18i20:0"]);
     assert.deepEqual(a.store.outputs().map((o) => o.device), ["mock:Scarlett18i20:0"]);
+    assert.deepEqual(a.store.state.master.outputs, [{ device: "mock:Scarlett18i20:0", left: 0, right: 1 }], "first added card auto-populates master output");
+
+    // Offline preferred clock master auto-promotes the second interface
+    await a.client.call("engine.set", {
+      devices: [
+        { device: "mock:Eurorack:0", name: "Eurorack ES-9", in_channels: 0, out_channels: 0 },
+        { device: "mock:UMC1820:0", in_channels: 0, out_channels: 0 },
+      ],
+      clock_master: "mock:Eurorack:0",
+    });
+    await until(() => a.store.state.engine.active_clock_master === "mock:UMC1820:0");
+    assert.equal(a.store.state.engine.clock_master, "mock:Eurorack:0");
+    assert.equal(a.store.state.engine.devices[0].status, "offline");
+    assert.equal(a.store.state.engine.devices[1].role, "fallback_master");
+    assert.deepEqual(a.store.outputs().map((o) => o.device), ["mock:UMC1820:0"]);
 
     await a.client.call("session.new", { name: "Fresh" });
     await until(() => a.store.state.session.open);
     await a.client.call("session.close");
     await until(() => !a.store.state.session.open);
     assert.equal(a.store.state.engine.running, true);
-    assert.equal(a.store.state.engine.master.device, "");
+    assert.equal(a.store.state.engine.clock_master, "");
+    assert.deepEqual(a.store.state.engine.devices, []);
     assert.deepEqual(a.store.inputs(), []);
     assert.deepEqual(a.store.outputs(), []);
 
@@ -701,7 +684,7 @@ test("audio engine: no cards selected without a project, running by default, car
     assert.deepEqual(a.store.outputs(), []);
     await a.client.call("session.open", { dir: "/home/user/BreadMix/Friday rehearsal" });
     await until(() => a.store.state.session.open && a.store.state.engine.running);
-    assert.equal(a.store.state.engine.master.device, "mock:Scarlett18i20:0");
-    assert.deepEqual(a.store.outputs().map((o) => o.device), ["mock:Scarlett18i20:0"]);
+    assert.equal(a.store.state.engine.clock_master, "mock:Scarlett18i20:0");
+    assert.deepEqual(a.store.outputs().map((o) => o.device), ["mock:Scarlett18i20:0", "mock:UMC1820:0"]);
   } finally { a.client.stop(); server.destroy(); }
 });

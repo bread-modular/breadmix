@@ -49,14 +49,18 @@ static void fill_model(bm_model *m)
     m->settings.sample_rate = 96000;
     m->settings.bit_depth = 16;
     m->settings.block_frames = 128;
-    bm_strlcpy(m->settings.master.id, "alsa:Scarlett18i20:0", BM_ID_LEN);
-    m->settings.master.in_channels = 18;
-    m->settings.n_extra = 2;
-    bm_strlcpy(m->settings.extra[0].id, "alsa:UMC1820:0", BM_ID_LEN);
-    m->settings.extra[0].in_channels = 8;
-    bm_strlcpy(m->settings.extra[1].id, "alsa:PCH:0", BM_ID_LEN);
-    m->settings.out_left = 2;
-    m->settings.out_right = 3;
+    m->settings.n_devices = 3;
+    bm_strlcpy(m->settings.clock_master, "alsa:Scarlett18i20:0", BM_ID_LEN);
+    bm_strlcpy(m->settings.devices[0].id, "alsa:Scarlett18i20:0", BM_ID_LEN);
+    bm_strlcpy(m->settings.devices[0].name, "Scarlett 18i20", BM_NAME_LEN);
+    m->settings.devices[0].in_channels = 18;
+    m->settings.devices[0].out_channels = 10;
+    bm_strlcpy(m->settings.devices[1].id, "alsa:UMC1820:0", BM_ID_LEN);
+    bm_strlcpy(m->settings.devices[1].name, "UMC1820", BM_NAME_LEN);
+    m->settings.devices[1].in_channels = 8;
+    bm_strlcpy(m->settings.devices[2].id, "alsa:PCH:0", BM_ID_LEN);
+    m->master.n_outputs = 1;
+    bm_output_ref_set_lr(&m->master.outputs[0], "alsa:Scarlett18i20:0", 2, 3);
 
     bm_model_add_bus(m, "Verb \"big\" \xc3\xa9\xe2\x82\xac");
     bm_model_remove_bus(m, m->buses[0].id);       /* slots and order differ now */
@@ -131,14 +135,13 @@ static void check_same(const bm_model *a, const bm_model *b)
     BM_CHECK_EQ_U(sa->sample_rate, sb->sample_rate);
     BM_CHECK_EQ_U(sa->bit_depth, sb->bit_depth);
     BM_CHECK_EQ_U(sa->block_frames, sb->block_frames);
-    BM_CHECK_STR(sa->master.id, sb->master.id);
-    BM_CHECK_EQ_U(sa->master.in_channels, sb->master.in_channels);
-    BM_CHECK_EQ_U(sa->out_left, sb->out_left);
-    BM_CHECK_EQ_U(sa->out_right, sb->out_right);
-    BM_CHECK_EQ_U(sa->n_extra, sb->n_extra);
-    for (uint32_t i = 0; i < sa->n_extra; i++) {
-        BM_CHECK_STR(sa->extra[i].id, sb->extra[i].id);
-        BM_CHECK_EQ_U(sa->extra[i].in_channels, sb->extra[i].in_channels);
+    BM_CHECK_STR(sa->clock_master, sb->clock_master);
+    BM_CHECK_EQ_U(sa->n_devices, sb->n_devices);
+    for (uint32_t i = 0; i < sa->n_devices; i++) {
+        BM_CHECK_STR(sa->devices[i].id, sb->devices[i].id);
+        BM_CHECK_STR(sa->devices[i].name, sb->devices[i].name);
+        BM_CHECK_EQ_U(sa->devices[i].in_channels, sb->devices[i].in_channels);
+        BM_CHECK_EQ_U(sa->devices[i].out_channels, sb->devices[i].out_channels);
     }
 
     BM_REQUIRE(a->n_buses == b->n_buses);
@@ -327,9 +330,29 @@ BM_TEST(missing_members_take_defaults)
     BM_CHECK_EQ_I(load_text(&f, "{\"format\":1}"), BM_OK);
     BM_CHECK_STR(f.b->session_name, "Friday");
     BM_CHECK_EQ_U(f.b->settings.sample_rate, BM_DEFAULT_SAMPLE_RATE);
-    BM_CHECK_EQ_U(f.b->settings.out_right, 1);
+    BM_CHECK_EQ_U(f.b->settings.n_devices, 0);
+    BM_CHECK_EQ_U(f.b->master.n_outputs, 0);
     BM_CHECK_EQ_U(f.b->n_tracks, 0);
     BM_CHECK_EQ_U(f.b->n_buses, BM_DEFAULT_BUSES);
+
+    /* Legacy settings (master + extra + out) auto-migrate to devices[] + clock_master + master.outputs. */
+    BM_CHECK_EQ_I(load_text(&f,
+        "{\"format\":1,\"settings\":{\"sample_rate\":48000,\"bit_depth\":24,\"block_frames\":256,"
+        "\"master\":{\"device\":\"alsa:ES9:0\",\"in_channels\":8},"
+        "\"extra\":[{\"device\":\"alsa:HP:0\",\"in_channels\":0}],"
+        "\"out\":[2,3]},"
+        "\"master\":{\"gain\":0,\"mute\":false,\"outputs\":[{\"device\":\"alsa:ES9:0\",\"left\":4,\"right\":5}]}}"), BM_OK);
+    BM_CHECK_EQ_U(f.b->settings.n_devices, 2);
+    BM_CHECK_STR(f.b->settings.clock_master, "alsa:ES9:0");
+    BM_CHECK_STR(f.b->settings.devices[0].id, "alsa:ES9:0");
+    BM_CHECK_EQ_U(f.b->settings.devices[0].in_channels, 8);
+    BM_CHECK_STR(f.b->settings.devices[1].id, "alsa:HP:0");
+    BM_CHECK_EQ_U(f.b->master.n_outputs, 2);
+    BM_CHECK_STR(f.b->master.outputs[0].device, "alsa:ES9:0");
+    BM_CHECK_EQ_U(f.b->master.outputs[0].left, 2);
+    BM_CHECK_EQ_U(f.b->master.outputs[0].right, 3);
+    BM_CHECK_EQ_U(f.b->master.outputs[1].left, 4);
+    BM_CHECK_EQ_U(f.b->master.outputs[1].right, 5);
 
     /* Tracks use the ids the default buses would have had. */
     BM_CHECK_EQ_I(load_text(&f, "{\"format\":1,\"future\":{\"x\":[1]},\"next_id\":2,"

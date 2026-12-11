@@ -89,7 +89,7 @@ static bool setup_bound(fixture *f, const bm_export_source *src, const char *bin
     f->app = bm_app_create(&ac);
     if (!f->audio || !f->app) return false;
     bm_settings set = { .sample_rate = RATE, .bit_depth = 24, .block_frames = BM_DEFAULT_BLOCK_FRAMES,
-                        .master = { "dummy:0", 0 }, .out_left = 0, .out_right = 1 };
+                        .n_devices = 1, .devices = { { .id = "dummy:0" } }, .clock_master = "dummy:0" };
     if (bm_app_set_settings(f->app, &set) != BM_OK) return false;
     if (bm_app_session_new(f->app, "s", RATE, 24) != BM_OK) return false;
     pbt_track tracks[2];

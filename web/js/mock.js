@@ -117,9 +117,14 @@ export class MockServer {
       session: session ? { open: true, name: "Friday rehearsal", dir: `${ROOT}/Friday rehearsal`, root: ROOT } : { open: false, name: "", dir: "", root: ROOT },
       engine: {
         running: false, backend: "mock", sample_rate: 48000, bit_depth: 24, block_frames: 256,
-        master: { device: session ? CARDS[0].id : "", in_channels: 0 }, extra: session ? [{ device: CARDS[1].id, in_channels: 0 }] : [], out: [0, 1], inputs: [], outputs: 0, outs: [],
+        clock_master: session ? CARDS[0].id : "", active_clock_master: "", reconnect_pending: false,
+        devices: session ? [
+          { device: CARDS[0].id, name: CARDS[0].name, in_channels: 0, out_channels: 0, status: "stopped", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 },
+          { device: CARDS[1].id, name: CARDS[1].name, in_channels: 0, out_channels: 0, status: "stopped", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 },
+        ] : [],
+        inputs: [], outputs: 0, outs: [],
       },
-      tracks: [], buses: [], master: { gain: 0, mute: false, outputs: [], inserts: noInserts() },
+      tracks: [], buses: [], master: { gain: 0, mute: false, outputs: session ? [{ device: CARDS[0].id, left: 0, right: 1 }] : [], inserts: noInserts() },
     };
     this.state.master.inserts[0] = fxNew("glue", ++this.insertInstance);
     this.state.master.inserts[1] = fxNew("limiter", ++this.insertInstance);
@@ -247,7 +252,8 @@ export class MockServer {
   #sessionSnapshot() {
     const { tracks, buses, master, engine } = this.state;
     // Sources, running state and opened streams are not edits.
-    const { running, inputs, outputs, outs, ...settings } = engine;
+    const { running, inputs, outputs, outs, active_clock_master, reconnect_pending, devices, ...rest } = engine;
+    const settings = { ...rest, devices: (devices ?? []).map(({ device, name, in_channels, out_channels }) => ({ device, name, in_channels, out_channels })) };
     return copy({ tracks: tracks.map(({ source, ...t }) => t), buses, master, settings, mappings: this.mappings });
   }
 
@@ -296,10 +302,16 @@ export class MockServer {
       const change = entry.changes.get(domain), next = copy(redo ? change.after : change.before);
       if (domain === "mixer") {
         const { settings, mappings, ...mixer } = next;
-        const restart = this.state.engine.running && Object.keys(settings).some(k => JSON.stringify(settings[k]) !== JSON.stringify(this.state.engine[k]));
+        const curDevs = (this.state.engine.devices ?? []).map(({ device, name, in_channels, out_channels }) => ({ device, name, in_channels, out_channels }));
+        const curSet = { sample_rate: this.state.engine.sample_rate, bit_depth: this.state.engine.bit_depth, block_frames: this.state.engine.block_frames, clock_master: this.state.engine.clock_master, devices: curDevs };
+        const restart = this.state.engine.running && JSON.stringify(settings) !== JSON.stringify(curSet);
         const old = this.state.engine;
-        this.state.engine = { ...old, ...settings };
-        try { if (restart) this.#engineStart(); }
+        this.state.engine = {
+          ...old,
+          ...settings,
+          devices: (settings.devices ?? []).map((d) => ({ ...d, status: "stopped", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 })),
+        };
+        try { if (restart) this.#engineStart(); else if (old.running) this.state.engine.devices = old.devices; }
         catch (err) { this.state.engine = old; throw err; }
         this.#refreshInsertInstances(mixer, this.state);
         Object.assign(this.state, mixer);
@@ -637,28 +649,84 @@ export class MockServer {
 
   #engineStart() {
     const e = this.state.engine;
-    if (!e.master.device && !e.extra.length) {
+    const cfg = e.devices ?? [];
+    if (!cfg.length) {
       e.running = true;
+      e.active_clock_master = "";
+      e.reconnect_pending = false;
       e.inputs = [];
       e.outputs = 0;
       e.outs = [];
       this.engineFrame = 0;
       return;
     }
-    if (!e.master.device) throw new Fail("invalid", "choose a clock master before adding input cards");
-    const devs = [e.master, ...e.extra].map((d) => CARDS.find((c) => c.id === d.device));
-    devs.forEach((d, i) => {
-      if (!d) throw new Fail("not_found", `no audio device ${[e.master, ...e.extra][i].device}`);
-      if (d.busy) throw new Fail("busy", `${d.name} is in use by another program`);
-      if (!d.rates.includes(e.sample_rate)) throw new Fail("unsupported", `${d.name} cannot run at ${e.sample_rate} Hz`);
+    const status = cfg.map((x) => {
+      const d = CARDS.find((c) => c.id === x.device);
+      if (!d) return "offline";
+      if (d.busy) return "busy";
+      if (!d.rates.includes(e.sample_rate)) return "rate_mismatch";
+      return "active";
     });
+    const prefIdx = Math.max(0, cfg.findIndex((x) => x.device === e.clock_master));
+    let masterIdx = status[prefIdx] === "active" ? prefIdx : status.findIndex((s) => s === "active");
+    if (masterIdx < 0) {
+      if (status.includes("busy")) throw new Fail("busy", "audio interface is in use by another program");
+      if (status.some((s) => s !== "offline")) throw new Fail("unsupported", `audio interface cannot run at ${e.sample_rate} Hz`);
+      // all offline -> software clock
+      e.running = true;
+      e.active_clock_master = "";
+      e.reconnect_pending = false;
+      e.devices = cfg.map((x) => ({ ...x, status: "offline", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 }));
+      e.inputs = [];
+      e.outputs = 0;
+      e.outs = [];
+      this.engineFrame = 0;
+      return;
+    }
+    const promoted = masterIdx !== prefIdx;
+    const order = [masterIdx, ...cfg.map((_, i) => i).filter((i) => i !== masterIdx && status[i] === "active")];
+    const inputs = [], outs = [];
+    let totalOut = 0;
+    const nextDevs = cfg.map((x, i) => {
+      const card = CARDS.find((c) => c.id === x.device);
+      const st = status[i];
+      if (st !== "active") {
+        return { ...x, name: card?.name || x.name || x.device, status: st, role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 };
+      }
+      const pos = order.indexOf(i);
+      const role = pos === 0 ? (promoted ? "fallback_master" : "master") : "extra";
+      const open_in = x.in_channels || card.in;
+      const open_out = x.out_channels || card.out;
+      const lat = pos ? 612 : e.block_frames;
+      return { ...x, name: card.name, status: "active", role, open_in, open_out, latency_in: open_in ? lat : 0, latency_out: open_out ? lat : 0 };
+    });
+    for (const idx of order) {
+      const d = nextDevs[idx];
+      if (d.open_in > 0) inputs.push({ device: d.device, name: d.name, channels: d.open_in, latency: d.latency_in });
+      if (d.open_out > 0) {
+        outs.push({ device: d.device, name: d.name, channels: d.open_out, latency: d.latency_out });
+        totalOut += d.open_out;
+      }
+    }
     e.running = true;
-    e.inputs = devs.map((d, i) => ({ device: d.id, name: d.name, channels: [e.master, ...e.extra][i].in_channels || d.in, latency: i ? 612 : e.block_frames }));
-    e.outputs = devs[0].out;
-    e.outs = devs[0].out ? [{ device: devs[0].id, name: devs[0].name, channels: devs[0].out }] : [];   // the clock master plays
+    e.active_clock_master = nextDevs[masterIdx].device;
+    e.reconnect_pending = false;
+    e.devices = nextDevs;
+    e.inputs = inputs;
+    e.outputs = totalOut;
+    e.outs = outs;
     this.engineFrame = 0;
   }
-  #engineStop() { Object.assign(this.state.engine, { running: false, inputs: [], outputs: 0, outs: [] }); }
+  #engineStop() {
+    const e = this.state.engine;
+    e.running = false;
+    e.active_clock_master = "";
+    e.reconnect_pending = false;
+    e.devices = (e.devices ?? []).map((x) => ({ ...x, status: "stopped", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 }));
+    e.inputs = [];
+    e.outputs = 0;
+    e.outs = [];
+  }
 
   #stop() {
     const was = this.tr.state;
@@ -811,10 +879,10 @@ export class MockServer {
       this.#forget("bus", m.id);
     },
     "bus.set": (m) => { this.#noRec(); this.#busSet(this.state.buses[this.#find("buses", m.id, "bus")], m); },
-    // the master's further outputs, besides the two of the settings (PROTOCOL.md 5.2.2)
+    // the master's outputs (PROTOCOL.md 5.2.2)
     "master.set": (m) => {
       this.#noRec();
-      const outputs = this.#outputList(m, DEFAULT_LIMITS.outputs - 1, true);
+      const outputs = this.#outputList(m, DEFAULT_LIMITS.outputs, true);
       if (!outputs) throw new Fail("bad_request", "\"outputs\" is missing");
       this.state.master.outputs = outputs;
       this.#changed();
@@ -853,13 +921,58 @@ export class MockServer {
     "engine.set": (m) => {
       this.#stopped();
       const e = this.state.engine, old = copy(e), was = e.running, want = was || this.engineEnabled;
-      const nextMaster = m.master !== undefined ? m.master : e.master;
-      const nextExtra = m.extra !== undefined ? m.extra : e.extra;
-      if (!nextMaster.device && nextExtra.length) throw new Fail("invalid", "choose a clock master before adding input cards");
-      for (const k of ["sample_rate", "bit_depth", "block_frames", "master", "extra", "out"]) if (m[k] !== undefined) e[k] = m[k];
+      const hadDevices = (e.devices ?? []).length > 0;
+      if (m.sample_rate !== undefined) e.sample_rate = m.sample_rate;
+      if (m.bit_depth !== undefined) e.bit_depth = m.bit_depth;
+      if (m.block_frames !== undefined) e.block_frames = m.block_frames;
+      if (m.devices !== undefined) {
+        if (!Array.isArray(m.devices)) throw new Fail("bad_request", "\"devices\" must be an array");
+        if (m.devices.length > (DEFAULT_LIMITS.devices ?? 8)) throw new Fail("invalid", "too many devices");
+        const seen = new Set();
+        e.devices = m.devices.map((d) => {
+          if (!d || typeof d.device !== "string" || !d.device) throw new Fail("invalid", "an audio device needs an id");
+          if (seen.has(d.device)) throw new Fail("invalid", `duplicate audio device "${d.device}"`);
+          seen.add(d.device);
+          const card = CARDS.find((c) => c.id === d.device);
+          return {
+            device: d.device,
+            name: d.name || card?.name || d.device,
+            in_channels: d.in_channels ?? 0,
+            out_channels: d.out_channels ?? 0,
+            status: "stopped", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0,
+          };
+        });
+        if (m.clock_master === undefined) {
+          if (!e.devices.length) e.clock_master = "";
+          else if (!e.clock_master || !e.devices.some((x) => x.device === e.clock_master)) e.clock_master = e.devices[0].device;
+        }
+      } else if (m.master !== undefined || m.extra !== undefined) {
+        const nextMaster = m.master !== undefined ? m.master : (e.devices[0] ?? { device: "", in_channels: 0 });
+        const nextExtra = m.extra !== undefined ? m.extra : e.devices.slice(1);
+        if (!nextMaster.device && nextExtra.length) throw new Fail("invalid", "choose a clock master before adding extra devices");
+        const list = nextMaster.device ? [nextMaster, ...nextExtra] : [];
+        e.devices = list.map((d) => {
+          const card = CARDS.find((c) => c.id === d.device);
+          return { device: d.device, name: d.name || card?.name || d.device, in_channels: d.in_channels ?? 0, out_channels: d.out_channels ?? 0, status: "stopped", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 };
+        });
+        e.clock_master = nextMaster.device || "";
+      }
+      if (m.clock_master !== undefined) {
+        if (typeof m.clock_master !== "string") throw new Fail("bad_request", "\"clock_master\" must be a string");
+        if (m.clock_master && !e.devices.some((x) => x.device === m.clock_master))
+          throw new Fail("invalid", "\"clock_master\" must be one of the added devices");
+        e.clock_master = m.clock_master;
+      }
       if (want) {
         if (was) this.#engineStop();
         try { this.#engineStart(); } catch (err) { this.state.engine = old; throw err; }
+      }
+      if (!hadDevices && e.devices.length > 0 && !this.state.master.outputs.length) {
+        const firstOut = e.outs[0] || e.devices.map((d) => CARDS.find((c) => c.id === d.device)).find((c) => c?.out > 0);
+        if (firstOut) {
+          const id = firstOut.device ?? firstOut.id, n = firstOut.channels ?? firstOut.out;
+          this.state.master.outputs = [{ device: id, left: 0, right: n > 1 ? 1 : 0 }];
+        }
       }
       this.#changed();
     },
@@ -1048,7 +1161,14 @@ export class MockServer {
         this.mappings = copy(s.snapshot.mappings);
         Object.assign(this.state.engine, copy(s.snapshot.settings));
       } else {
-        Object.assign(this.state.engine, { master: { device: CARDS[0].id, in_channels: 0 }, extra: [{ device: CARDS[1].id, in_channels: 0 }], out: [0, 1] });
+        Object.assign(this.state.engine, {
+          clock_master: CARDS[0].id,
+          devices: [
+            { device: CARDS[0].id, name: CARDS[0].name, in_channels: 0, out_channels: 0, status: "stopped", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 },
+            { device: CARDS[1].id, name: CARDS[1].name, in_channels: 0, out_channels: 0, status: "stopped", role: "none", open_in: 0, open_out: 0, latency_in: 0, latency_out: 0 },
+          ],
+        });
+        this.state.master.outputs = [{ device: CARDS[0].id, left: 0, right: 1 }];
       }
       this.engineEnabled = true;
       try { this.#engineStart(); } catch (err) { this.#notice("error", `Audio engine not started: ${err.message}`); }
@@ -1091,12 +1211,11 @@ export class MockServer {
       const want = this.state.engine.running || this.engineEnabled;
       if (this.state.engine.running) this.#engineStop();
       this.state.session = { open: false, name: "", dir: "", root: this.root };
-      this.state.engine.master = { device: "", in_channels: 0 };
-      this.state.engine.extra = [];
-      this.state.engine.out = [0, 1];
+      this.state.engine.clock_master = "";
+      this.state.engine.devices = [];
       if (want) this.#engineStart();
       // The session's strips and bindings go with it: the default mixer, as the daemon's.
-      Object.assign(this.state, { tracks: [], buses: [], master: { gain: 0, mute: false, inserts: noInserts() } });
+      Object.assign(this.state, { tracks: [], buses: [], master: { gain: 0, mute: false, outputs: [], inserts: noInserts() } });
       this.nextId = 1;
       for (let i = 0; i < DEFAULT_BUSES; i++) this.#addBus();
       this.mappings = [];

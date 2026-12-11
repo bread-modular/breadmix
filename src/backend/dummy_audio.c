@@ -39,7 +39,10 @@ typedef struct dummy {
     /* the pretended hardware */
     uint32_t n_devices;
     uint16_t dev_in[BM_MAX_DEVICES];
-    uint16_t dev_out;
+    uint16_t dev_out[BM_MAX_DEVICES];
+    atomic_bool dev_present[BM_MAX_DEVICES];
+    atomic_uint dev_flags[BM_MAX_DEVICES];
+    uint32_t open_dev[BM_MAX_DEVICES]; /* hardware index for each open slot */
 
     /* the open stream */
     bool                 opened;
@@ -276,11 +279,16 @@ static void device_id(char *buf, size_t n, uint32_t index)
     snprintf(buf, n, "dummy:%u", (unsigned)index);
 }
 
-/* Index of the dummy device with this id; "" = device 0; -1 = unknown. */
+/* Index of the dummy device with this id; "" = first present device; -1 = unknown. */
 static int find_device(const dummy *d, const char *id)
 {
-    if (id[0] == '\0') return 0;
+    if (id[0] == '\0') {
+        for (uint32_t i = 0; i < d->n_devices; i++)
+            if (atomic_load_explicit(&d->dev_present[i], memory_order_acquire)) return (int)i;
+        return -1;
+    }
     for (uint32_t i = 0; i < d->n_devices; i++) {
+        if (!atomic_load_explicit(&d->dev_present[i], memory_order_acquire)) continue;
         char want[BM_ID_LEN];
         device_id(want, sizeof want, i);
         if (strcmp(want, id) == 0) return (int)i;
@@ -291,19 +299,25 @@ static int find_device(const dummy *d, const char *id)
 static int dummy_enumerate(bm_audio_backend *b, bm_audio_device_info *out, int max)
 {
     dummy *d = (dummy *)b;
-    for (uint32_t i = 0; i < d->n_devices && (int)i < max; i++) {
-        bm_audio_device_info *di = &out[i];
-        memset(di, 0, sizeof *di);
-        device_id(di->id, sizeof di->id, i);
-        snprintf(di->name, sizeof di->name, "Dummy %u%s", (unsigned)i,
-                 i == 0 ? " (test signals)" : " (inputs only)");
-        di->in_channels = d->dev_in[i];
-        di->out_channels = i == 0 ? d->dev_out : 0;
-        di->n_rates = BM_ARRAY_LEN(k_rates);
-        memcpy(di->rates, k_rates, sizeof k_rates);
-        di->flags = i == 0 ? BM_AUDIO_DEV_DEFAULT : 0;
+    int n = 0;
+    for (uint32_t i = 0; i < d->n_devices; i++) {
+        if (!atomic_load_explicit(&d->dev_present[i], memory_order_acquire)) continue;
+        if (n < max) {
+            bm_audio_device_info *di = &out[n];
+            memset(di, 0, sizeof *di);
+            device_id(di->id, sizeof di->id, i);
+            snprintf(di->name, sizeof di->name, "Dummy %u%s", (unsigned)i,
+                     i == 0 ? " (test signals)" : (d->dev_out[i] ? "" : " (inputs only)"));
+            di->in_channels = d->dev_in[i];
+            di->out_channels = d->dev_out[i];
+            di->n_rates = BM_ARRAY_LEN(k_rates);
+            memcpy(di->rates, k_rates, sizeof k_rates);
+            di->flags = (i == 0 ? BM_AUDIO_DEV_DEFAULT : 0u) |
+                        atomic_load_explicit(&d->dev_flags[i], memory_order_acquire);
+        }
+        n++;
     }
-    return (int)d->n_devices;
+    return n;
 }
 
 static void dummy_free_stream(dummy *d)
@@ -338,29 +352,41 @@ static int dummy_open(bm_audio_backend *b, const bm_audio_config *cfg,
     si.sample_rate = rate;
     si.block_frames = block;
 
-    /* master first, then the extra input devices */
+    /* master first, then the extra devices (inputs and / or outputs) */
     bool used[BM_MAX_DEVICES] = { false };
+    uint32_t open_dev[BM_MAX_DEVICES] = { 0 };
     for (uint32_t k = 0; k <= cfg->n_extra; k++) {
         const bm_audio_device_sel *sel = k == 0 ? &cfg->master : &cfg->extra[k - 1];
         int dev = find_device(d, sel->id);
         if (dev < 0) return BM_ERR_NOT_FOUND;
+        if (atomic_load_explicit(&d->dev_flags[dev], memory_order_acquire) & BM_AUDIO_DEV_BUSY)
+            return BM_ERR_BUSY;
         if (used[dev]) return BM_ERR_INVALID;
         used[dev] = true;
+        open_dev[k] = (uint32_t)dev;
 
-        uint16_t want = sel->in_channels ? sel->in_channels : d->dev_in[dev];
-        if (want > d->dev_in[dev]) return BM_ERR_UNSUPPORTED;
-        if (si.n_in + want > BM_MAX_INPUTS) return BM_ERR_UNSUPPORTED;
+        uint16_t want_in = sel->in_channels ? sel->in_channels : d->dev_in[dev];
+        if (want_in > d->dev_in[dev]) return BM_ERR_UNSUPPORTED;
+        if (si.n_in + want_in > BM_MAX_INPUTS) return BM_ERR_UNSUPPORTED;
+
+        uint16_t want_out = sel->out_channels ? sel->out_channels : d->dev_out[dev];
+        if (want_out > d->dev_out[dev]) return BM_ERR_UNSUPPORTED;
+        if (si.n_out + want_out > BM_MAX_OUTPUTS) return BM_ERR_UNSUPPORTED;
+
         device_id(si.device_ids[k], sizeof si.device_ids[k], (uint32_t)dev);
-        for (uint16_t c = 0; c < want; c++) {
+        for (uint16_t c = 0; c < want_in; c++) {
             si.in_map[si.n_in].device = (uint8_t)k;
             si.in_map[si.n_in].channel = c;
             si.n_in++;
         }
+        for (uint16_t c = 0; c < want_out; c++) {
+            si.out_map[si.n_out].device = (uint8_t)k;
+            si.out_map[si.n_out].channel = c;
+            si.n_out++;
+        }
         si.n_devices++;
     }
-    uint16_t out = cfg->out_channels ? cfg->out_channels : d->dev_out;
-    if (out > d->dev_out || out > BM_MAX_OUTPUTS) return BM_ERR_UNSUPPORTED;
-    si.n_out = out;
+    memcpy(d->open_dev, open_dev, sizeof open_dev);
 
     d->in_buf = calloc((size_t)(si.n_in ? si.n_in : 1) * block, sizeof(bm_sample_t));
     d->out_buf = calloc((size_t)(si.n_out ? si.n_out : 1) * block, sizeof(bm_sample_t));
@@ -445,7 +471,9 @@ static void dummy_get_stats(bm_audio_backend *b, bm_audio_stats *out)
     out->xruns = atomic_load_explicit(&d->xruns, memory_order_relaxed);
     out->realtime = atomic_load_explicit(&d->realtime, memory_order_relaxed);
     out->n_devices = d->opened ? d->info.n_devices : 0;
-    for (uint32_t i = 0; i < out->n_devices; i++) out->dev[i].present = true;
+    for (uint32_t i = 0; i < out->n_devices; i++)
+        out->dev[i].present = atomic_load_explicit(&d->dev_present[d->open_dev[i]],
+                                                   memory_order_acquire);
 }
 
 static void dummy_destroy(bm_audio_backend *b)
@@ -475,15 +503,23 @@ bm_audio_backend *bm_audio_dummy_create(const bm_dummy_options *opt)
     if (d->opt.n_devices == 0) {
         d->n_devices = 1;
         d->dev_in[0] = 8;
+        d->dev_out[0] = d->opt.dev_out_channels[0] ? d->opt.dev_out_channels[0]
+                      : (d->opt.out_channels ? d->opt.out_channels : 2);
+        if (d->dev_out[0] > BM_MAX_OUTPUTS) d->dev_out[0] = BM_MAX_OUTPUTS;
     } else {
         d->n_devices = d->opt.n_devices > BM_MAX_DEVICES ? BM_MAX_DEVICES : d->opt.n_devices;
         for (uint32_t i = 0; i < d->n_devices; i++) {
             uint16_t ch = d->opt.in_channels[i];
             d->dev_in[i] = ch > BM_MAX_INPUTS ? BM_MAX_INPUTS : ch;
+            uint16_t och = d->opt.dev_out_channels[i];
+            if (och == 0 && i == 0) och = d->opt.out_channels ? d->opt.out_channels : 2;
+            d->dev_out[i] = och > BM_MAX_OUTPUTS ? BM_MAX_OUTPUTS : och;
         }
     }
-    d->dev_out = d->opt.out_channels ? d->opt.out_channels : 2;
-    if (d->dev_out > BM_MAX_OUTPUTS) d->dev_out = BM_MAX_OUTPUTS;
+    for (uint32_t i = 0; i < BM_MAX_DEVICES; i++) {
+        atomic_init(&d->dev_present[i], i < d->n_devices);
+        atomic_init(&d->dev_flags[i], 0u);
+    }
     atomic_init(&d->run, false);
     atomic_init(&d->finished, false);
     atomic_init(&d->realtime, false);
@@ -547,4 +583,18 @@ float bm_audio_dummy_output_peak(bm_audio_backend *b, uint32_t out_channel)
     dummy *d = as_dummy(b);
     if (!d || !d->opened || out_channel >= d->info.n_out) return 0.0f;
     return peak_load(&d->out_peak_bits[out_channel]);
+}
+
+void bm_audio_dummy_set_present(bm_audio_backend *b, uint32_t dev_index, bool present)
+{
+    dummy *d = as_dummy(b);
+    if (!d || dev_index >= d->n_devices) return;
+    atomic_store_explicit(&d->dev_present[dev_index], present, memory_order_release);
+}
+
+void bm_audio_dummy_set_flags(bm_audio_backend *b, uint32_t dev_index, uint32_t flags)
+{
+    dummy *d = as_dummy(b);
+    if (!d || dev_index >= d->n_devices) return;
+    atomic_store_explicit(&d->dev_flags[dev_index], flags, memory_order_release);
 }

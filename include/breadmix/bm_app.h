@@ -97,6 +97,42 @@ bool bm_app_engine_running(bm_app *app);
 /* What the backend opened (valid while the engine runs; else zeroed). */
 void bm_app_get_stream_info(bm_app *app, bm_audio_stream_info *out);
 
+typedef enum bm_device_status {
+    BM_DEV_STOPPED       = 0,  /* engine not running */
+    BM_DEV_ACTIVE        = 1,  /* open in the running stream */
+    BM_DEV_OFFLINE       = 2,  /* not currently detected by the OS */
+    BM_DEV_BUSY          = 3,  /* held by another application */
+    BM_DEV_RATE_MISMATCH = 4,  /* present, but cannot run at session sample_rate */
+    BM_DEV_UNSUPPORTED   = 5   /* present, but incompatible with current config */
+} bm_device_status;
+
+typedef enum bm_device_role {
+    BM_DEV_ROLE_NONE            = 0,
+    BM_DEV_ROLE_MASTER          = 1,  /* preferred clock master, driving clock */
+    BM_DEV_ROLE_FALLBACK_MASTER = 2,  /* promoted temporary clock master */
+    BM_DEV_ROLE_EXTRA           = 3   /* active secondary interface */
+} bm_device_role;
+
+typedef struct bm_app_device_state {
+    char     id[BM_ID_LEN];
+    char     name[BM_NAME_LEN];
+    uint16_t open_in;
+    uint16_t open_out;
+    uint8_t  status;               /* bm_device_status */
+    uint8_t  role;                 /* bm_device_role */
+    uint32_t in_latency_frames;
+    uint32_t out_latency_frames;
+} bm_app_device_state;
+
+typedef struct bm_app_engine_state {
+    uint32_t n_devices;
+    bm_app_device_state devices[BM_MAX_DEVICES];
+    char     active_clock_master[BM_ID_LEN]; /* "" if stopped or software idle clock */
+    bool     reconnect_pending;              /* returned/lost device waiting for transport stop */
+} bm_app_engine_state;
+
+void bm_app_get_engine_state(bm_app *app, bm_app_engine_state *out);
+
 /*
  * Replaces the audio settings.  Transport must be stopped (BM_ERR_STATE).
  * If the engine runs it is restarted with the new settings; if that fails
@@ -171,11 +207,10 @@ int bm_app_bus_configure(bm_app *app, uint32_t id, const char *name, uint8_t cha
                          const bm_output_ref *output);
 
 /*
- * Where the master plays besides the two outputs of the settings: up to
- * BM_STRIP_OUTPUTS - 1 further outputs of the card the engine plays on,
- * each a left and a right channel (n 0 = none).  A change of structure
- * with undo, like a bus's outputs; no engine restart.  BM_ERR_INVALID for
- * an output without a device, BM_ERR_FULL for too many.
+ * Where the master plays: up to BM_STRIP_OUTPUTS direct outs on any open
+ * audio interface, each a left and a right channel (n 0 = none).  A change
+ * of structure with undo, like a bus's outputs; no engine restart.
+ * BM_ERR_INVALID for an output without a device, BM_ERR_FULL for too many.
  */
 int bm_app_master_set_outputs(bm_app *app, const bm_output_ref *outputs, uint32_t n);
 

@@ -186,73 +186,49 @@ export class Store {
     return `${this.stripName(m)} · ${p ?? (m.p === "send_pre" ? `pre/post ${bus}` : `send ${bus}`)}`;
   }
 
+  // Human-readable name for a device id, including configured offline devices.
+  deviceName(id) {
+    if (!id) return "";
+    return this.devices.audio.find((d) => d.id === id)?.name
+      ?? this.state?.engine?.devices?.find((d) => d.device === id)?.name
+      ?? this.state?.engine?.inputs?.find((d) => d.device === id)?.name
+      ?? this.state?.engine?.outs?.find((d) => d.device === id)?.name
+      ?? id;
+  }
+
   // The inputs a track can take: [{ device, name, channels, open }]
   inputs() {
     const e = this.state?.engine;
     if (!e) return [];
-    if (e.inputs.length || e.running) return e.inputs.map((i) => ({ ...i, open: true }));
+    if (e.inputs?.length || e.running) return (e.inputs ?? []).map((i) => ({ ...i, open: true }));
     const list = [], known = this.devices.audio;
-    for (const d of [e.master, ...e.extra]) {
+    const cfg = Array.isArray(e.devices) ? e.devices : [e.master, ...(e.extra ?? [])].filter(Boolean);
+    for (const d of cfg) {
       if (!d.device) continue;
       const dev = known.find((k) => k.id === d.device);
-      if (dev && !list.some((x) => x.device === dev.id)) list.push({ device: dev.id, name: dev.name, channels: d.in_channels || dev.in, open: false });
+      const ch = d.in_channels || dev?.in || 0;
+      if (ch > 0 && !list.some((x) => x.device === d.device))
+        list.push({ device: d.device, name: dev?.name || d.name || d.device, channels: ch, open: false });
     }
     return list;
   }
 
-  // Configured device id of the current master output card ("" when none is selected).
-  masterDevice() {
-    return this.state?.engine?.master?.device ?? "";
-  }
-
-  // Where a bus's direct out can play: [{ device, name, channels, open }], the cards the engine plays
-  // on (the clock master).  With the engine stopped: the card of the settings, if it is known.
+  // Where a bus's, group's or the master's direct out can play: [{ device, name, channels, open }].
+  // Every open output-capable interface while running; the configured ones while stopped.
   outputs() {
     const e = this.state?.engine;
     if (!e) return [];
     const outs = e.outs ?? [];
     if (outs.length || e.running) return outs.map((o) => ({ ...o, open: true }));
-    if (!e.master.device) return [];
-    const dev = this.devices.audio.find((k) => k.id === e.master.device);
-    return dev?.out ? [{ device: dev.id, name: dev.name, channels: dev.out, open: false }] : [];
-  }
-
-  // Audio cards that can play the master output: [{ device, name, channels, busy, open, missing }]
-  masterOutputs() {
-    const e = this.state?.engine;
-    if (!e) return [];
-    const cur = this.masterDevice(), list = [];
-    for (const d of this.devices.audio) {
-      if (!(d.out > 0)) continue;
-      const open = e.running && (d.id === cur || e.inputs.some((i) => i.device === d.id));
-      const channels = d.id === cur && e.running && e.outputs > 0 ? e.outputs : d.out;
-      list.push({ device: d.id, name: d.name, channels, busy: !!d.busy, open, missing: false });
-    }
-    if (cur && !list.some((x) => x.device === cur)) {
-      const known = this.devices.audio.find((d) => d.id === cur);
-      const name = e.outs?.find((o) => o.device === cur)?.name ?? e.inputs.find((i) => i.device === cur)?.name ?? known?.name ?? cur;
-      const channels = e.running ? (e.outputs || 0) : 0;
-      list.push({ device: cur, name, channels, busy: !!known?.busy, open: e.running, missing: !e.running || !channels });
+    const list = [], known = this.devices.audio;
+    const cfg = Array.isArray(e.devices) ? e.devices : (e.master ? [e.master] : []);
+    for (const d of cfg) {
+      if (!d.device) continue;
+      const dev = known.find((k) => k.id === d.device);
+      const ch = d.out_channels || dev?.out || 0;
+      if (ch > 0 && !list.some((x) => x.device === d.device))
+        list.push({ device: d.device, name: dev?.name || d.name || d.device, channels: ch, open: false });
     }
     return list;
-  }
-
-  // `engine.set` payload for choosing a master output card and left/right channels, or null if unchanged.
-  outputSettings(device, left, right) {
-    const e = this.state?.engine;
-    if (!e) return null;
-    const cur = this.masterDevice(), out = [left, right];
-    if (!device || device === cur) {
-      return e.out[0] === left && e.out[1] === right ? null : { out };
-    }
-    const was = e.extra.find((x) => x.device === device);
-    const extra = e.extra.filter((x) => x.device !== device).map((x) => ({ device: x.device, in_channels: x.in_channels ?? 0 }));
-    const master = { device, in_channels: was?.in_channels ?? 0 };
-    const oldDev = this.devices.audio.find((x) => x.id === cur);
-    const maxExtra = (this.limits.devices ?? 8) - 1;
-    if (cur && !cur.startsWith("coreaudio-pair:") && oldDev?.in && !extra.some((x) => x.device === cur) && extra.length < maxExtra) {
-      extra.push({ device: cur, in_channels: e.master.in_channels ?? 0 });
-    }
-    return { master, extra, out };
   }
 }

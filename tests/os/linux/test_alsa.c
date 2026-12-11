@@ -249,7 +249,7 @@ BM_TEST(hw_duplex)
     BM_CHECK(info.n_in + info.n_out > 0);
     printf("   opened %s: %u in, %u out, input latency %u frames, output latency %u frames\n",
            info.device_ids[0], (unsigned)info.n_in, (unsigned)info.n_out,
-           (unsigned)info.in_latency_frames[0], (unsigned)info.out_latency_frames);
+           (unsigned)info.in_latency_frames[0], (unsigned)info.out_latency_frames[0]);
 
     /* while we hold it, it is busy for everybody else: what PipeWire's
      * hold looks like to us, seen from the other side */
@@ -343,7 +343,7 @@ BM_TEST(hw_duplex)
         snprintf(what, sizeof what, "%u Hz / %u", (unsigned)more[i].rate, (unsigned)more[i].block);
         report_timing(&p, &info, what);
         printf("   %s: xruns %llu, output latency %u frames\n", what,
-               (unsigned long long)st.xruns, (unsigned)info.out_latency_frames);
+               (unsigned long long)st.xruns, (unsigned)info.out_latency_frames[0]);
         BM_CHECK_EQ_U(atomic_load(&p.bad_frame), 0);
         /* 0.7 s of it, unless the machine could not keep up at this size */
         BM_CHECK(atomic_load(&p.blocks) * more[i].block > more[i].rate / 4 || st.xruns > 0);
@@ -599,7 +599,7 @@ BM_TEST(hw_round_trip)
                (unsigned long long)st.xruns);
         printf("   round trip: %.1f frames (modulo 1024) from the engine's output to its input; "
                "reported: output %u frames (and input %u, the block the engine waits for)\n",
-               delay, (unsigned)info.out_latency_frames, (unsigned)info.in_latency_frames[0]);
+               delay, (unsigned)info.out_latency_frames[0], (unsigned)info.in_latency_frames[0]);
         if (tone < 6.0 * noise) {
             SKIP("the inputs do not hear the outputs well enough (nothing connects them, or the "
                  "room is too loud)");
@@ -622,7 +622,7 @@ BM_TEST(hw_round_trip)
             /* what goes out comes back after the output latency and a
              * little more (converters, a few centimetres of air); the
              * delay is known modulo 1024 only */
-            double more = fmod(delay - (double)info.out_latency_frames, 1024.0);
+            double more = fmod(delay - (double)info.out_latency_frames[0], 1024.0);
             if (more < 0.0) more += 1024.0;
             if (more > 1008.0) more -= 1024.0;
             printf("   round trip: %.1f frames (%.1f ms) beyond the reported output latency\n", more,

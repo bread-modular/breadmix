@@ -223,12 +223,12 @@ static int bus_configure(cmd *k, uint32_t id, bool *asked)
     return rc;
 }
 
-/* master.set: its further outputs, besides the two of the settings. */
+/* master.set: where the master plays (up to BM_STRIP_OUTPUTS direct outs). */
 static int cmd_master_set(cmd *k)
 {
     bm_output_ref outs[BM_STRIP_OUTPUTS];
     int n = -1;
-    int rc = get_outputs(k, outs, BM_STRIP_OUTPUTS - 1, &n);
+    int rc = get_outputs(k, outs, BM_STRIP_OUTPUTS, &n);
     if (rc != BM_OK) return rc;
     if (n < 0) return explain(k, CMD_BAD_REQUEST, "\"outputs\" is missing");
     for (int i = 0; i < n; i++)
@@ -613,15 +613,30 @@ static int cmd_devices_get(cmd *k)
 
 static int get_device(cmd *k, const bm_json *v, bm_device_model *d)
 {
-    int64_t n = 0;
+    int64_t nin = 0, nout = 0;
+    const char *name = NULL;
     memset(d, 0, sizeof *d);
     if (bm_json_typeof(v) != BM_JSON_OBJECT)
         return explain(k, CMD_BAD_REQUEST, "a device must be an object");
     int rc = get_device_id(k, v, d->id);
+    if (rc == BM_OK && bm_json_get(v, "name")) {
+        rc = get_str(k, v, "name", &name);
+        if (rc == BM_OK && name) bm_utf8_copy(d->name, name, sizeof d->name);
+    }
     if (rc == BM_OK && bm_json_get(v, "in_channels"))
-        rc = get_int(k, v, "in_channels", 0, BM_MAX_INPUTS, &n);
-    d->in_channels = (uint16_t)n;
+        rc = get_int(k, v, "in_channels", 0, BM_MAX_INPUTS, &nin);
+    if (rc == BM_OK && bm_json_get(v, "out_channels"))
+        rc = get_int(k, v, "out_channels", 0, BM_MAX_OUTPUTS, &nout);
+    d->in_channels = (uint16_t)nin;
+    d->out_channels = (uint16_t)nout;
     return rc;
+}
+
+static bool settings_has_device(const bm_settings *set, const char *id)
+{
+    for (uint32_t i = 0; i < set->n_devices; i++)
+        if (strcmp(set->devices[i].id, id) == 0) return true;
+    return false;
 }
 
 static int cmd_engine_set(cmd *k)
@@ -641,32 +656,92 @@ static int cmd_engine_set(cmd *k)
     if (rc == BM_OK && bm_json_get(msg, "block_frames") &&
         (rc = get_int(k, msg, "block_frames", 1, BM_MAX_BLOCK, &n)) == BM_OK)
         set.block_frames = (uint32_t)n;
-    if (rc == BM_OK && (v = bm_json_get(msg, "master")) != NULL) rc = get_device(k, v, &set.master);
 
-    if (rc == BM_OK && (v = bm_json_get(msg, "extra")) != NULL) {
+    const bool has_devices = bm_json_get(msg, "devices") != NULL;
+    const bool has_cm = bm_json_get(msg, "clock_master") != NULL;
+    if (rc == BM_OK && has_devices) {
+        v = bm_json_get(msg, "devices");
         if (bm_json_typeof(v) != BM_JSON_ARRAY)
-            return explain(k, CMD_BAD_REQUEST, "\"extra\" must be an array");
-        if (bm_json_len(v) > BM_ARRAY_LEN(set.extra))
-            return explain(k, BM_ERR_INVALID, "at most %d extra devices", BM_MAX_DEVICES - 1);
-        memset(set.extra, 0, sizeof set.extra);
-        set.n_extra = (uint32_t)bm_json_len(v);
-        for (uint32_t i = 0; rc == BM_OK && i < set.n_extra; i++)
-            rc = get_device(k, bm_json_at(v, i), &set.extra[i]);
+            return explain(k, CMD_BAD_REQUEST, "\"devices\" must be an array");
+        if (bm_json_len(v) > BM_ARRAY_LEN(set.devices))
+            return explain(k, BM_ERR_INVALID, "at most %d audio devices", BM_MAX_DEVICES);
+        memset(set.devices, 0, sizeof set.devices);
+        set.n_devices = 0;
+        for (size_t i = 0; rc == BM_OK && i < bm_json_len(v); i++) {
+            bm_device_model d;
+            rc = get_device(k, bm_json_at(v, i), &d);
+            if (rc != BM_OK) break;
+            if (!d.id[0]) { rc = explain(k, BM_ERR_INVALID, "an audio device needs an id"); break; }
+            if (settings_has_device(&set, d.id)) {
+                rc = explain(k, BM_ERR_INVALID, "duplicate audio device \"%s\"", d.id);
+                break;
+            }
+            /* Preserve cached display name if client omitted it. */
+            if (!d.name[0]) {
+                for (uint32_t old = 0; old < k->s->model->settings.n_devices; old++)
+                    if (strcmp(k->s->model->settings.devices[old].id, d.id) == 0)
+                        bm_strlcpy(d.name, k->s->model->settings.devices[old].name, sizeof d.name);
+            }
+            set.devices[set.n_devices++] = d;
+        }
+        if (rc == BM_OK && !has_cm) {
+            if (set.n_devices == 0) set.clock_master[0] = '\0';
+            else if (!set.clock_master[0] || !settings_has_device(&set, set.clock_master))
+                bm_strlcpy(set.clock_master, set.devices[0].id, sizeof set.clock_master);
+        }
+    } else if (rc == BM_OK && (bm_json_get(msg, "master") || bm_json_get(msg, "extra"))) {
+        /* Legacy payload compatibility: { master, extra } -> devices[] + clock_master. */
+        bm_device_model master;
+        memset(&master, 0, sizeof master);
+        if (set.n_devices > 0) master = set.devices[0];
+        if ((v = bm_json_get(msg, "master")) != NULL) rc = get_device(k, v, &master);
+        bm_device_model extra[BM_MAX_DEVICES - 1];
+        memset(extra, 0, sizeof extra);
+        uint32_t n_extra = 0;
+        if (rc == BM_OK) {
+            if ((v = bm_json_get(msg, "extra")) != NULL) {
+                if (bm_json_typeof(v) != BM_JSON_ARRAY)
+                    return explain(k, CMD_BAD_REQUEST, "\"extra\" must be an array");
+                if (bm_json_len(v) > BM_ARRAY_LEN(extra))
+                    return explain(k, BM_ERR_INVALID, "at most %d extra devices", BM_MAX_DEVICES - 1);
+                n_extra = (uint32_t)bm_json_len(v);
+                for (uint32_t i = 0; rc == BM_OK && i < n_extra; i++)
+                    rc = get_device(k, bm_json_at(v, i), &extra[i]);
+            } else if (set.n_devices > 1) {
+                n_extra = set.n_devices - 1;
+                for (uint32_t i = 0; i < n_extra; i++) extra[i] = set.devices[i + 1];
+            }
+        }
+        if (rc == BM_OK && master.id[0] == '\0' && n_extra > 0)
+            return explain(k, BM_ERR_INVALID, "choose a clock master before adding extra devices");
+        if (rc == BM_OK) {
+            memset(set.devices, 0, sizeof set.devices);
+            set.n_devices = 0;
+            set.clock_master[0] = '\0';
+            if (master.id[0]) {
+                set.devices[set.n_devices++] = master;
+                bm_strlcpy(set.clock_master, master.id, sizeof set.clock_master);
+            }
+            for (uint32_t i = 0; i < n_extra; i++) {
+                if (!extra[i].id[0]) return explain(k, BM_ERR_INVALID, "an audio device needs an id");
+                if (settings_has_device(&set, extra[i].id))
+                    return explain(k, BM_ERR_INVALID, "duplicate audio device \"%s\"", extra[i].id);
+                set.devices[set.n_devices++] = extra[i];
+            }
+        }
     }
-    if (rc == BM_OK && (v = bm_json_get(msg, "out")) != NULL) {
-        int64_t l, r;
-        if (bm_json_typeof(v) != BM_JSON_ARRAY || bm_json_len(v) != 2 ||
-            !bm_json_int(bm_json_at(v, 0), INT64_MIN, INT64_MAX, &l) ||
-            !bm_json_int(bm_json_at(v, 1), INT64_MIN, INT64_MAX, &r))
-            return explain(k, CMD_BAD_REQUEST, "\"out\" must be two channel numbers");
-        if (l < 0 || r < 0 || l >= BM_MAX_OUTPUTS || r >= BM_MAX_OUTPUTS)
-            return explain(k, BM_ERR_INVALID, "\"out\" is out of range");
-        set.out_left = (uint16_t)l;
-        set.out_right = (uint16_t)r;
+
+    if (rc == BM_OK && has_cm) {
+        const char *cm = NULL;
+        rc = get_str(k, msg, "clock_master", &cm);
+        if (rc == BM_OK) {
+            if (!bm_strlcpy(set.clock_master, cm, sizeof set.clock_master))
+                rc = explain(k, BM_ERR_INVALID, "the device id is too long");
+            else if (set.clock_master[0] && !settings_has_device(&set, set.clock_master))
+                rc = explain(k, BM_ERR_INVALID, "\"clock_master\" must be one of the added devices");
+        }
     }
     if (rc != BM_OK) return rc;
-    if (set.master.id[0] == '\0' && set.n_extra > 0)
-        return explain(k, BM_ERR_INVALID, "choose a clock master before adding input cards");
     return explain_device(k, explain_state(k, bm_app_set_settings(k->s->app, &set), false, false));
 }
 

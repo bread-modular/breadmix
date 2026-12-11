@@ -62,7 +62,9 @@ static bool bfix_open(bfix *f, bool session, bool engine)
     f->model = malloc(sizeof *f->model);
     if (!f->app || !f->model) return false;
     bm_app_get_model(f->app, f->model);
-    bm_strlcpy(f->model->settings.master.id, "dummy:0", sizeof f->model->settings.master.id);
+    f->model->settings.n_devices = 1;
+    bm_strlcpy(f->model->settings.devices[0].id, "dummy:0", sizeof f->model->settings.devices[0].id);
+    bm_strlcpy(f->model->settings.clock_master, "dummy:0", sizeof f->model->settings.clock_master);
     if (bm_app_set_settings(f->app, &f->model->settings) != BM_OK) return false;
     bm_app_set_fx_factory(f->app, ti_create, &f->c);
     if (session && bm_app_session_new(f->app, "s", RATE, 24) != BM_OK) return false;
@@ -461,11 +463,12 @@ BM_TEST(the_master_plays_on_its_further_outputs)
 {
     bfix f;
     BM_REQUIRE(bfix_open(&f, true, false));
-    bm_output_ref outs[BM_STRIP_OUTPUTS];
-    outs[0] = lr("dummy:0", 2, 3);
-    outs[1] = lr("dummy:0", 5, 4);
+    bm_output_ref outs[BM_STRIP_OUTPUTS + 1];
+    outs[0] = lr("dummy:0", 0, 1);
+    outs[1] = lr("dummy:0", 2, 3);
+    outs[2] = lr("dummy:0", 5, 4);
     /* set while the engine is stopped: there when it starts */
-    BM_REQUIRE(bm_app_master_set_outputs(f.app, outs, 1) == BM_OK);
+    BM_REQUIRE(bm_app_master_set_outputs(f.app, outs, 2) == BM_OK);
     BM_REQUIRE(bm_app_engine_start(f.app) == BM_OK);
     BM_REQUIRE(set_param(&f, BM_STRIP_TRACK, f.track, BM_PARAM_PAN, 0, -1.0f) == BM_OK);
     BM_CHECK(heard(&f, 12, 0, 1.0f) < 1e-6);
@@ -473,11 +476,11 @@ BM_TEST(the_master_plays_on_its_further_outputs)
     BM_CHECK(heard(&f, 1, 1, 0.0f) < 1e-9);
     BM_CHECK(heard(&f, 1, 3, 0.0f) < 1e-9);
 
-    /* a second one, its sides crossed; the master's fader is in all */
-    BM_REQUIRE(bm_app_master_set_outputs(f.app, outs, 2) == BM_OK);
+    /* a third one, its sides crossed; the master's fader is in all */
+    BM_REQUIRE(bm_app_master_set_outputs(f.app, outs, 3) == BM_OK);
     bm_app_get_model(f.app, f.model);
-    BM_CHECK_EQ_U(f.model->master.n_outputs, 2);
-    BM_CHECK_EQ_U(f.model->master.outputs[1].left, 5);
+    BM_CHECK_EQ_U(f.model->master.n_outputs, 3);
+    BM_CHECK_EQ_U(f.model->master.outputs[2].left, 5);
     BM_REQUIRE(set_param(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, -6.0206f) == BM_OK);
     BM_CHECK(heard(&f, 12, 5, 0.5f) < 1e-5);
     BM_CHECK(heard(&f, 1, 2, 0.5f) < 1e-5);
@@ -486,8 +489,9 @@ BM_TEST(the_master_plays_on_its_further_outputs)
     BM_REQUIRE(set_param(&f, BM_STRIP_MASTER, 0, BM_PARAM_GAIN, 0, 0.0f) == BM_OK);
     heard(&f, 12, 0, 1.0f);
 
-    /* the first goes: the other and the master's own do not move */
-    BM_REQUIRE(bm_app_master_set_outputs(f.app, &outs[1], 1) == BM_OK);
+    /* the second goes: the first and third do not move */
+    bm_output_ref keep2[2] = { outs[0], outs[2] };
+    BM_REQUIRE(bm_app_master_set_outputs(f.app, keep2, 2) == BM_OK);
     for (int i = 0; i < 8; i++) {
         BM_CHECK(heard(&f, 1, 5, 1.0f) < 1e-6);
         BM_CHECK(heard(&f, 0, 0, 1.0f) < 1e-6);
@@ -503,25 +507,28 @@ BM_TEST(the_master_plays_on_its_further_outputs)
     /* undo, redo */
     BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);     /* the bus on the master */
     BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);     /* the bus on its direct out */
-    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);     /* one output */
+    BM_REQUIRE(bm_app_session_step(f.app, false) == BM_OK);     /* two outputs -> back to three */
     bm_app_get_model(f.app, f.model);
-    BM_CHECK_EQ_U(f.model->master.n_outputs, 2);
+    BM_CHECK_EQ_U(f.model->master.n_outputs, 3);
     BM_CHECK(heard(&f, 12, 2, 1.0f) < 1e-6);
     BM_CHECK(heard(&f, 1, 5, 1.0f) < 1e-6);
     BM_REQUIRE(bm_app_session_step(f.app, true) == BM_OK);
     BM_CHECK(heard(&f, 12, 2, 0.0f) < 1e-9);
 
-    /* refused: no device, too many */
-    outs[0] = lr("", 0, 0);
-    BM_CHECK_EQ_I(bm_app_master_set_outputs(f.app, outs, 1), BM_ERR_INVALID);
-    for (uint32_t i = 0; i < BM_STRIP_OUTPUTS; i++) outs[i] = lr("dummy:0", (uint16_t)i, 0);
-    BM_CHECK_EQ_I(bm_app_master_set_outputs(f.app, outs, BM_STRIP_OUTPUTS), BM_ERR_FULL);
+    /* refused: no device, too many (> BM_STRIP_OUTPUTS) */
+    bm_output_ref bad[BM_STRIP_OUTPUTS + 1];
+    bad[0] = lr("", 0, 0);
+    BM_CHECK_EQ_I(bm_app_master_set_outputs(f.app, bad, 1), BM_ERR_INVALID);
+    for (uint32_t i = 0; i <= BM_STRIP_OUTPUTS; i++) bad[i] = lr("dummy:0", (uint16_t)i, 0);
+    BM_CHECK_EQ_I(bm_app_master_set_outputs(f.app, bad, BM_STRIP_OUTPUTS + 1), BM_ERR_FULL);
+    /* exactly BM_STRIP_OUTPUTS (4) is allowed */
+    BM_CHECK_EQ_I(bm_app_master_set_outputs(f.app, bad, BM_STRIP_OUTPUTS), BM_OK);
     bm_app_get_model(f.app, f.model);
-    BM_CHECK_EQ_U(f.model->master.n_outputs, 1);
-    /* none again */
+    BM_CHECK_EQ_U(f.model->master.n_outputs, BM_STRIP_OUTPUTS);
+    /* none again: master plays nowhere */
     BM_REQUIRE(bm_app_master_set_outputs(f.app, NULL, 0) == BM_OK);
     BM_CHECK(heard(&f, 12, 5, 0.0f) < 1e-9);
-    BM_CHECK(heard(&f, 1, 0, 1.0f) < 1e-6);
+    BM_CHECK(heard(&f, 1, 0, 0.0f) < 1e-9);
     bfix_close(&f);
 }
 

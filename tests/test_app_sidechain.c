@@ -47,7 +47,9 @@ static bool fixture_open(fixture *f)
     f->model = malloc(sizeof *f->model);
     if (!f->app || !f->model) return false;
     bm_app_get_model(f->app, f->model);
-    bm_strlcpy(f->model->settings.master.id, "dummy:0", sizeof f->model->settings.master.id);
+    f->model->settings.n_devices = 1;
+    bm_strlcpy(f->model->settings.devices[0].id, "dummy:0", sizeof f->model->settings.devices[0].id);
+    bm_strlcpy(f->model->settings.clock_master, "dummy:0", sizeof f->model->settings.clock_master);
     if (bm_app_set_settings(f->app, &f->model->settings) != BM_OK) return false;
     bm_input_ref k = { "dummy:0", 0 }, m = { "dummy:0", 2 }, o = { "dummy:0", 4 };
     if (bm_app_track_add(f->app, "Kick", 1, &k, &f->kick) != BM_OK) return false;

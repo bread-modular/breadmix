@@ -724,9 +724,9 @@ BM_TEST(sim_open_errors)
     cfg.master.in_channels = 3;
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_UNSUPPORTED);
     cfg.master.in_channels = 0;
-    cfg.out_channels = 5;
+    cfg.master.out_channels = 5;
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_UNSUPPORTED);
-    cfg.out_channels = 0;
+    cfg.master.out_channels = 0;
 
     /* a buffer too small for the block */
     cfg = make_cfg(&p, 256, "alsa:Small:0");
@@ -778,7 +778,7 @@ BM_TEST(sim_open_errors)
     BM_CHECK_EQ_U(info.in_latency_frames[1], realtime_here() ? 664 : 1112);
     /* the prefill: a block and 4 ms, or 12 ms where this process gets no
      * realtime priority, in whole blocks */
-    BM_CHECK_EQ_U(info.out_latency_frames, realtime_here() ? 512 : 1024);
+    BM_CHECK_EQ_U(info.out_latency_frames[0], realtime_here() ? 512 : 1024);
 
     /* while we hold them they are listed as ours, not as busy */
     bm_audio_device_info dev[8];

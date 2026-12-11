@@ -48,8 +48,8 @@ static bool setup(fixture *f)
     f->app = bm_app_create(&ac);
     if (!f->app) return false;
     bm_settings set = { .sample_rate = BM_DEFAULT_SAMPLE_RATE, .bit_depth = BM_DEFAULT_BIT_DEPTH,
-                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .master = { "dummy:0", 0 },
-                        .out_left = 0, .out_right = 1 };
+                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .n_devices = 1,
+                        .devices = { { .id = "dummy:0" } }, .clock_master = "dummy:0" };
     if (bm_app_set_settings(f->app, &set) != BM_OK) return false;
     bm_input_ref k = { "dummy:0", 0 }, m = { "dummy:0", 1 };
     if (bm_app_track_add(f->app, "Kick", 1, &k, &f->kick) != BM_OK ||

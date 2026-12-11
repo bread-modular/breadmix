@@ -183,8 +183,6 @@ static bool cycle(fake *f, unsigned n, unsigned ordinal, bool null_mic, bool inv
             *unused_zero = true;
             for (unsigned i = 0; i < n; ++i)
                 if (oc[0][i * 2 + 1] != 0) *unused_zero = false;
-            for (unsigned j = 1; j < h->p.n; ++j)
-                for (unsigned i = 0; i < n; ++i) if (oc[j][i] != 0) *unused_zero = false;
         }
     }
     bool had_handle = h != NULL;
@@ -218,7 +216,7 @@ static bool wait_state(bm_audio_backend *b, unsigned mask, unsigned min_frames)
 
 static bm_audio_config config(fake *f, observed *o)
 {
-    bm_audio_config c = { .block_frames = BLOCK, .out_channels = 1,
+    bm_audio_config c = { .block_frames = BLOCK, .master = { .out_channels = 1 },
                           .n_extra = 2, .process = process, .user = o };
     memcpy(c.extra[0].id, f->card[A].info.id, BM_ID_LEN);
     c.extra[0].in_channels = 1;
@@ -252,7 +250,7 @@ BM_TEST(identities_formats_and_config)
     f.card[MIC].nominal_rate = 44100;
     BM_CHECK_EQ_I(b->vt->enumerate(b, d, 2), 5);
     BM_CHECK_EQ_U(d[0].n_rates, 0);
-    observed o = {.ni = 4, .no = 1};
+    observed o = {.ni = 4, .no = 2};
     bm_audio_config c = config(&f, &o);
     bm_audio_stream_info s;
     BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_ERR_UNSUPPORTED);
@@ -266,9 +264,9 @@ BM_TEST(identities_formats_and_config)
     BM_CHECK_EQ_U(f.opens, 0);
     BM_CHECK_EQ_U(f.auth_calls, 0);
     f.card[B].nominal_rate = 48000;
-    c.out_channels = 3;
+    c.master.out_channels = 3;
     BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_ERR_UNSUPPORTED);
-    c.out_channels = 1;
+    c.master.out_channels = 1;
     f.card[A].info.flags = BM_AUDIO_DEV_BUSY;
     BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_ERR_BUSY);
     f.card[A].info.flags = 0;
@@ -280,8 +278,14 @@ BM_TEST(identities_formats_and_config)
     f.card[SPEAK].object = 20;
     BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_OK);
     BM_CHECK_STR(s.device_ids[0], d[0].id);
+    BM_CHECK_EQ_U(s.n_out, 2);
+    BM_CHECK_EQ_U(s.out_map[0].device, 0);
+    BM_CHECK_EQ_U(s.out_map[0].channel, 0);
+    BM_CHECK_EQ_U(s.out_map[1].device, 1);
+    BM_CHECK_EQ_U(s.out_map[1].channel, 0);
     BM_CHECK_EQ_U(s.in_latency_frames[0], 100 + BLOCK);
-    BM_CHECK_EQ_U(s.out_latency_frames, 150 + BLOCK);
+    BM_CHECK_EQ_U(s.out_latency_frames[0], 150 + BLOCK);
+    BM_CHECK_EQ_U(s.out_latency_frames[1], 150 + BLOCK);
     BM_CHECK_EQ_U(atomic_load(&o.calls), 0);
     f.reject_start = true;
     BM_CHECK_EQ_I(b->vt->start(b), BM_ERR_BUSY);
@@ -308,7 +312,7 @@ BM_TEST(fixed_blocks_duplex_and_xrun)
 {
     fake f = {0}; setup(&f);
     f.card[SPEAK].info.in_channels = 1; /* must not leak into the default mic lanes */
-    observed o = {.ni = 4, .no = 1};
+    observed o = {.ni = 4, .no = 2};
     bm_audio_backend *b = ca_create_with_driver(&driver, &f);
     BM_REQUIRE(b);
     bm_audio_config c = config(&f, &o);
@@ -316,6 +320,7 @@ BM_TEST(fixed_blocks_duplex_and_xrun)
     BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_OK);
     BM_CHECK_EQ_U(s.n_devices, 3);
     BM_CHECK_EQ_U(s.n_in, 4);
+    BM_CHECK_EQ_U(s.n_out, 2);
     BM_CHECK_EQ_U(s.in_map[0].device, 0);
     BM_CHECK_EQ_U(s.in_map[1].channel, 1);
     BM_CHECK_EQ_U(s.in_map[2].device, 1);
@@ -366,7 +371,7 @@ BM_TEST(fixed_blocks_duplex_and_xrun)
 BM_TEST(loss_silence_channel_stability_and_replug)
 {
     fake f = {0}; setup(&f);
-    observed o = {.ni = 4, .no = 1};
+    observed o = {.ni = 4, .no = 2};
     bm_audio_backend *b = ca_create_with_driver(&driver, &f);
     BM_REQUIRE(b);
     bm_audio_config c = config(&f, &o);
@@ -410,7 +415,7 @@ BM_TEST(loss_silence_channel_stability_and_replug)
 BM_TEST(malformed_packet_recovers)
 {
     fake f = {0}; setup(&f);
-    observed o = {.ni = 4, .no = 1};
+    observed o = {.ni = 4, .no = 2};
     bm_audio_backend *b = ca_create_with_driver(&driver, &f);
     BM_REQUIRE(b);
     bm_audio_config c = config(&f, &o);
@@ -442,7 +447,7 @@ BM_TEST(repeated_start_without_io_and_format_change)
 {
     fake f = {0}; setup(&f);
     f.card[SPEAK].period_frames = BLOCK;
-    observed o = {.ni = 4, .no = 1};
+    observed o = {.ni = 4, .no = 2};
     bm_audio_backend *b = ca_create_with_driver(&driver, &f);
     BM_REQUIRE(b);
     bm_audio_config c = config(&f, &o);
@@ -490,7 +495,7 @@ BM_TEST(repeated_start_without_io_and_format_change)
 BM_TEST(same_width_format_is_revalidated_before_watchdog)
 {
     fake f = {0}; setup(&f);
-    observed o = {.ni = 4, .no = 1};
+    observed o = {.ni = 4, .no = 2};
     bm_audio_backend *b = ca_create_with_driver(&driver, &f);
     BM_REQUIRE(b);
     bm_audio_config c = config(&f, &o);
@@ -525,7 +530,7 @@ BM_TEST(playback_only_does_not_authorize)
     observed o = {.ni = 0, .no = 1};
     bm_audio_backend *b = ca_create_with_driver(&driver, &f);
     BM_REQUIRE(b);
-    bm_audio_config c = {.block_frames = BLOCK, .out_channels = 1, .process = process, .user = &o};
+    bm_audio_config c = {.block_frames = BLOCK, .master = {.out_channels = 1}, .process = process, .user = &o};
     memcpy(c.master.id, f.card[SPEAK].info.id, BM_ID_LEN);
     bm_audio_stream_info s;
     BM_CHECK_EQ_I(b->vt->open(b, &c, &s), BM_OK);
@@ -541,7 +546,95 @@ BM_TEST(playback_only_does_not_authorize)
     pthread_mutex_destroy(&f.lock);
 }
 
+static void process_tagged_out(void *arg, const bm_audio_block *b)
+{
+    (void)arg;
+    for (unsigned c = 0; c < b->n_out; ++c)
+        for (unsigned f = 0; f < b->nframes; ++f)
+            b->out[c][f] = (float)(100u * (c + 1u));
+}
+
+static bool cycle_capture_outs(fake *f, double *sample_time, float dev_out[4][2])
+{
+    AudioBufferList *in = calloc(1, offsetof(AudioBufferList, mBuffers) + 4 * sizeof(AudioBuffer));
+    AudioBufferList *out = calloc(1, offsetof(AudioBufferList, mBuffers) + 4 * sizeof(AudioBuffer));
+    if (!in || !out) { free(in); free(out); return false; }
+    float ic[4][2 * BLOCK] = {{0}}, oc[4][2 * BLOCK] = {{0}};
+    for (unsigned i = 0; i < 4; ++i) dev_out[i][0] = dev_out[i][1] = 0.0f;
+    pthread_mutex_lock(&f->lock);
+    fake_io *h = f->running;
+    if (h) {
+        for (unsigned j = 0; j < h->p.n; ++j) {
+            const ca_device *d = &h->p.endpoint[j];
+            unsigned ni = d->info.in_channels, no = d->info.out_channels;
+            if (ni) in->mBuffers[in->mNumberBuffers++] = (AudioBuffer){ni, (UInt32)(BLOCK * ni * sizeof(float)), ic[j]};
+            if (no) out->mBuffers[out->mNumberBuffers++] = (AudioBuffer){no, (UInt32)(BLOCK * no * sizeof(float)), oc[j]};
+        }
+        AudioTimeStamp ts = {.mSampleTime = *sample_time, .mFlags = kAudioTimeStampSampleTimeValid};
+        *sample_time += BLOCK;
+        h->fn(h->user, in, out, &ts, &ts);
+        for (unsigned j = 0; j < h->p.n; ++j) {
+            unsigned card = h->p.endpoint[j].object % 10;
+            unsigned no = h->p.endpoint[j].info.out_channels;
+            if (no >= 1) dev_out[card][0] = oc[j][0];
+            if (no >= 2) dev_out[card][1] = oc[j][1];
+        }
+    }
+    bool had = h != NULL;
+    pthread_mutex_unlock(&f->lock);
+    free(out);
+    free(in);
+    return had;
+}
+
+BM_TEST(extra_device_outputs_and_unplug)
+{
+    fake f = {0}; setup(&f);
+    f.card[B].info.in_channels = 0;
+    f.card[B].info.out_channels = 2; /* output-only extra (like a headphone DAC) */
+    bm_audio_backend *b = ca_create_with_driver(&driver, &f);
+    BM_REQUIRE(b);
+    bm_audio_config c = {.block_frames = BLOCK, .n_extra = 2, .process = process_tagged_out};
+    memcpy(c.master.id, f.card[SPEAK].info.id, BM_ID_LEN);
+    memcpy(c.extra[0].id, f.card[A].info.id, BM_ID_LEN);
+    memcpy(c.extra[1].id, f.card[B].info.id, BM_ID_LEN);
+    bm_audio_stream_info s = {0};
+    BM_REQUIRE(b->vt->open(b, &c, &s) == BM_OK);
+    BM_CHECK_EQ_U(s.n_devices, 3);
+    BM_CHECK_EQ_U(s.n_out, 5);
+    BM_CHECK_EQ_U(s.out_map[0].device, 0); BM_CHECK_EQ_U(s.out_map[0].channel, 0);
+    BM_CHECK_EQ_U(s.out_map[1].device, 0); BM_CHECK_EQ_U(s.out_map[1].channel, 1);
+    BM_CHECK_EQ_U(s.out_map[2].device, 1); BM_CHECK_EQ_U(s.out_map[2].channel, 0);
+    BM_CHECK_EQ_U(s.out_map[3].device, 2); BM_CHECK_EQ_U(s.out_map[3].channel, 0);
+    BM_CHECK_EQ_U(s.out_map[4].device, 2); BM_CHECK_EQ_U(s.out_map[4].channel, 1);
+    BM_REQUIRE(b->vt->start(b) == BM_OK);
+    double sample_time = 0.0;
+    float got[4][2];
+    BM_CHECK(cycle_capture_outs(&f, &sample_time, got)); /* first block primes output buffer */
+    BM_CHECK(cycle_capture_outs(&f, &sample_time, got));
+    BM_CHECK_NEAR(got[SPEAK][0], 100.0f, 0.0f);
+    BM_CHECK_NEAR(got[SPEAK][1], 200.0f, 0.0f);
+    BM_CHECK_NEAR(got[A][0],     300.0f, 0.0f);
+    BM_CHECK_NEAR(got[B][0],     400.0f, 0.0f);
+    BM_CHECK_NEAR(got[B][1],     500.0f, 0.0f);
+
+    /* Unplug A: B's output channels must stay on 400 / 500 without shifting. */
+    signal_change(&f, 15u & ~(1u << A), false);
+    BM_CHECK(wait_state(b, 5, 2 * BLOCK));
+    bool ok = false;
+    for (unsigned i = 0; i < 30 && !ok; ++i) {
+        (void)cycle_capture_outs(&f, &sample_time, got);
+        ok = got[SPEAK][0] == 100.0f && got[B][0] == 400.0f && got[B][1] == 500.0f;
+        if (!ok) bm_sleep_ns(1000000);
+    }
+    BM_CHECK(ok);
+    b->vt->destroy(b);
+    BM_CHECK_EQ_U(f.opens, f.closes);
+    pthread_mutex_destroy(&f.lock);
+}
+
 BM_TEST_MAIN("coreaudio-sim", BM_CASE(identities_formats_and_config),
              BM_CASE(fixed_blocks_duplex_and_xrun), BM_CASE(loss_silence_channel_stability_and_replug),
              BM_CASE(malformed_packet_recovers), BM_CASE(repeated_start_without_io_and_format_change),
-             BM_CASE(same_width_format_is_revalidated_before_watchdog), BM_CASE(playback_only_does_not_authorize))
+             BM_CASE(same_width_format_is_revalidated_before_watchdog), BM_CASE(playback_only_does_not_authorize),
+             BM_CASE(extra_device_outputs_and_unplug))

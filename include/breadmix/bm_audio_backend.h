@@ -89,14 +89,14 @@ typedef void (*bm_audio_process_fn)(void *user, const bm_audio_block *block);
 typedef struct bm_audio_device_sel {
     char     id[BM_ID_LEN];   /* "" = the backend's default device */
     uint16_t in_channels;     /* how many inputs to open; 0 = all it has */
+    uint16_t out_channels;    /* how many outputs to open; 0 = all it has */
 } bm_audio_device_sel;
 
 typedef struct bm_audio_config {
     uint32_t sample_rate;     /* 0 = BM_DEFAULT_SAMPLE_RATE */
     uint32_t block_frames;    /* 0 = BM_DEFAULT_BLOCK_FRAMES; <= BM_MAX_BLOCK */
     bm_audio_device_sel master;
-    uint16_t out_channels;    /* master outputs to open; 0 = all it has */
-    uint32_t n_extra;         /* further input devices */
+    uint32_t n_extra;         /* further devices (inputs and / or outputs) */
     bm_audio_device_sel extra[BM_MAX_DEVICES - 1];
     bm_audio_process_fn process;
     void               *user;
@@ -116,10 +116,16 @@ typedef struct bm_audio_stream_info {
         uint8_t  device;
         uint16_t channel;
     } in_map[BM_MAX_INPUTS];
+    /* For each flat output channel: which device (index into device_ids)
+     * and which channel of that device. */
+    struct {
+        uint8_t  device;
+        uint16_t channel;
+    } out_map[BM_MAX_OUTPUTS];
     /* Frames between the converter and the callback, per device (for an
      * extra device this includes the resampler and its buffer). */
     uint32_t in_latency_frames[BM_MAX_DEVICES];
-    uint32_t out_latency_frames;
+    uint32_t out_latency_frames[BM_MAX_DEVICES];
 } bm_audio_stream_info;
 
 typedef struct bm_audio_device_stats {

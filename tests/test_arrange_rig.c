@@ -55,7 +55,9 @@ static bool daemon_open(arrange_daemon *d, const char *sessions, const char *web
     if (!m) return false;
     bm_app_get_model(d->app, m);
     d->bus = m->buses[0].id;
-    bm_strlcpy(m->settings.master.id, "dummy:0", sizeof m->settings.master.id);
+    m->settings.n_devices = 1;
+    bm_strlcpy(m->settings.devices[0].id, "dummy:0", sizeof m->settings.devices[0].id);
+    bm_strlcpy(m->settings.clock_master, "dummy:0", sizeof m->settings.clock_master);
     int src = bm_app_set_settings(d->app, &m->settings);
     free(m);
     if (src != BM_OK) return false;

@@ -186,34 +186,28 @@ try {
     await f.until(`document.querySelectorAll("#tracks .strip").length === 8`);
   });
   await step("master: output card and left/right channels from the mixer strip", async () => {
-    await shows(`document.querySelector("#master .soutput .ssub").textContent`, "1+2 Scarlett 18i20 USB", "initial master output");
-    await f.click("#master .soutput");
+    await shows(`document.querySelector("#master .outrow").textContent`, "1+2 Scarlett 18i20 USB", "initial master output");
+    await f.click("#master .outrow");
     await f.until(`document.querySelectorAll(".popover select").length === 3`, "output card, left and right selects");
-    is(await f.eval(`[...document.querySelectorAll(".popover select")[0].options].map((o) => o.value)`), ["mock:Scarlett18i20:0", "mock:UMC1820:0", "mock:PCH:0"], "every output card is offered");
+    is(await f.eval(`[...document.querySelectorAll(".popover select")[0].options].map((o) => o.value)`), ["mock:Scarlett18i20:0", "mock:UMC1820:0"], "every open output card is offered");
     await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[1].value = "2"; s[2].value = "3"; })()`);
     await f.shot(join(shots, "output-menu.png"));
     await f.click(".popover .btn.primary");
-    await f.until(`JSON.stringify(breadmix.mock.state.engine.out) === "[2,3]"`, "left and right channels updated");
-    await shows(`document.querySelector("#master .soutput .ssub").textContent`, "3+4 Scarlett 18i20 USB", "subtitle after channel change");
-    // switch to another audio card with arbitrary left and right channels
-    await f.click("#master .soutput");
+    await f.until(`JSON.stringify(breadmix.mock.state.master.outputs) === '[{"device":"mock:Scarlett18i20:0","left":2,"right":3}]'`, "left and right channels updated");
+    await shows(`document.querySelector("#master .outrow").textContent`, "3+4 Scarlett 18i20 USB", "subtitle after channel change");
+    // switch to another open audio card live with arbitrary left and right channels (clock master stays unchanged)
+    await f.click("#master .outrow");
     await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[0].value = "mock:UMC1820:0"; s[0].dispatchEvent(new Event("change")); s[1].value = "5"; s[2].value = "4"; })()`);
     await f.click(".popover .btn.primary");
-    await f.until(`breadmix.mock.state.engine.master.device === "mock:UMC1820:0" && JSON.stringify(breadmix.mock.state.engine.out) === "[5,4]"`, "switched output card and channels");
-    is(await daemon("engine.extra.map((x) => x.device)"), ["mock:Scarlett18i20:0"], "previous master kept as input");
-    await shows(`document.querySelector("#master .soutput .ssub").textContent`, "6+5 UMC1820", "subtitle after card switch");
-    // refusing a busy card keeps the current output
-    await f.click("#master .soutput");
-    await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[0].value = "mock:PCH:0"; s[0].dispatchEvent(new Event("change")); })()`);
-    await f.click(".popover .btn.primary");
-    await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("in use by another program"))`, "busy output card rejected");
-    is(await daemon("engine.master.device"), "mock:UMC1820:0", "previous output kept after error");
+    await f.until(`breadmix.mock.state.master.outputs[0].device === "mock:UMC1820:0" && breadmix.mock.state.master.outputs[0].left === 5 && breadmix.mock.state.master.outputs[0].right === 4`, "switched output card and channels");
+    is(await daemon("engine.clock_master"), "mock:Scarlett18i20:0", "clock master unchanged by live output change");
+    await shows(`document.querySelector("#master .outrow").textContent`, "6+5 UMC1820", "subtitle after card switch");
     // restore default card and 1+2 for the rest of the suite
-    await f.click("#master .soutput");
-    await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[0].value = "mock:Scarlett18i20:0"; s[0].dispatchEvent(new Event("change")); })()`);
+    await f.click("#master .outrow");
+    await f.eval(`(() => { const s = document.querySelectorAll(".popover select"); s[0].value = "mock:Scarlett18i20:0"; s[0].dispatchEvent(new Event("change")); s[1].value = "0"; s[2].value = "1"; })()`);
     await f.click(".popover .btn.primary");
-    await f.until(`breadmix.mock.state.engine.master.device === "mock:Scarlett18i20:0" && JSON.stringify(breadmix.mock.state.engine.out) === "[0,1]"`, "restored default output");
-    await shows(`document.querySelector("#master .soutput .ssub").textContent`, "1+2 Scarlett 18i20 USB", "restored subtitle");
+    await f.until(`breadmix.mock.state.master.outputs[0].device === "mock:Scarlett18i20:0" && breadmix.mock.state.master.outputs[0].left === 0 && breadmix.mock.state.master.outputs[0].right === 1`, "restored default output");
+    await shows(`document.querySelector("#master .outrow").textContent`, "1+2 Scarlett 18i20 USB", "restored subtitle");
   });
   await step("buses: adding one adds a send to every track", async () => {
     await f.click("#addBus");
@@ -256,7 +250,7 @@ try {
     await f.click(`${strip} .outrow`);
     await f.until(`!!document.querySelector(".popover.form")`, "the form");
     is(await fields(), ["Card"], "the master has no channels");
-    is(await choose("Output card", card), ["Master", "Scarlett 18i20 USB"], "the master, or the card that plays");
+    is(await choose("Output card", card), ["Master", "Scarlett 18i20 USB", "UMC1820"], "the master, or any open output card");
     is(await fields(), ["Card", "Left", "Right"], "a card: left and right, as the master has them");
     is(await f.eval(`[...document.querySelector('.popover select[aria-label="Left output"]').options].map((o) => o.text).slice(0, 2).concat(document.querySelector('.popover select[aria-label="Right output"]').options.length)`), ["Output 1", "Output 2", 20], "every output for either side");
     is(await f.eval(`["Left output", "Right output"].map((l) => document.querySelector('.popover select[aria-label="' + l + '"]').value)`), ["0", "1"], "the first free pair to begin with");
@@ -272,12 +266,12 @@ try {
     // "+": another one; the master is offered while the bus is not in it
     await f.click(`${strip} .outadd`);
     is(await f.eval(`[document.querySelector(".popover .mhead").textContent, document.querySelector(".popover .btn.primary").textContent, [...document.querySelectorAll(".popover .dbtns .btn")].map((b) => b.textContent)]`), ["Bus 1: add an output", "Add", ["Cancel", "Add"]], "the form of a new one");
-    is(await choose("Output card", ""), ["Master", "Scarlett 18i20 USB"]);
+    is(await choose("Output card", ""), ["Master", "Scarlett 18i20 USB", "UMC1820"]);
     await f.click(".popover .btn.primary");
     await f.until(`breadmix.mock.state.buses[0].outputs.length === 2`);
     await shows(`[...document.querySelectorAll("${strip} .outrow")].map((n) => [n.textContent, n.classList.contains("missing")])`, [["8+3 Scarlett 18i20 USB", false], ["Master", false]], "two lines");
     await f.click(`${strip} .outadd`);
-    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Scarlett 18i20 USB"], "the master only once");
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Scarlett 18i20 USB", "UMC1820"], "the master only once");
     is(await f.eval(`["Left output", "Right output"].map((l) => document.querySelector('.popover select[aria-label="' + l + '"]').value)`), ["0", "1"], "a pair no other line has");
     await f.click(".popover .btn.primary");
     await f.until(`breadmix.mock.state.buses[0].outputs.length === 3 && document.querySelectorAll("${strip} .outrow").length === 3`);
@@ -316,7 +310,7 @@ try {
     await f.eval(`breadmix.client.call("bus.set", { id: ${bus}, outputs: [{ device: "alsa:Gone:0", left: 0, right: 1 }, { device: "${card}", left: 30, right: 31 }] })`);
     await shows(`[...document.querySelectorAll("${strip} .outrow")].map((n) => [n.textContent, n.classList.contains("missing")])`, [["1+2 alsa:Gone:0", true], ["31+32 Scarlett 18i20 USB", true]], "outputs that are not there");
     await f.click(`${strip} .outrow:first-child`);
-    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Master", "Scarlett 18i20 USB", "alsa:Gone:0 (not available)"], "the card is still listed");
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Master", "Scarlett 18i20 USB", "UMC1820", "alsa:Gone:0 (not available)"], "the card is still listed");
     await f.key("Escape");
     await f.click(`${strip} .outrow:nth-child(2)`);
     is(await f.eval(`[...document.querySelector('.popover select[aria-label="Left output"]').options].at(-1).text`), "Output 31 (not available)", "and so is the channel");
@@ -333,37 +327,37 @@ try {
     is((await set()).at(-1), { id: bus, outputs: [master] }, "the master is the empty device");
     is(await f.eval(`!!document.querySelector(".popover")`), false, "the form is closed");
 
-    // the master: its own two first (the engine's), then further ones without a restart
+    // the master: all outputs live in master.outputs, across any open card, without a restart
     const sent = () => f.eval(`breadmix.mock.received.filter((m) => m?.op === "master.set").map(({ op, seq, ...m }) => m)`);
     is(await rows("#master"), [["1+2 Scarlett 18i20 USB", false]], "the master has the same section");
-    is(await f.eval(`document.querySelector("#master .outrow").classList.contains("soutput")`), true);
     await f.click("#master .outadd");
-    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Scarlett 18i20 USB"], "the card that plays; no master in the master");
-    is(await f.eval(`["Left output", "Right output"].map((l) => document.querySelector('.popover select[aria-label="' + l + '"]').value)`), ["0", "1"]);
+    is(await f.eval(`[...document.querySelector('.popover select[aria-label="Output card"]').options].map((o) => o.text)`), ["Scarlett 18i20 USB", "UMC1820"], "every open output card; no master in the master");
+    is(await f.eval(`["Left output", "Right output"].map((l) => document.querySelector('.popover select[aria-label="' + l + '"]').value)`), ["2", "3"]);
+    await choose("Output card", "mock:UMC1820:0");
     await choose("Left output", 9);
     await choose("Right output", 8);
     await f.click(".popover .btn.primary");
-    await f.until(`breadmix.mock.state.master.outputs.length === 1`);
-    is(await sent(), [{ outputs: [{ device: card, left: 9, right: 8 }] }], "master.set with its further outputs");
-    await shows(`[...document.querySelectorAll("#master .outrow")].map((n) => n.textContent)`, ["1+2 Scarlett 18i20 USB", "10+9 Scarlett 18i20 USB"], "its second line");
+    await f.until(`breadmix.mock.state.master.outputs.length === 2`);
+    is((await sent()).at(-1), { outputs: [{ device: card, left: 0, right: 1 }, { device: "mock:UMC1820:0", left: 9, right: 8 }] }, "master.set with both outputs");
+    await shows(`[...document.querySelectorAll("#master .outrow")].map((n) => n.textContent)`, ["1+2 Scarlett 18i20 USB", "10+9 UMC1820"], "its second line on another card");
     is(await daemon("engine.running"), true, "the engine was not restarted");
     await f.click("#master .outadd");
     await f.click(".popover .btn.primary");
     await f.until(`document.querySelectorAll("#master .outrow").length === 3`);
     await f.click("#master .outadd");
     await f.click(".popover .btn.primary");
-    await f.until(`breadmix.mock.state.master.outputs.length === 3`);
-    await shows(`document.querySelector("#master .outadd").hidden`, true, "four lines with its own");
+    await f.until(`breadmix.mock.state.master.outputs.length === 4`);
+    await shows(`document.querySelector("#master .outadd").hidden`, true, "four lines total");
     await sleep(300);
     await f.shot(join(shots, "master-outputs.png"));
-    // the first line is the engine's: no Remove there
+    // any line on the master can be edited or removed
     await f.click("#master .outrow:first-child");
-    is(await f.eval(`[document.querySelector(".popover .mhead").textContent, [...document.querySelectorAll(".popover .dbtns .btn")].map((b) => b.textContent)]`), ["Master: output", ["Cancel", "Set"]], "its own two are the settings'");
+    is(await f.eval(`[document.querySelector(".popover .mhead").textContent, [...document.querySelectorAll(".popover .dbtns .btn")].map((b) => b.textContent)]`), ["Master: output", ["Remove", "Cancel", "Set"]], "every output line is editable and removable");
     await f.key("Escape");
-    for (let n = 2; n >= 0; n--) {
+    for (let n = 3; n >= 1; n--) {
       await f.click("#master .outrow:nth-child(2)");
       await f.click(".popover .dbtns .btn:first-child");
-      await f.until(`breadmix.mock.state.master.outputs.length === ${n} && document.querySelectorAll("#master .outrow").length === ${n + 1}`);
+      await f.until(`breadmix.mock.state.master.outputs.length === ${n} && document.querySelectorAll("#master .outrow").length === ${n}`);
     }
     is(await rows("#master"), [["1+2 Scarlett 18i20 USB", false]], "as it was");
   });
@@ -844,16 +838,23 @@ try {
     await f.click('.tab[data-tab="audio"]');
     await sleep(150);
     await f.shot(join(shots, "audio-panel.png"));
-    is(await f.eval(`[...document.querySelectorAll(".devcard")].map((c) => c.querySelector(".seg .sel").textContent)`), ["Clock master", "Input", "Off"], "roles");
-    await f.click(".devcard:nth-child(2) .seg button:nth-child(3)");
+    is(await f.eval(`[...document.querySelectorAll("#cardList .devcard")].map((c) => [c.querySelector(".devname").textContent, c.querySelector(".devstat").textContent, c.querySelector(".devacts button").textContent])`), [
+      ["Scarlett 18i20 USB", "Active", "Clock master"],
+      ["UMC1820", "Active", "Set clock master"],
+    ], "added interfaces with status and clock master");
+    is(await f.eval(`[...document.querySelector("#cardAdd select").options].map((o) => o.value)`), ["mock:PCH:0"], "unadded interface offered in Add dropdown");
+    await f.click("#cardList .devcard:nth-child(2) .devacts button:first-child");
     await f.eval(`(() => { const s = document.querySelectorAll("#aFormat select"); s[0].value = "96000"; s[0].dispatchEvent(new Event("change")); s[2].value = "128"; s[2].dispatchEvent(new Event("change")); })()`);
     ok(await f.eval(`!document.getElementById("aDirty").hidden`), "marked as not applied");
     await f.eval(`document.getElementById("aApply").click()`);
     await f.until("breadmix.mock.state.engine.sample_rate === 96000");
-    is(await daemon("engine.master.device"), "mock:UMC1820:0", "clock master");
-    is(await daemon("engine.extra.map((x) => x.device)"), ["mock:Scarlett18i20:0"], "the old master goes on as an input");
+    is(await daemon("engine.clock_master"), "mock:UMC1820:0", "clock master");
+    is(await daemon("engine.devices.map((x) => x.device)"), ["mock:Scarlett18i20:0", "mock:UMC1820:0"], "both interfaces remain active");
     await f.until(`document.getElementById("aDirty").hidden`);
-    await f.eval(`document.querySelector(".devcard:nth-child(3) .seg button:nth-child(2)").click()`);
+    // removing both active cards and adding only the busy card causes Apply to fail and keep the draft
+    await f.eval(`document.querySelector("#cardAdd button").click()`);
+    await f.eval(`document.querySelector("#cardList .devcard:nth-child(1) .devrem").click()`);
+    await f.eval(`document.querySelector("#cardList .devcard:nth-child(1) .devrem").click()`);
     await f.eval(`document.getElementById("aApply").click()`);
     await f.until(`[...document.querySelectorAll(".toast.error")].some((t) => t.textContent.includes("in use by another program"))`, "busy device");
     ok(await f.eval(`!document.getElementById("aDirty").hidden`), "draft kept");
@@ -907,9 +908,9 @@ try {
     await f.until(`!breadmix.store.state.session.open && document.getElementById("sessionName").textContent === "No session open"`);
     await f.until(`document.querySelectorAll("#tracks .strip").length === 0 && document.querySelectorAll("#buses .strip").length === 2`, "the default mixer");
     is(await f.eval(`[breadmix.store.state.tracks.length, breadmix.store.state.buses.map((b) => b.name), breadmix.store.state.master.gain]`), [0, ["Bus 1", "Bus 2"], 0], "no tracks, the default buses");
-    is(await f.eval(`[breadmix.store.state.engine.running, breadmix.store.state.engine.master.device, breadmix.store.state.engine.extra.length, breadmix.store.state.engine.inputs.length]`), [true, "", 0, 0], "closing a session clears audio cards while keeping engine running");
+    is(await f.eval(`[breadmix.store.state.engine.running, breadmix.store.state.engine.clock_master, breadmix.store.state.engine.devices.length, breadmix.store.state.engine.inputs.length]`), [true, "", 0, 0], "closing a session clears audio cards while keeping engine running");
     await f.click('.tab[data-tab="audio"]');
-    is(await f.eval(`[...document.querySelectorAll(".devcard")].map((c) => c.querySelector(".seg .sel").textContent)`), ["Off", "Off", "Off"], "no audio card selected when no session is open");
+    is(await f.eval(`document.querySelectorAll("#cardList .devcard").length`), 0, "no audio card selected when no session is open");
     await f.click('.tab[data-tab="session"]');
   });
   await step("sessions folder: chosen on the daemon's disk, used by New and Open", async () => {

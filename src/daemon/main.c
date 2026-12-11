@@ -353,15 +353,26 @@ int main(int argc, char **argv)
                          : (dev[i].flags & BM_AUDIO_DEV_DEFAULT) != 0)
                 used[n_used++] = &dev[i];
         if (n_used == 0 && !o.device) used[n_used++] = &dev[0];
-        if (o.device) bm_strlcpy(settings.master.id, o.device, sizeof settings.master.id);
-        else if (n_used > 0) bm_strlcpy(settings.master.id, used[0]->id, sizeof settings.master.id);
-        settings.n_extra = o.n_extra;
-        for (unsigned k = 0; k < o.n_extra; k++) {
-            memset(&settings.extra[k], 0, sizeof settings.extra[k]);
-            bm_strlcpy(settings.extra[k].id, o.extra[k], sizeof settings.extra[k].id);
+        settings.n_devices = 0;
+        memset(settings.devices, 0, sizeof settings.devices);
+        settings.clock_master[0] = '\0';
+        const char *master_id = o.device ? o.device : (n_used > 0 ? used[0]->id : NULL);
+        if (master_id) {
+            bm_strlcpy(settings.devices[0].id, master_id, sizeof settings.devices[0].id);
+            if (n_used > 0) bm_strlcpy(settings.devices[0].name, used[0]->name, sizeof settings.devices[0].name);
+            bm_strlcpy(settings.clock_master, master_id, sizeof settings.clock_master);
+            settings.n_devices = 1;
+        }
+        for (unsigned k = 0; k < o.n_extra && settings.n_devices < BM_MAX_DEVICES; k++) {
+            bm_device_model *dm = &settings.devices[settings.n_devices++];
+            memset(dm, 0, sizeof *dm);
+            bm_strlcpy(dm->id, o.extra[k], sizeof dm->id);
             for (int i = 0; i < n_dev; i++)
-                if (!strcmp(dev[i].id, o.extra[k]) && n_used < BM_MAX_DEVICES)
-                    used[n_used++] = &dev[i];
+                if (!strcmp(dev[i].id, o.extra[k])) {
+                    bm_strlcpy(dm->name, dev[i].name, sizeof dm->name);
+                    if (n_used < BM_MAX_DEVICES) used[n_used++] = &dev[i];
+                    break;
+                }
         }
         for (unsigned k = 0; k < n_used; k++) total_in += used[k]->in_channels;
     }

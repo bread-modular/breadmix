@@ -38,8 +38,8 @@ static bool setup(fixture *f)
     f->app = bm_app_create(&ac);
     if (!f->app) return false;
     bm_settings set = { .sample_rate = BM_DEFAULT_SAMPLE_RATE, .bit_depth = BM_DEFAULT_BIT_DEPTH,
-                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .master = { "dummy:0", 0 },
-                        .out_left = 0, .out_right = 1 };
+                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .n_devices = 1,
+                        .devices = { { .id = "dummy:0" } }, .clock_master = "dummy:0" };
     if (bm_app_set_settings(f->app, &set) != BM_OK) return false;
     if (bm_app_engine_start(f->app) != BM_OK) return false;
     bm_server_config sc;
@@ -251,11 +251,12 @@ BM_TEST(output_lists_roles_and_the_masters_outputs_over_the_websocket)
     BM_REQUIRE(st != NULL);
     const double bus1 = tc_num(st, "buses.0.id"), bus2 = tc_num(st, "buses.1.id");
     /* a fresh bus: a send bus with one output, the master; the master has
-     * no further output */
+     * its auto-populated default output on dummy:0 */
     BM_CHECK_STR(tc_str(st, "buses.0.role"), "return");
     BM_CHECK_EQ_U(bm_json_len(tc_path(st, "buses.0.outputs")), 1);
     BM_CHECK(bm_json_typeof(tc_path(st, "master.outputs")) == BM_JSON_ARRAY);
-    BM_CHECK_EQ_U(bm_json_len(tc_path(st, "master.outputs")), 0);
+    BM_CHECK_EQ_U(bm_json_len(tc_path(st, "master.outputs")), 1);
+    BM_CHECK_STR(tc_str(st, "master.outputs.0.device"), "dummy:0");
     BM_CHECK_EQ_U(bm_json_len(bm_json_get(track0(st), "sends")), 2);
     bm_json_free(st);
 
@@ -334,7 +335,7 @@ BM_TEST(output_lists_roles_and_the_masters_outputs_over_the_websocket)
     BM_CHECK_EQ_U(bm_json_len(bm_json_get(track0(st), "sends")), 2);
     bm_json_free(st);
 
-    /* The master's further outputs. */
+    /* The master's outputs (live, no engine restart). */
     st = state_after(a, "{\"op\":\"master.set\",\"outputs\":[{\"device\":\"dummy:0\",\"left\":2,\"right\":3},"
                         "{\"device\":\"dummy:0\",\"left\":5,\"right\":5}]");
     BM_REQUIRE(st != NULL);
@@ -342,7 +343,6 @@ BM_TEST(output_lists_roles_and_the_masters_outputs_over_the_websocket)
     BM_CHECK_STR(tc_str(st, "master.outputs.0.device"), "dummy:0");
     BM_CHECK_EQ_I((int)tc_num(st, "master.outputs.0.left"), 2);
     BM_CHECK_EQ_I((int)tc_num(st, "master.outputs.1.right"), 5);
-    BM_CHECK_EQ_I((int)tc_num(st, "engine.out.0"), 0);                    /* its own two stay */
     BM_CHECK(bm_json_bool(tc_path(st, "engine.running"), false));          /* no restart */
     bm_json_free(st);
     st = tc_wait(b, "state", 2000);
@@ -384,7 +384,7 @@ BM_TEST(output_lists_roles_and_the_masters_outputs_over_the_websocket)
         { "\"outputs\":[null]", "invalid" }, { "\"outputs\":[{\"device\":\"\"}]", "invalid" },
         { "\"outputs\":[{\"device\":\"dummy:0\"}]", "bad_request" },
         { "\"outputs\":[{\"device\":\"dummy:0\",\"channel\":0},{\"device\":\"dummy:0\",\"channel\":0},"
-          "{\"device\":\"dummy:0\",\"channel\":0},{\"device\":\"dummy:0\",\"channel\":0}]", "full" },
+          "{\"device\":\"dummy:0\",\"channel\":0},{\"device\":\"dummy:0\",\"channel\":0},{\"device\":\"dummy:0\",\"channel\":0}]", "full" },
     };
     for (size_t i = 0; i < BM_ARRAY_LEN(bad_master); i++) {
         snprintf(msg, sizeof msg, "{\"op\":\"master.set\",%s", bad_master[i][0]);

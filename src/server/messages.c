@@ -74,6 +74,7 @@ void bm_msg_hello(bm_server *s, const bm_conn *c)
     key_int(o, "buses", BM_MAX_BUSES);
     key_int(o, "inserts", BM_MAX_INSERTS);
     key_int(o, "outputs", BM_STRIP_OUTPUTS);
+    key_int(o, "devices", BM_MAX_DEVICES);
     key_float(o, "gain_min_db", BM_GAIN_MIN_DB);
     key_float(o, "gain_max_db", BM_GAIN_MAX_DB);
     key_float(o, "fader_taper", BM_FADER_TAPER);
@@ -169,12 +170,36 @@ void bm_msg_session_history(bm_server *s)
     bm_json_end_object(o);
 }
 
+static const char *device_status_name(uint8_t st)
+{
+    switch (st) {
+    case BM_DEV_ACTIVE:        return "active";
+    case BM_DEV_OFFLINE:       return "offline";
+    case BM_DEV_BUSY:          return "busy";
+    case BM_DEV_RATE_MISMATCH: return "rate_mismatch";
+    case BM_DEV_UNSUPPORTED:   return "unsupported";
+    default:                   return "stopped";
+    }
+}
+
+static const char *device_role_name(uint8_t role)
+{
+    switch (role) {
+    case BM_DEV_ROLE_MASTER:          return "master";
+    case BM_DEV_ROLE_FALLBACK_MASTER: return "fallback_master";
+    case BM_DEV_ROLE_EXTRA:           return "extra";
+    default:                          return "none";
+    }
+}
+
 void bm_msg_state(bm_server *s)
 {
     /* The stream first: a restart in between raises the revision, and its
      * event brings another `state`. */
     bm_audio_stream_info info;
+    bm_app_engine_state es;
     bm_app_get_stream_info(s->app, &info);
+    bm_app_get_engine_state(s->app, &es);
     const bool running = bm_app_engine_running(s->app);
     if (!running) memset(&info, 0, sizeof info);
     bm_app_get_model(s->app, s->model);
@@ -207,16 +232,29 @@ void bm_msg_state(bm_server *s)
     key_uint(o, "sample_rate", set->sample_rate);
     key_uint(o, "bit_depth", set->bit_depth);
     key_uint(o, "block_frames", set->block_frames);
-    bm_json_key(o, "master");
-    bm_json_put_device(o, &set->master);
-    bm_json_key(o, "extra");
+    key_str(o, "clock_master", set->clock_master);
+    key_str(o, "active_clock_master", running ? es.active_clock_master : "");
+    key_bool(o, "reconnect_pending", running && es.reconnect_pending);
+    bm_json_key(o, "devices");
     bm_json_begin_array(o);
-    for (uint32_t i = 0; i < set->n_extra; i++) bm_json_put_device(o, &set->extra[i]);
-    bm_json_end_array(o);
-    bm_json_key(o, "out");
-    bm_json_begin_array(o);
-    bm_json_put_uint(o, set->out_left);
-    bm_json_put_uint(o, set->out_right);
+    for (uint32_t i = 0; i < set->n_devices && i < BM_MAX_DEVICES; i++) {
+        const bm_device_model *dm = &set->devices[i];
+        const bm_app_device_state *ds = (i < es.n_devices && strcmp(es.devices[i].id, dm->id) == 0)
+                                      ? &es.devices[i] : NULL;
+        const char *name = (ds && ds->name[0]) ? ds->name : (dm->name[0] ? dm->name : dm->id);
+        bm_json_begin_object(o);
+        key_str(o, "device", dm->id);
+        key_str(o, "name", name);
+        key_uint(o, "in_channels", dm->in_channels);
+        key_uint(o, "out_channels", dm->out_channels);
+        key_str(o, "status", running && ds ? device_status_name(ds->status) : "stopped");
+        key_str(o, "role", running && ds ? device_role_name(ds->role) : "none");
+        key_uint(o, "open_in", running && ds ? ds->open_in : 0);
+        key_uint(o, "open_out", running && ds ? ds->open_out : 0);
+        key_uint(o, "latency_in", running && ds ? ds->in_latency_frames : 0);
+        key_uint(o, "latency_out", running && ds ? ds->out_latency_frames : 0);
+        bm_json_end_object(o);
+    }
     bm_json_end_array(o);
     bm_json_key(o, "inputs");
     bm_json_begin_array(o);
@@ -224,6 +262,7 @@ void bm_msg_state(bm_server *s)
         unsigned channels = 0;
         for (uint32_t i = 0; i < info.n_in; i++)
             if (info.in_map[i].device == d) channels++;
+        if (channels == 0) continue;
         bm_json_begin_object(o);
         key_str(o, "device", info.device_ids[d]);
         key_str(o, "name", s->dev_names[d]);
@@ -233,15 +272,19 @@ void bm_msg_state(bm_server *s)
     }
     bm_json_end_array(o);
     key_uint(o, "outputs", info.n_out);
-    /* The cards a direct out can play on, with their output channels: the
-     * clock master, the one card the engine plays on. */
+    /* Every open output-capable audio interface. */
     bm_json_key(o, "outs");
     bm_json_begin_array(o);
-    if (info.n_devices && info.n_out) {
+    for (uint32_t d = 0; d < info.n_devices; d++) {
+        unsigned channels = 0;
+        for (uint32_t i = 0; i < info.n_out; i++)
+            if (info.out_map[i].device == d) channels++;
+        if (channels == 0) continue;
         bm_json_begin_object(o);
-        key_str(o, "device", info.device_ids[0]);
-        key_str(o, "name", s->dev_names[0]);
-        key_uint(o, "channels", info.n_out);
+        key_str(o, "device", info.device_ids[d]);
+        key_str(o, "name", s->dev_names[d]);
+        key_uint(o, "channels", channels);
+        key_uint(o, "latency", info.out_latency_frames[d]);
         bm_json_end_object(o);
     }
     bm_json_end_array(o);

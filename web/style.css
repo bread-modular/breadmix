@@ -691,7 +691,18 @@ body.side-open #side { display: flex; }
 .card { background: var(--surface-0); border: 1px solid var(--line); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .card.sel { border-color: var(--accent-dim); }
 #cardList { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
-.devname { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.devadd { display: flex; gap: 6px; align-items: center; }
+.devadd .vsel { flex: 1 1 0; min-width: 0; }
+.devadd .btn { height: 24px; padding: 0 9px; font-size: 11px; flex: 0 0 auto; }
+.devhead { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.devname { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
+.devstat { font-size: 10px; font-weight: 600; letter-spacing: 0.03em; padding: 1px 5px; border-radius: 3px; background: var(--surface-2); color: var(--text-muted); flex: 0 0 auto; white-space: nowrap; }
+.devstat.ok { color: var(--accent); background: rgba(227, 164, 67, 0.14); }
+.devstat.warn { color: var(--warning); background: rgba(250, 178, 25, 0.14); }
+.devacts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.devacts .mini.sel { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.devacts .devrem { margin-left: auto; }
+.devcaps { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
 .devcard .seg { align-self: flex-start; }
 .fld { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 12px; color: var(--text-muted); }
 .fld.wide { grid-template-columns: minmax(0, 1fr); gap: 3px; }

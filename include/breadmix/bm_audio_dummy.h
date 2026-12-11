@@ -53,7 +53,8 @@ typedef struct bm_dummy_options {
      * outputs) ... "dummy:<n-1>".  0 devices = one device, 8 in, 2 out. */
     uint32_t n_devices;                         /* <= BM_MAX_DEVICES */
     uint16_t in_channels[BM_MAX_DEVICES];       /* per device */
-    uint16_t out_channels;                      /* of dummy:0; 0 = 2 */
+    uint16_t out_channels;                      /* default for dummy:0; 0 = 2 */
+    uint16_t dev_out_channels[BM_MAX_DEVICES];  /* per device; 0 = out_channels for 0, else 0 */
 
     /* Stop delivering blocks after this many frames (rounded up to whole
      * blocks); 0 = run until stop().  bm_audio_dummy_wait returns then. */
@@ -111,6 +112,11 @@ const bm_sample_t *bm_audio_dummy_captured(bm_audio_backend *b, uint32_t out_cha
 /* Peak absolute sample each output channel has seen since start.  Any
  * thread, also while the stream runs. */
 float bm_audio_dummy_output_peak(bm_audio_backend *b, uint32_t out_channel);
+
+/* Test hooks: simulate unplugging / replugging a dummy device or marking it
+ * busy / rate-limited.  Safe to call at any time. */
+void bm_audio_dummy_set_present(bm_audio_backend *b, uint32_t dev_index, bool present);
+void bm_audio_dummy_set_flags(bm_audio_backend *b, uint32_t dev_index, uint32_t flags);
 
 #ifdef __cplusplus
 }
