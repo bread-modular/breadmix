@@ -63,16 +63,23 @@ typedef struct sim_card {
     atomic_bool   busy;                /* another program has it */
     atomic_bool   unplugged;
     atomic_int    xrun_capture;        /* > 0: the next read finds an xrun */
+    atomic_int    xrun_playback;       /* > 0: the next write finds an xrun */
     atomic_int    late_us;             /* > 0: every late_every-th wait returns this late */
     int           late_every;
     atomic_int    opens;               /* streams open now */
 
-    /* what its playback side has seen (written by the audio thread) */
+    /* what its playback side has seen (written by its realtime thread) */
+    bool          play_check_sine;     /* true = expect 1 kHz sine on ch 0 instead of counter */
     atomic_uint_fast64_t play_frames;  /* frames written */
     atomic_uint_fast64_t play_breaks;  /* samples that did not continue the count */
     atomic_uint_fast64_t play_nonzero; /* frames with a non-zero sample */
+    atomic_uint_fast64_t play_sine_live;
+    atomic_uint_fast64_t play_sine_breaks;
+    atomic_uint_fast32_t play_sine_peak_bits;
     int32_t       play_last;           /* last counter value seen, channel 0 */
     bool          play_have;
+    double        play_y1, play_y2;
+    uint64_t      play_sine_run;
 } sim_card;
 
 struct alsa_pcm {
@@ -281,7 +288,9 @@ static int sim_wait(alsa_pcm *p, int timeout_ms)
     const uint64_t now = bm_time_ns();
     const uint64_t limit = now + (uint64_t)timeout_ms * 1000000ull;
     if (atomic_load(&c->unplugged)) return 1;            /* the transfer will say */
-    if (p->xrun || atomic_load(&p->card->xrun_capture) > 0) return 1;
+    if (p->xrun || (p->stream == ALSA_CAPTURE && atomic_load(&p->card->xrun_capture) > 0) ||
+        (p->stream == ALSA_PLAYBACK && atomic_load(&p->card->xrun_playback) > 0))
+        return 1;
     if (!p->running) {
         bm_sleep_until_ns(limit);
         return 0;
@@ -359,6 +368,9 @@ static long sim_write(alsa_pcm *p, const void *buf, uint32_t frames)
     sim_card *c = p->card;
     if (atomic_load(&c->unplugged)) return ALSA_GONE;
     if (p->stream != ALSA_PLAYBACK) return ALSA_GONE;
+    int inj = atomic_load(&c->xrun_playback);
+    if (p->running && inj > 0 && atomic_compare_exchange_strong(&c->xrun_playback, &inj, inj - 1))
+        pcm_set_xrun(p);
     pcm_check(p);
     if (p->xrun || !(p->running || p->prepared)) return ALSA_XRUN;
 
@@ -367,6 +379,37 @@ static long sim_write(alsa_pcm *p, const void *buf, uint32_t frames)
     const uint32_t n = space < frames ? (uint32_t)space : frames;
     const uint32_t nb = bm_pcm_sample_bytes(p->hw.format);
     const uint8_t *src = buf;
+
+    if (c->play_check_sine) {
+        const double k2 = 2.0 * cos(TWO_PI * 1000.0 / 48000.0);
+        float peak = 0.0f;
+        uint64_t breaks = 0, nonzero = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            bm_sample_t s;
+            bm_pcm_to_float(p->hw.format, src + (size_t)i * p->hw.channels * nb, nb, &s, 1, 1);
+            const double v = (double)s;
+            if (fabsf(s) > peak) peak = fabsf(s);
+            if (s != 0.0f) nonzero++;
+            if (s == 0.0f && c->play_y1 == 0.0) {
+                c->play_sine_run = 0;
+            } else {
+                if (c->play_sine_run > 2u * frames && fabs(v + c->play_y2 - k2 * c->play_y1) > 4e-3)
+                    breaks++;
+                c->play_sine_run++;
+            }
+            c->play_y2 = c->play_y1;
+            c->play_y1 = v;
+        }
+        if (peak > 0.25f) atomic_fetch_add(&c->play_sine_live, 1);
+        atomic_fetch_add(&c->play_sine_breaks, breaks);
+        atomic_fetch_add(&c->play_nonzero, nonzero);
+        uint32_t bits;
+        memcpy(&bits, &peak, sizeof bits);
+        atomic_store(&c->play_sine_peak_bits, bits);
+        atomic_fetch_add(&c->play_frames, n);
+        p->appl += n;
+        return (long)n;
+    }
 
     /* channel 0 is expected to carry a count (see the file comment);
      * silence restarts the expectation */
@@ -438,11 +481,15 @@ static void card_init(sim_card *c, const char *id, const char *name, uint32_t in
     atomic_init(&c->busy, false);
     atomic_init(&c->unplugged, false);
     atomic_init(&c->xrun_capture, 0);
+    atomic_init(&c->xrun_playback, 0);
     atomic_init(&c->late_us, 0);
     atomic_init(&c->opens, 0);
     atomic_init(&c->play_frames, 0);
     atomic_init(&c->play_breaks, 0);
     atomic_init(&c->play_nonzero, 0);
+    atomic_init(&c->play_sine_live, 0);
+    atomic_init(&c->play_sine_breaks, 0);
+    atomic_init(&c->play_sine_peak_bits, 0);
 }
 
 /* ------------------------------------------------------------------------
@@ -453,7 +500,8 @@ typedef struct probe {
     uint32_t block;
     bool     master_s16;                /* the master's counter is 16 bits wide */
     uint32_t master_in;                 /* master channels carrying a counter */
-    uint32_t sine_ch;                   /* flat index of a resampled channel, or ~0 */
+    uint32_t sine_ch;                   /* flat index of a resampled input, or ~0 */
+    uint32_t out_sine_mask;             /* bit c = write 1 kHz sine on flat output c */
 
     /* audio thread only */
     uint64_t next_frame;
@@ -571,6 +619,13 @@ static void probe_process(void *user, const bm_audio_block *blk)
             const uint64_t k = (blk->frame + i) % 0xFFFFFFull;      /* 0 .. 2^24-2 */
             const int32_t v = k < 0x7FFFFFull ? (int32_t)k + 1 : (int32_t)k - 0xFFFFFF;
             blk->out[0][i] = bm_s24_to_float(v);
+        }
+        for (uint32_t c = 1; c < blk->n_out && c < 32; c++) {
+            if (!(p->out_sine_mask & (1u << c))) continue;
+            for (uint32_t i = 0; i < n; i++) {
+                const double ph = TWO_PI * (double)((blk->frame + i) % 48u) / 48.0;
+                blk->out[c][i] = (bm_sample_t)(0.5 * sin(ph));
+            }
         }
     }
     atomic_fetch_add(&p->blocks, 1);
@@ -732,7 +787,7 @@ BM_TEST(sim_open_errors)
     cfg = make_cfg(&p, 256, "alsa:Small:0");
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_UNSUPPORTED);
 
-    /* further cards: unknown, the master again, one without inputs, busy */
+    /* further cards: unknown, the master again, bad channel requests, busy */
     cfg = make_cfg(&p, 256, "alsa:A:0");
     add_extra(&cfg, "alsa:Nowhere:0", 0);
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_NOT_FOUND);
@@ -743,10 +798,17 @@ BM_TEST(sim_open_errors)
     add_extra(&cfg, "", 0);
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_INVALID);
     cfg.n_extra = 0;
+    add_extra(&cfg, "alsa:Out:0", 1);          /* playback-only card asked for inputs */
+    BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_UNSUPPORTED);
+    cfg.n_extra = 0;
     add_extra(&cfg, "alsa:Out:0", 0);
+    cfg.extra[0].out_channels = 5;             /* more outputs than it has */
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_UNSUPPORTED);
     cfg.n_extra = 0;
     add_extra(&cfg, "alsa:B:0", 0);
+    cfg.extra[0].out_channels = 1;             /* capture-only card asked for outputs */
+    BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_UNSUPPORTED);
+    cfg.extra[0].out_channels = 0;
     atomic_store(&cards[1].busy, true);
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_BUSY);
     atomic_store(&cards[1].busy, false);
@@ -756,8 +818,27 @@ BM_TEST(sim_open_errors)
     /* every failure released what it had opened */
     for (int i = 0; i < 4; i++) BM_CHECK_EQ_I(atomic_load(&cards[i].opens), 0);
 
-    /* and then it opens */
-    cfg.n_extra = 1;
+    /* output-only extra card opens and maps its outputs after the master's */
+    cfg = make_cfg(&p, 256, "alsa:A:0");
+    add_extra(&cfg, "alsa:Out:0", 0);
+    BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_OK);
+    BM_CHECK_EQ_U(info.n_devices, 2);
+    BM_CHECK_EQ_U(info.n_in, 2);
+    BM_CHECK_EQ_U(info.n_out, 4);
+    BM_CHECK_EQ_U(info.out_map[0].device, 0);
+    BM_CHECK_EQ_U(info.out_map[0].channel, 0);
+    BM_CHECK_EQ_U(info.out_map[2].device, 1);
+    BM_CHECK_EQ_U(info.out_map[2].channel, 0);
+    BM_CHECK_EQ_U(info.out_map[3].device, 1);
+    BM_CHECK_EQ_U(info.out_map[3].channel, 1);
+    BM_CHECK_EQ_U(info.in_latency_frames[1], 0);
+    BM_CHECK(info.out_latency_frames[1] > info.out_latency_frames[0]);
+    b->vt->close(b);
+    for (int i = 0; i < 4; i++) BM_CHECK_EQ_I(atomic_load(&cards[i].opens), 0);
+
+    /* and then master + capture-only extra opens */
+    cfg = make_cfg(&p, 256, "alsa:A:0");
+    add_extra(&cfg, "alsa:B:0", 0);
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_OK);
     BM_CHECK_EQ_I(b->vt->open(b, &cfg, &info), BM_ERR_STATE);
     BM_CHECK_EQ_U(info.sample_rate, 48000);
@@ -1230,6 +1311,129 @@ BM_TEST(sim_start_without_a_card)
     b->vt->destroy(b);
 }
 
+/* Extra playback-only card (headphone DAC) and extra full-duplex card running
+ * alongside the master on independent clocks: drift-corrected output playback,
+ * duplex I/O, xrun recovery, unplug and replug without disturbing the master
+ * or shifting other devices' output channels. */
+BM_TEST(sim_extra_output_and_duplex)
+{
+    sim_card cards[3];
+    card_init(&cards[0], "alsa:Main:0", "Main", 2, 2, BM_PCM_S32_LE, -150.0, SIG_COUNTER);
+    card_init(&cards[1], "alsa:Phones:0", "Phones DAC", 0, 2, BM_PCM_S32_LE, 250.0, SIG_COUNTER);
+    card_init(&cards[2], "alsa:Extra:0", "Extra Duplex", 2, 2, BM_PCM_S24_3LE, -50.0, SIG_SINE);
+    cards[1].play_check_sine = true;
+    cards[2].play_check_sine = true;
+    sim_world w = { cards, 3 };
+    alsa_io io = sim_io(&w);
+    bm_audio_backend *b = bm_audio_alsa_create_io(&io);
+    BM_REQUIRE(b != NULL);
+
+    probe p;
+    probe_init(&p, 256, 2, false, 2); /* flat input 2 = cards[2] ch 0 (1 kHz sine) */
+    /* flat out 2 = cards[1] ch 0, flat out 4 = cards[2] ch 0 */
+    p.out_sine_mask = (1u << 2) | (1u << 4);
+    bm_audio_config cfg = make_cfg(&p, 256, "alsa:Main:0");
+    add_extra(&cfg, "alsa:Phones:0", 0);
+    add_extra(&cfg, "alsa:Extra:0", 0);
+    bm_audio_stream_info info;
+    BM_REQUIRE(b->vt->open(b, &cfg, &info) == BM_OK);
+    BM_CHECK_EQ_U(info.n_devices, 3);
+    BM_CHECK_EQ_U(info.n_in, 4);
+    BM_CHECK_EQ_U(info.n_out, 6);
+    BM_CHECK_EQ_U(info.in_map[2].device, 2);
+    BM_CHECK_EQ_U(info.in_map[2].channel, 0);
+    BM_CHECK_EQ_U(info.out_map[0].device, 0);
+    BM_CHECK_EQ_U(info.out_map[0].channel, 0);
+    BM_CHECK_EQ_U(info.out_map[2].device, 1);
+    BM_CHECK_EQ_U(info.out_map[2].channel, 0);
+    BM_CHECK_EQ_U(info.out_map[3].device, 1);
+    BM_CHECK_EQ_U(info.out_map[3].channel, 1);
+    BM_CHECK_EQ_U(info.out_map[4].device, 2);
+    BM_CHECK_EQ_U(info.out_map[4].channel, 0);
+    BM_CHECK_EQ_U(info.out_map[5].device, 2);
+    BM_CHECK_EQ_U(info.out_map[5].channel, 1);
+    BM_CHECK_EQ_U(info.in_latency_frames[1], 0);
+    BM_CHECK(info.out_latency_frames[1] > info.out_latency_frames[0]);
+    BM_CHECK(info.in_latency_frames[2] > 0);
+    BM_CHECK(info.out_latency_frames[2] > info.out_latency_frames[0]);
+
+    /* while open, enumerate reports real output counts and none busy */
+    bm_audio_device_info dev[8];
+    BM_CHECK_EQ_I(b->vt->enumerate(b, dev, 8), 3);
+    for (int i = 0; i < 3; i++) BM_CHECK_EQ_U(dev[i].flags & BM_AUDIO_DEV_BUSY, 0);
+    BM_CHECK_EQ_I(dev[1].in_channels, 0);
+    BM_CHECK_EQ_I(dev[1].out_channels, 2);
+    BM_CHECK_EQ_I(dev[2].in_channels, 2);
+    BM_CHECK_EQ_I(dev[2].out_channels, 2);
+
+    BM_REQUIRE(b->vt->start(b) == BM_OK);
+    run_ms(SLOW_BUILD ? 4000 : 3500);
+
+    bm_audio_stats st;
+    b->vt->get_stats(b, &st);
+    printf("   extra output (+400 ppm): drift %.0f ppm, buffer %u, resyncs %llu, breaks %llu; "
+           "extra duplex (+100 ppm): resyncs %llu, out breaks %llu\n",
+           st.dev[1].drift_ppm, (unsigned)st.dev[1].buffer_frames,
+           (unsigned long long)st.dev[1].resyncs,
+           (unsigned long long)atomic_load(&cards[1].play_sine_breaks),
+           (unsigned long long)st.dev[2].resyncs,
+           (unsigned long long)atomic_load(&cards[2].play_sine_breaks));
+    BM_CHECK(st.dev[0].present && st.dev[1].present && st.dev[2].present);
+    BM_CHECK(st.dev[1].drift_ppm > 200.0 && st.dev[1].drift_ppm < 600.0);
+    BM_CHECK(st.dev[1].resyncs <= 3 + st.xruns);
+    BM_CHECK(atomic_load(&cards[1].play_sine_live) > 250);
+    BM_CHECK(atomic_load(&cards[2].play_sine_live) > 250);
+    BM_CHECK(atomic_load(&p.sine_live) > 250);
+    float peak = 0.0f;
+    uint32_t bits = (uint32_t)atomic_load(&cards[1].play_sine_peak_bits);
+    memcpy(&peak, &bits, sizeof peak);
+    BM_CHECK_NEAR(peak, 0.5, 0.02);
+    bits = (uint32_t)atomic_load(&cards[2].play_sine_peak_bits);
+    memcpy(&peak, &bits, sizeof peak);
+    BM_CHECK_NEAR(peak, 0.5, 0.02);
+    BM_CHECK(atomic_load(&cards[1].play_sine_breaks) <= 4 * (st.dev[1].resyncs + st.xruns));
+    BM_CHECK(atomic_load(&cards[2].play_sine_breaks) <= 4 * (st.dev[2].resyncs + st.xruns));
+    BM_CHECK_EQ_U(atomic_load(&p.count_breaks), 0);
+
+    /* playback xrun on the output-only extra recovers without bothering master */
+    const uint64_t master_xruns = st.xruns;
+    const uint64_t resyncs_before = st.dev[1].resyncs;
+    atomic_store(&cards[1].xrun_playback, 1);
+    WAIT_FOR(atomic_load(&cards[1].xrun_playback) == 0, 2000);
+    run_ms(500);
+    b->vt->get_stats(b, &st);
+    BM_CHECK(st.dev[1].resyncs >= resyncs_before + 1);
+    BM_CHECK(st.dev[1].present);
+
+    /* unplug the headphone DAC: master and duplex extra keep running */
+    atomic_store(&cards[1].unplugged, true);
+    WAIT_FOR((b->vt->get_stats(b, &st), !st.dev[1].present), 2000);
+    BM_CHECK(!st.dev[1].present);
+    BM_CHECK(st.dev[0].present && st.dev[2].present);
+    WAIT_FOR(atomic_load(&cards[1].opens) == 0, 2000);
+    BM_CHECK_EQ_I(atomic_load(&cards[1].opens), 0);
+    const uint64_t extra_live = atomic_load(&cards[2].play_sine_live);
+    run_ms(400);
+    BM_CHECK(atomic_load(&cards[2].play_sine_live) > extra_live + 20);
+
+    /* replug the headphone DAC: playback resumes */
+    atomic_store(&cards[1].unplugged, false);
+    WAIT_FOR((b->vt->get_stats(b, &st), st.dev[1].present), 3000);
+    BM_CHECK(st.dev[1].present);
+    const uint64_t phones_live = atomic_load(&cards[1].play_sine_live);
+    WAIT_FOR(atomic_load(&cards[1].play_sine_live) > phones_live + 40, 3000);
+    BM_CHECK(atomic_load(&cards[1].play_sine_live) > phones_live + 40);
+
+    b->vt->stop(b);
+    b->vt->get_stats(b, &st);
+    BM_CHECK_EQ_U(atomic_load(&p.bad_frame), 0);
+    BM_CHECK_EQ_U(atomic_load(&p.count_breaks), 0);
+    BM_CHECK(st.xruns <= master_xruns + 3);
+    b->vt->close(b);
+    for (int i = 0; i < 3; i++) BM_CHECK_EQ_I(atomic_load(&cards[i].opens), 0);
+    b->vt->destroy(b);
+}
+
 BM_TEST_MAIN("alsa-sim",
              BM_CASE(sim_enumerate),
              BM_CASE(sim_open_errors),
@@ -1242,4 +1446,5 @@ BM_TEST_MAIN("alsa-sim",
              BM_CASE(sim_late_threads),
              BM_CASE(sim_two_cards),
              BM_CASE(sim_master_unplug_replug),
-             BM_CASE(sim_start_without_a_card))
+             BM_CASE(sim_start_without_a_card),
+             BM_CASE(sim_extra_output_and_duplex))
