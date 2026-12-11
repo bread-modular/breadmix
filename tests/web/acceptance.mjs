@@ -181,7 +181,7 @@ try {
     const broadcast = (from, canUndo, canRedo) => w.until(() => w.msgs.slice(from).some(m =>
       m.op === "session_history" && m.undo === canUndo && m.redo === canRedo), "native history availability broadcast");
     ok(w.state.session.open === false && await S(`${undo} && ${redo}`), "fresh daemon has no open session or available history");
-    ok(w.state.engine.running === true && w.state.engine.master.device === "" && w.state.engine.extra.length === 0 && w.state.engine.inputs.length === 0,
+    ok(w.state.engine.running === true && w.state.engine.clock_master === "" && w.state.engine.devices.length === 0 && w.state.engine.inputs.length === 0,
       `fresh daemon starts running with no audio cards selected: ${JSON.stringify(w.state.engine)}`);
     let from = w.msgs.length;
     const reply = await w.call("param", { t: "master", p: "gain", v: gain });
@@ -380,8 +380,8 @@ try {
   await step("a new session, made in the side panel, then the first sound card is selected", async () => {
     ok(await S(`document.getElementById("rec").disabled === false`), "REC is not offered");
     await tab("audio");
-    await f.until(`document.querySelectorAll("#cardList .devcard").length === 2`, "two cards in the list");
-    ok(await S(`[...document.querySelectorAll("#cardList .devcard")].every((c) => c.querySelector(".seg .sel").textContent === "Off")`), "no audio cards selected without a project");
+    await f.until(`document.querySelectorAll("#cardAdd select option").length === 2`, "two cards offered to add");
+    ok(await S(`document.querySelectorAll("#cardList .devcard").length === 0`), "no audio cards selected without a project");
     await tab("session");
     await f.click("#sNew");
     await f.until(`!!document.querySelector("dialog[open] input") && document.querySelector("dialog[open] input").selectionEnd > 0`, "the dialog");
@@ -394,10 +394,11 @@ try {
     ok((await S(`document.getElementById("sessionName").textContent`)) === "Acceptance", "the name in the panel");
     ok(JSON.parse(await readFile(join(sessionDir, "session.json"), "utf8")).format === 1, "session.json");
     await tab("audio");
-    await clickOn(`[...document.querySelectorAll("#cardList .devcard")][0].querySelector(".seg button:nth-child(3)")`, "Clock master");
+    await S(`(() => { const s = document.querySelector("#cardAdd select"); s.value = "dummy:0"; s.dispatchEvent(new Event("change")); })()`);
+    await f.click("#cardAdd button");
     await f.until(`!document.getElementById("aDirty").hidden && !document.getElementById("aApply").disabled`, "the settings to be changed");
     await f.click("#aApply");
-    await f.until(`breadmix.store.state.engine.master.device === "dummy:0" && breadmix.store.state.engine.running && breadmix.store.state.engine.inputs.length === 1`, "the first card open", 8000);
+    await f.until(`breadmix.store.state.engine.clock_master === "dummy:0" && breadmix.store.state.engine.running && breadmix.store.state.engine.inputs.length === 1`, "the first card open", 8000);
     await tab("session");
   });
 
@@ -487,11 +488,11 @@ try {
 
   await step("a second sound card is made an input in the side panel; track 4 takes its first input", async () => {
     await tab("audio");
-    await f.until(`document.querySelectorAll("#cardList .devcard").length === 2`, "two cards in the list");
-    await clickOn(`[...document.querySelectorAll("#cardList .devcard")][1].querySelector(".seg button:nth-child(2)")`, "Input");
+    await f.until(`document.querySelectorAll("#cardAdd select option").length === 1 && document.querySelector("#cardAdd select").value === "dummy:1"`, "second card offered to add");
+    await f.click("#cardAdd button");
     await f.until(`!document.getElementById("aDirty").hidden && !document.getElementById("aApply").disabled`, "the settings to be changed");
     await f.click("#aApply");
-    await f.until(`breadmix.store.state.engine.extra.length === 1 && breadmix.store.state.engine.running && breadmix.store.state.engine.inputs.length === 2`, "the engine with two cards", 8000);
+    await f.until(`breadmix.store.state.engine.devices.length === 2 && breadmix.store.state.engine.running && breadmix.store.state.engine.inputs.length === 2`, "the engine with two cards", 8000);
     await clickOn(`${strip(ids[3])}.querySelector(".sinput")`, "the input button");
     await f.until(`!!document.querySelector(".popover select[aria-label='Input card']")`, "the input menu");
     await S(`(() => { const s = document.querySelector(".popover select[aria-label='Input card']"); s.value = "dummy:1"; s.dispatchEvent(new Event("change")); })()`);
@@ -633,7 +634,7 @@ try {
   await step("the session saved itself when the take began and ended: the mappings are in session.json", async () => {
     const s = JSON.parse(await readFile(join(sessionDir, "session.json"), "utf8"));
     ok(s.midi.mappings.length === 4 && s.buses.length === 3 && s.tracks.length === 4 && s.tracks[2].arm === false, JSON.stringify(s.midi));
-    ok(s.settings.extra.length === 1 && s.settings.extra[0].device === "dummy:1", "the second card is not in the settings");
+    ok(s.settings.devices.length === 2 && s.settings.devices[1].device === "dummy:1", "the second card is not in the settings");
   });
 
   await step("double-click a take name to rename it without opening the arrangement; MIDI has no row button", async () => {
@@ -782,7 +783,7 @@ try {
     await startDaemon();
     await openPage();
     ok(await S("breadmix.store.state.tracks.length === 0 && !breadmix.store.state.session.open"), "a daemon that has just started has a session");
-    ok(await S(`breadmix.store.state.engine.running && breadmix.store.state.engine.master.device === "" && breadmix.store.state.engine.inputs.length === 0`), "restarted daemon has no audio cards selected and engine running");
+    ok(await S(`breadmix.store.state.engine.running && breadmix.store.state.engine.clock_master === "" && breadmix.store.state.engine.devices.length === 0 && breadmix.store.state.engine.inputs.length === 0`), "restarted daemon has no audio cards selected and engine running");
     await tab("session");
     await f.click("#sOpen");
     await f.until(`!!document.querySelector("dialog[open] .sesslist .slotrow")`, "the list of sessions");
@@ -793,7 +794,7 @@ try {
     ok(await S('document.querySelector("#takeList .slotname").textContent === "Verse / alt"'), "the saved take name survived reopening");
     const s = await S("breadmix.store.state"), m = await S("breadmix.store.midi.mappings");
     ok(s.buses.length === 3 && s.tracks[2].channels === 2 && s.tracks[2].arm === false && s.tracks[3].input.device === "dummy:1", "the tracks are not as they were");
-    ok(s.engine.running && s.engine.extra.length === 1 && s.engine.inputs.length === 2, "the second card is not open");
+    ok(s.engine.running && s.engine.devices.length === 2 && s.engine.inputs.length === 2, "the second card is not open");
     ok(m.length === 4, `${m.length} mappings`);
     near(s.master.gain, ccToDb(80), 0.01, "the master as it was saved");
     ok(s.tracks.every((t) => t.source === "live"), "a track came back on TAKE");

@@ -43,17 +43,12 @@ static void write_model(bm_json_out *o, const bm_model *m)
     bm_json_put_uint(o, s->bit_depth);
     bm_json_key(o, "block_frames");
     bm_json_put_uint(o, s->block_frames);
-    bm_json_key(o, "master");
-    bm_json_put_device(o, &s->master);
-    bm_json_key(o, "extra");
+    bm_json_key(o, "clock_master");
+    bm_json_put_str(o, s->clock_master);
+    bm_json_key(o, "devices");
     bm_json_begin_array(o);
-    for (uint32_t i = 0; i < s->n_extra && i < BM_ARRAY_LEN(s->extra); i++)
-        bm_json_put_device(o, &s->extra[i]);
-    bm_json_end_array(o);
-    bm_json_key(o, "out");
-    bm_json_begin_array(o);
-    bm_json_put_uint(o, s->out_left);
-    bm_json_put_uint(o, s->out_right);
+    for (uint32_t i = 0; i < s->n_devices && i < BM_ARRAY_LEN(s->devices); i++)
+        bm_json_put_device(o, &s->devices[i]);
     bm_json_end_array(o);
     bm_json_end_object(o);
 
@@ -176,6 +171,11 @@ typedef struct reader {
     const char *path;      /* for messages */
     bool        failed;
     uint32_t    max_id;
+    /* Legacy format migration (settings.master + settings.out -> master.outputs[0]). */
+    bool        legacy_master_out;
+    char        legacy_master_id[BM_ID_LEN];
+    uint16_t    legacy_out_left;
+    uint16_t    legacy_out_right;
 } reader;
 
 static bool damaged(reader *r, const char *fmt, ...) BM_PRINTF(2, 3);
@@ -265,12 +265,22 @@ static bool read_device_id(reader *r, const bm_json *obj, const char *key, char 
 
 static bool read_device(reader *r, const bm_json *v, bm_device_model *d)
 {
-    uint32_t n = d->in_channels;
+    uint32_t nin = d->in_channels, nout = d->out_channels;
     if (!want(r, v, BM_JSON_OBJECT, "a device")) return false;
     if (!read_device_id(r, v, "device", d->id)) return false;
-    if (!read_uint(r, v, "in_channels", 0, 0xFFFF, &n)) return false;
-    d->in_channels = (uint16_t)n;
+    if (!read_name(r, v, d->name)) return false;
+    if (!read_uint(r, v, "in_channels", 0, 0xFFFF, &nin)) return false;
+    if (!read_uint(r, v, "out_channels", 0, 0xFFFF, &nout)) return false;
+    d->in_channels = (uint16_t)nin;
+    d->out_channels = (uint16_t)nout;
     return true;
+}
+
+static bool has_device_id(const bm_settings *s, const char *id)
+{
+    for (uint32_t i = 0; i < s->n_devices; i++)
+        if (strcmp(s->devices[i].id, id) == 0) return true;
+    return false;
 }
 
 static bool read_settings(reader *r, const bm_json *v)
@@ -288,24 +298,67 @@ static bool read_settings(reader *r, const bm_json *v)
     if (depth != 16 && depth != 24) return damaged(r, "\"bit_depth\" is neither 16 nor 24");
     s->bit_depth = (uint8_t)depth;
 
+    const bm_json *devs = bm_json_get(v, "devices");
+    if (devs) {
+        if (!want(r, devs, BM_JSON_ARRAY, "\"devices\"")) return false;
+        if (bm_json_len(devs) > BM_ARRAY_LEN(s->devices))
+            return damaged(r, "too many audio devices");
+        s->n_devices = 0;
+        for (size_t i = 0; i < bm_json_len(devs); i++) {
+            bm_device_model d;
+            memset(&d, 0, sizeof d);
+            if (!read_device(r, bm_json_at(devs, i), &d)) return false;
+            if (!d.id[0]) return damaged(r, "an audio device has an empty id");
+            if (has_device_id(s, d.id)) return damaged(r, "duplicate audio device \"%s\"", d.id);
+            s->devices[s->n_devices++] = d;
+        }
+        if (!read_device_id(r, v, "clock_master", s->clock_master)) return false;
+        if (s->clock_master[0] && !has_device_id(s, s->clock_master))
+            return damaged(r, "\"clock_master\" is not among \"devices\"");
+        return true;
+    }
+
+    /* Legacy format: master + extra + out -> devices[] + clock_master + master.outputs[0]. */
+    bm_device_model master;
+    memset(&master, 0, sizeof master);
     const bm_json *d = bm_json_get(v, "master");
-    if (d && !read_device(r, d, &s->master)) return false;
+    if (d && !read_device(r, d, &master)) return false;
+    bm_device_model extra[BM_MAX_DEVICES - 1];
+    uint32_t n_extra = 0;
     d = bm_json_get(v, "extra");
     if (d) {
         if (!want(r, d, BM_JSON_ARRAY, "\"extra\"")) return false;
-        if (bm_json_len(d) > BM_ARRAY_LEN(s->extra)) return damaged(r, "too many extra devices");
-        s->n_extra = (uint32_t)bm_json_len(d);
-        for (uint32_t i = 0; i < s->n_extra; i++)
-            if (!read_device(r, bm_json_at(d, i), &s->extra[i])) return false;
+        if (bm_json_len(d) > BM_ARRAY_LEN(extra)) return damaged(r, "too many extra devices");
+        n_extra = (uint32_t)bm_json_len(d);
+        for (uint32_t i = 0; i < n_extra; i++) {
+            memset(&extra[i], 0, sizeof extra[i]);
+            if (!read_device(r, bm_json_at(d, i), &extra[i])) return false;
+        }
     }
+    uint16_t out_left = 0, out_right = 1;
     d = bm_json_get(v, "out");
     if (d) {
         int64_t left, right;
         if (bm_json_len(d) != 2 || !bm_json_int(bm_json_at(d, 0), 0, 0xFFFF, &left) ||
             !bm_json_int(bm_json_at(d, 1), 0, 0xFFFF, &right))
             return damaged(r, "\"out\" is not a pair of channels");
-        s->out_left = (uint16_t)left;
-        s->out_right = (uint16_t)right;
+        out_left = (uint16_t)left;
+        out_right = (uint16_t)right;
+    }
+    s->n_devices = 0;
+    s->clock_master[0] = '\0';
+    if (master.id[0]) {
+        s->devices[s->n_devices++] = master;
+        bm_strlcpy(s->clock_master, master.id, sizeof s->clock_master);
+        r->legacy_master_out = true;
+        bm_strlcpy(r->legacy_master_id, master.id, sizeof r->legacy_master_id);
+        r->legacy_out_left = out_left;
+        r->legacy_out_right = out_right;
+    }
+    for (uint32_t i = 0; i < n_extra; i++) {
+        if (!extra[i].id[0] || has_device_id(s, extra[i].id) || s->n_devices >= BM_MAX_DEVICES)
+            continue;
+        s->devices[s->n_devices++] = extra[i];
     }
     return true;
 }
@@ -432,12 +485,12 @@ static bool read_output(reader *r, const bm_json *ov, bm_output_ref *out)
     return true;
 }
 
-/* The outputs of a bus, or the further ones of the master. */
+/* The outputs of a bus or the master. */
 static bool read_outputs(reader *r, const bm_json *list, bool master, bm_output_ref *outs,
                          uint8_t *n_outs)
 {
     bm_output_ref got[BM_STRIP_OUTPUTS];
-    const size_t max = master ? BM_STRIP_OUTPUTS - 1 : BM_STRIP_OUTPUTS;
+    const size_t max = BM_STRIP_OUTPUTS;
     if (!want(r, list, BM_JSON_ARRAY, "\"outputs\"")) return false;
     if (bm_json_len(list) > max) return damaged(r, "more than %u outputs", (unsigned)max);
     for (size_t i = 0; i < bm_json_len(list); i++) {
@@ -660,6 +713,15 @@ static bool read_model(reader *r, const bm_json *root)
                                   &m->master.n_outputs)) ||
                    !read_inserts(r, master, "Master", BM_STRIP_MASTER, 0)))
         return false;
+    if (r->legacy_master_out && r->legacy_master_id[0]) {
+        bm_output_ref merged[BM_STRIP_OUTPUTS];
+        uint32_t nm = 0;
+        bm_output_ref_set_lr(&merged[nm++], r->legacy_master_id, r->legacy_out_left,
+                             r->legacy_out_right);
+        for (uint32_t i = 0; i < m->master.n_outputs && nm < BM_STRIP_OUTPUTS; i++)
+            merged[nm++] = m->master.outputs[i];
+        bm_output_list_set(m->master.outputs, &m->master.n_outputs, merged, nm, true);
+    }
     /* a side-chain's track that is gone keeps its id from new strips */
     if (r->max_id >= m->next_id) m->next_id = r->max_id + 1;
     const bm_json *midi = bm_json_get(root, "midi");
@@ -699,7 +761,9 @@ int bm_session_load(const char *session_dir, bm_model *model)
     if (rc != BM_OK) return rc;
 
     char err[96];
-    reader r = { model, path, false, 0 };
+    reader r = { 0 };
+    r.m = model;
+    r.path = path;
     bm_json *root = bm_json_parse(text, n, err, sizeof err);
     if (!root) damaged(&r, "%s", err);
     else read_model(&r, root);

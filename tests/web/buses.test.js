@@ -22,6 +22,7 @@ function join(server) {
   return { store, client, log };
 }
 const CARD = "mock:Scarlett18i20:0";
+const CARD2 = "mock:UMC1820:0";
 const MASTER = { device: "", left: 0, right: 0 };
 const out = (left, right = left + 1, device = CARD) => ({ device, left, right });
 
@@ -31,9 +32,15 @@ test("mock: a bus is stereo on the master; bus.set changes its width and where i
     await until(() => a.client.link === "synced");
     const [b1, b2] = a.store.state.buses.map((b) => b.id);
     assert.deepEqual(a.store.state.buses.map((b) => [b.channels, b.outputs]), [[2, [MASTER]], [2, [MASTER]]]);
-    // where a direct out can play: the card the engine plays on
-    assert.deepEqual(a.store.state.engine.outs, [{ device: CARD, name: "Scarlett 18i20 USB", channels: 20 }]);
-    assert.deepEqual(a.store.outputs(), [{ device: CARD, name: "Scarlett 18i20 USB", channels: 20, open: true }]);
+    // where a direct out can play: every open output-capable card
+    assert.deepEqual(a.store.state.engine.outs.map((o) => ({ device: o.device, name: o.name, channels: o.channels })), [
+      { device: CARD, name: "Scarlett 18i20 USB", channels: 20 },
+      { device: CARD2, name: "UMC1820", channels: 20 },
+    ]);
+    assert.deepEqual(a.store.outputs(), [
+      { device: CARD, name: "Scarlett 18i20 USB", channels: 20, latency: 256, open: true },
+      { device: CARD2, name: "UMC1820", channels: 20, latency: 612, open: true },
+    ]);
 
     await a.client.call("bus.set", { id: b1, channels: 1 });
     await until(() => a.store.bus(b1).channels === 1);
@@ -136,10 +143,14 @@ test("mock: with the engine stopped the outputs are those of the settings' card"
     await a.client.call("engine.stop", {});
     await until(() => !a.store.state.engine.running);
     assert.deepEqual(a.store.state.engine.outs, []);
-    assert.deepEqual(a.store.outputs(), [{ device: CARD, name: "Scarlett 18i20 USB", channels: 20, open: false }]);
+    assert.deepEqual(a.store.outputs(), [
+      { device: CARD, name: "Scarlett 18i20 USB", channels: 20, open: false },
+      { device: CARD2, name: "UMC1820", channels: 20, open: false },
+    ]);
     await a.client.call("engine.start", {});
     await until(() => a.store.state.engine.running);
     assert.equal(a.store.outputs()[0].open, true);
+    assert.equal(a.store.outputs()[1].open, true);
   } finally { a.client.stop?.(); server.destroy(); }
 });
 
@@ -160,10 +171,10 @@ test("outputs.js: the lists as the daemon says them and as the strips show them"
   assert.equal(O.toMaster({ outputs: [out(0), MASTER] }), true);
   assert.equal(O.toMaster({ outputs: [out(0)] }), false);
   assert.equal(O.toMaster({ outputs: [] }), false);
-  // the master's: its own two first, then the further ones
-  const state = { engine: { master: { device: CARD }, out: [2, 3] }, master: { outputs: [out(8, 9)] } };
-  assert.deepEqual(O.masterOutputs(state), [{ main: true, device: CARD, left: 2, right: 3 }, out(8, 9)]);
-  assert.deepEqual(O.masterOutputs({ engine: { master: { device: "" }, out: [0, 1] }, master: {} }), [{ main: true, device: "", left: 0, right: 1 }]);
+  // the master's outputs: unified list directly on state.master.outputs
+  const state = { master: { outputs: [out(2, 3), out(8, 9, CARD2)] } };
+  assert.deepEqual(O.masterOutputs(state), [out(2, 3), out(8, 9, CARD2)]);
+  assert.deepEqual(O.masterOutputs({ master: {} }), []);
 
   // one line each
   assert.equal(O.outputText(MASTER), "Master");
@@ -171,8 +182,6 @@ test("outputs.js: the lists as the daemon says them and as the strips show them"
   assert.equal(O.outputText(out(7, 2), { name: "Scarlett" }), "8+3 Scarlett", "any two channels");
   assert.equal(O.outputText(out(4, 4), { name: "Scarlett", mono: true }), "5 Scarlett", "a mono bus plays one");
   assert.equal(O.outputText(out(0, 1)), `1+2 ${CARD}`, "a card without a name");
-  assert.equal(O.outputText({ main: true, device: CARD, left: 0, right: 1 }, { name: "Scarlett" }), "1+2 Scarlett");
-  assert.equal(O.outputText({ main: true, device: "", left: 0, right: 1 }), "no output");
 
   // what cannot play now
   const card = { device: CARD, channels: 8 };
@@ -201,21 +210,21 @@ test("outputs.js: the lists as the daemon says them and as the strips show them"
   // the commands
   assert.deepEqual(O.OUTPUT_OPS.bus(3, [MASTER]), ["bus.set", { id: 3, outputs: [MASTER] }]);
   assert.deepEqual(O.OUTPUT_OPS.bus(3, [], true), ["group_set", { id: 3, outputs: [] }]);
-  assert.deepEqual(O.OUTPUT_OPS.master(O.masterOutputs(state)), ["master.set", { outputs: [out(8, 9)] }], "without its own two");
+  assert.deepEqual(O.OUTPUT_OPS.master(O.masterOutputs(state)), ["master.set", { outputs: [out(2, 3), out(8, 9, CARD2)] }]);
   assert.deepEqual(O.OUTPUT_OPS.width(3, 1), ["bus.set", { id: 3, channels: 1 }]);
   assert.deepEqual(O.OUTPUT_OPS.role(3, "mix"), ["bus.set", { id: 3, role: "mix" }]);
 });
 
-test("mock: a bus and the master have lists of outputs", async () => {
+test("mock: a bus and the master have lists of outputs across any open card", async () => {
   const server = new MockServer({ tracks: 1 }), a = join(server);
   try {
     await until(() => a.client.link === "synced");
     const [b1] = a.store.state.buses.map((b) => b.id);
     assert.equal(a.store.limits.outputs, 4);
-    assert.deepEqual(a.store.state.master.outputs, []);
-    await a.client.call("bus.set", { id: b1, outputs: [null, { device: CARD, left: 7, right: 2 }, { device: CARD, channel: 4 }] });
+    assert.deepEqual(a.store.state.master.outputs, [out(0, 1)]);
+    await a.client.call("bus.set", { id: b1, outputs: [null, { device: CARD, left: 7, right: 2 }, { device: CARD2, channel: 4 }] });
     await until(() => a.store.bus(b1).outputs.length === 3);
-    assert.deepEqual(a.store.bus(b1).outputs, [MASTER, out(7, 2), out(4, 5)]);
+    assert.deepEqual(a.store.bus(b1).outputs, [MASTER, out(7, 2), out(4, 5, CARD2)]);
     await a.client.call("bus.set", { id: b1, outputs: [] });
     await until(() => a.store.bus(b1).outputs.length === 0);
     // "outputs" counts when "output" is there too
@@ -223,11 +232,14 @@ test("mock: a bus and the master have lists of outputs", async () => {
     await until(() => a.store.bus(b1).outputs.length === 1);
     assert.deepEqual(a.store.bus(b1).outputs, [MASTER]);
 
-    await a.client.call("master.set", { outputs: [out(2, 3), out(5, 5)] });
+    await a.client.call("master.set", { outputs: [out(2, 3), out(5, 5, CARD2)] });
     await until(() => a.store.state.master.outputs.length === 2);
-    assert.deepEqual(a.store.state.master.outputs, [out(2, 3), out(5, 5)]);
-    assert.deepEqual(O.masterOutputs(a.store.state).map((o) => O.outputText(o, { name: "S" })), ["1+2 S", "3+4 S", "6+6 S"]);
+    assert.deepEqual(a.store.state.master.outputs, [out(2, 3), out(5, 5, CARD2)]);
+    assert.deepEqual(O.masterOutputs(a.store.state).map((o) => O.outputText(o, { name: a.store.deviceName(o.device) })), ["3+4 Scarlett 18i20 USB", "6+6 UMC1820"]);
     assert.equal(a.store.state.engine.running, true, "no engine restart");
+    assert.equal(a.store.state.engine.clock_master, CARD, "clock master unchanged when master plays to another card");
+    await a.client.call("master.set", { outputs: [out(0, 1), out(2, 3), out(4, 5), out(6, 7, CARD2)] });
+    await until(() => a.store.state.master.outputs.length === 4);
     await a.client.call("master.set", { outputs: [] });
     await until(() => a.store.state.master.outputs.length === 0);
 
@@ -240,7 +252,7 @@ test("mock: a bus and the master have lists of outputs", async () => {
     ]) await assert.rejects(a.client.call("bus.set", { id: b1, ...members }), (e) => e.code === code, JSON.stringify(members));
     for (const [members, code] of [
       [{}, "bad_request"], [{ name: "x" }, "bad_request"], [{ outputs: [null] }, "invalid"], [{ outputs: [MASTER] }, "invalid"],
-      [{ outputs: [{ device: CARD }] }, "bad_request"], [{ outputs: [out(0), out(0), out(0), out(0)] }, "full"],
+      [{ outputs: [{ device: CARD }] }, "bad_request"], [{ outputs: [out(0), out(0), out(0), out(0), out(0)] }, "full"],
     ]) await assert.rejects(a.client.call("master.set", members), (e) => e.code === code, JSON.stringify(members));
     assert.equal(JSON.stringify([server.state.buses, server.state.master]), before);
   } finally { a.client.stop?.(); server.destroy(); }

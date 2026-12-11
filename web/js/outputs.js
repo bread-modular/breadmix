@@ -5,8 +5,8 @@
 //   state.buses[i].outputs   [{ device, left, right }], up to `limits.outputs`: device "" = into the
 //                            master (at most once), otherwise a direct out, any two output channels
 //                            (from 0) of that card; a mono bus uses `left` alone.  [] = it plays nowhere.
-//   state.master.outputs     the master's further outputs, direct outs only, one less than a bus can
-//                            have: its first output is the engine's (`engine.master.device`, `engine.out`).
+//   state.master.outputs     the master's outputs, direct outs only (device != ""), up to
+//                            `limits.outputs`.  [] = it plays nowhere.
 //   commands                 OUTPUT_OPS below
 
 const whole = (v, d = 0) => (Number.isInteger(v) && v >= 0 ? v : d);
@@ -21,17 +21,15 @@ export function busOutputs(bus) {
 export const isMaster = (o) => !o?.device;
 export const toMaster = (bus) => busOutputs(bus).some(isMaster);
 
-// The master's: its own two outputs first (`main`, changed by engine.set), then the further ones.
+// The master's outputs: direct outs only, up to limits.outputs.
 export function masterOutputs(state) {
-  const e = state?.engine, [left = 0, right = 1] = e?.out ?? [];
-  return [{ main: true, device: e?.master?.device ?? "", left, right }, ...(state?.master?.outputs ?? []).map(ref)];
+  return (state?.master?.outputs ?? []).map(ref);
 }
 
 // "3+4" / "3" (a mono bus plays one channel), counted from 1 as the cards are labelled.
 export const channelsText = (o, mono = false) => (mono ? `${o.left + 1}` : `${o.left + 1}+${o.right + 1}`);
-// The one line of an output: "Master", "3+4 Scarlett 18i20", "no output" (a master without a card).
+// The one line of an output: "Master", "3+4 Scarlett 18i20".
 export function outputText(o, { mono = false, name = "" } = {}) {
-  if (o.main && !o.device) return "no output";
   if (isMaster(o)) return "Master";
   return `${channelsText(o, mono)} ${name || o.device}`;
 }
@@ -63,7 +61,7 @@ export function withOutput(outs, at, value) {
 // untouched.  A group is a bus: group_set says the same.
 export const OUTPUT_OPS = Object.freeze({
   bus: (id, outputs, group = false) => [group ? "group_set" : "bus.set", { id, outputs }],
-  master: (outputs) => ["master.set", { outputs: outputs.filter((o) => !o.main).map(({ device, left, right }) => ({ device, left, right })) }],
+  master: (outputs) => ["master.set", { outputs: outputs.map(({ device, left, right }) => ({ device, left, right })) }],
   width: (id, channels, group = false) => [group ? "group_set" : "bus.set", { id, channels }],
   role: (id, role) => ["bus.set", { id, role }],                              // "return" (a send bus) or "mix"
 });

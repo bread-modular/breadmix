@@ -17,7 +17,8 @@ _Static_assert(sizeof(bm_sample_t) == sizeof(Float32), "HAL uses float32");
 
 typedef struct ca_route {
     char id[BM_ID_LEN];
-    unsigned slot, count; /* engine input range belonging to this endpoint */
+    unsigned in_slot, in_count;   /* engine input range belonging to this endpoint */
+    unsigned out_slot, out_count; /* engine output range belonging to this endpoint */
 } ca_route;
 
 typedef struct ca_backend {
@@ -32,7 +33,8 @@ typedef struct ca_backend {
     unsigned n_routes;
     ca_plan attached;
     uint32_t total_in, total_out;
-    int input_slot[BM_MAX_INPUTS]; /* physical HAL channel, -1 if absent */
+    int input_slot[BM_MAX_INPUTS];   /* physical HAL input channel, -1 if absent */
+    int output_slot[BM_MAX_OUTPUTS]; /* physical HAL output channel, -1 if absent */
     mach_timebase_info_data_t timebase;
     uint64_t period_ns;
 
@@ -167,12 +169,16 @@ static int channels(unsigned want, unsigned available, unsigned remaining)
     return (int)(want ? want : min_u(available, remaining));
 }
 
-static void route_add(ca_backend *b, const ca_device *d, unsigned slot, unsigned n)
+static void route_add(ca_backend *b, const ca_device *d,
+                      unsigned in_slot, unsigned n_in,
+                      unsigned out_slot, unsigned n_out)
 {
     ca_route *r = &b->route[b->n_routes++];
     memcpy(r->id, d->info.id, BM_ID_LEN);
-    r->slot = slot;
-    r->count = n;
+    r->in_slot = in_slot;
+    r->in_count = n_in;
+    r->out_slot = out_slot;
+    r->out_count = n_out;
 }
 
 static void inputs_add(bm_audio_stream_info *info, unsigned device, unsigned n)
@@ -180,6 +186,14 @@ static void inputs_add(bm_audio_stream_info *info, unsigned device, unsigned n)
     for (unsigned i = 0; i < n; ++i) {
         info->in_map[info->n_in].device = (uint8_t)device;
         info->in_map[info->n_in++].channel = (uint16_t)i;
+    }
+}
+
+static void outputs_add(bm_audio_stream_info *info, unsigned device, unsigned n)
+{
+    for (unsigned i = 0; i < n; ++i) {
+        info->out_map[info->n_out].device = (uint8_t)device;
+        info->out_map[info->n_out++].channel = (uint16_t)i;
     }
 }
 
@@ -306,7 +320,8 @@ static void io(void *ctx, const AudioBufferList *input, AudioBufferList *output,
     ca_lane in[BM_MAX_INPUTS], out[BM_MAX_OUTPUTS];
     for (unsigned c = 0; c < b->info.n_in; ++c)
         in[c] = b->input_slot[c] < 0 ? (ca_lane){0} : lane(input, (unsigned)b->input_slot[c]);
-    for (unsigned c = 0; c < b->info.n_out; ++c) out[c] = lane(output, c);
+    for (unsigned c = 0; c < b->info.n_out; ++c)
+        out[c] = b->output_slot[c] < 0 ? (ca_lane){0} : lane(output, (unsigned)b->output_slot[c]);
     uint64_t t = capture_time(b, now, stamp, wall);
 
     /* One block of output buffering, and at most one partial input block.
@@ -369,25 +384,28 @@ static void silence_loop(void *arg)
 
 /* Freeze the engine map, rebuilding only the corresponding HAL offsets.
  * A missing extra never shifts the engine channels of any later extra. */
-static unsigned make_plan(ca_backend *b, const ca_devices *s, ca_plan *plan, int *map,
-                          uint32_t *nin, uint32_t *nout)
+static unsigned make_plan(ca_backend *b, const ca_devices *s, ca_plan *plan,
+                          int *in_map, int *out_map, uint32_t *nin, uint32_t *nout)
 {
     unsigned present = 0;
     unsigned split = !strcmp(b->route[0].id, b->info.device_ids[0]) ? 0u : 1u;
     *nin = 0; *nout = 0;
-    plan->n = 0;
+    memset(plan, 0, sizeof *plan);
     plan->rate = b->info.sample_rate;
-    for (unsigned c = 0; c < b->info.n_in; ++c) map[c] = -1;
+    for (unsigned c = 0; c < b->info.n_in; ++c) in_map[c] = -1;
+    for (unsigned c = 0; c < b->info.n_out; ++c) out_map[c] = -1;
     for (unsigned k = 0; k < b->n_routes; ++k) {
         const ca_route *r = &b->route[k];
         const ca_device *d = find_id(s, r->id);
         if (!d || d->nominal_rate != plan->rate || !d->info.n_rates ||
-            (!b->info.n_in && d->info.in_channels) || d->info.in_channels < r->count ||
-            (d->info.flags & BM_AUDIO_DEV_BUSY) || (!k && d->info.out_channels < b->info.n_out))
+            (!b->info.n_in && d->info.in_channels) || d->info.in_channels < r->in_count ||
+            d->info.out_channels < r->out_count || (d->info.flags & BM_AUDIO_DEV_BUSY))
             continue;
         present |= 1u << (k <= split ? 0 : k - split);
+        plan->out_used[plan->n] = (uint16_t)r->out_count;
         plan->endpoint[plan->n++] = *d;
-        for (unsigned c = 0; c < r->count; ++c) map[r->slot + c] = (int)(*nin + c);
+        for (unsigned c = 0; c < r->in_count; ++c) in_map[r->in_slot + c] = (int)(*nin + c);
+        for (unsigned c = 0; c < r->out_count; ++c) out_map[r->out_slot + c] = (int)(*nout + c);
         *nin += d->info.in_channels;
         *nout += d->info.out_channels;
     }
@@ -395,7 +413,7 @@ static unsigned make_plan(ca_backend *b, const ca_devices *s, ca_plan *plan, int
     if (!plan->n || !master || plan->endpoint[0].object != master->object) {
         plan->n = 0;
         present &= ~1u;
-    } else if (split && map[b->route[1].slot] < 0) {
+    } else if (split && b->route[1].in_count && in_map[b->route[1].in_slot] < 0) {
         present &= ~1u;
     }
     return present;
@@ -409,7 +427,7 @@ static void detach(ca_backend *b)
     b->handle = NULL;
 }
 
-static int prepare(ca_backend *b, const ca_plan *plan, const int *map,
+static int prepare(ca_backend *b, const ca_plan *plan, const int *in_map, const int *out_map,
                    unsigned nin, unsigned nout, bool authorize)
 {
     atomic_store(&b->events, 0);
@@ -418,7 +436,8 @@ static int prepare(ca_backend *b, const ca_plan *plan, const int *map,
     b->attached = *plan;
     b->total_in = nin;
     b->total_out = nout;
-    memcpy(b->input_slot, map, b->info.n_in * sizeof *map);
+    memcpy(b->input_slot, in_map, b->info.n_in * sizeof *in_map);
+    memcpy(b->output_slot, out_map, b->info.n_out * sizeof *out_map);
     return BM_OK;
 }
 
@@ -474,15 +493,15 @@ static void monitor_loop(void *arg)
             ca_devices s = {0};
             if (b->driver->scan(b->driver_ctx, &s) == BM_OK) {
                 ca_plan p;
-                int map[BM_MAX_INPUTS];
+                int in_map[BM_MAX_INPUTS], out_map[BM_MAX_OUTPUTS];
                 uint32_t nin, nout;
-                unsigned present = make_plan(b, &s, &p, map, &nin, &nout);
+                unsigned present = make_plan(b, &s, &p, in_map, out_map, &nin, &nout);
                 if (b->handle && (!same_plan(&b->attached, &p) ||
                                   (b->driver->valid && !b->driver->valid(b->driver_ctx, b->handle)))) {
                     lose_native(b);
                 }
                 if (!b->handle && p.n && atomic_load(&b->running)) {
-                    if (prepare(b, &p, map, nin, nout, false) == BM_OK && activate(b) < 0)
+                    if (prepare(b, &p, in_map, out_map, nin, nout, false) == BM_OK && activate(b) < 0)
                         detach(b);
                 }
                 atomic_store(&b->present, b->handle ? present : present & ~1u);
@@ -540,22 +559,22 @@ static int open_stream(bm_audio_backend *base, const bm_audio_config *cfg,
         (master->aggregate && cfg->n_extra)) goto done;
     const ca_device *capture = mic ? mic : master;
     int nin = channels(cfg->master.in_channels, capture->info.in_channels, BM_MAX_INPUTS);
-    int nout = channels(cfg->out_channels, master->info.out_channels, BM_MAX_OUTPUTS);
+    int nout = channels(cfg->master.out_channels, master->info.out_channels, BM_MAX_OUTPUTS);
     if (nin < 0 || nout < 0 || (!nin && !nout)) goto done;
     b->n_routes = 0;
-    route_add(b, master, 0, mic ? 0u : (unsigned)nin);
-    if (mic) route_add(b, mic, 0, (unsigned)nin);
+    route_add(b, master, 0, mic ? 0u : (unsigned)nin, 0, (unsigned)nout);
+    if (mic) route_add(b, mic, 0, (unsigned)nin, 0, 0u);
     i.n_devices = 1;
-    i.n_out = (unsigned)nout;
     if (mic) ca_stable_id(i.device_ids[0], master->info.id, mic->info.id);
     else memcpy(i.device_ids[0], master->info.id, BM_ID_LEN);
     inputs_add(&i, 0, (unsigned)nin);
+    outputs_add(&i, 0, (unsigned)nout);
     i.in_latency_frames[0] = nin ? capture->in_latency + i.block_frames : 0;
-    i.out_latency_frames = nout ? master->out_latency + i.block_frames : 0;
+    i.out_latency_frames[0] = nout ? master->out_latency + i.block_frames : 0;
     for (unsigned e = 0; e < cfg->n_extra; ++e) {
         const ca_device *d;
         if (!cfg->extra[e].id[0]) {
-            /* An unspecified input-only extra follows the system input. */
+            /* An unspecified extra follows the system input. */
             d = find_object(&s, s.default_in);
         } else d = find_id(&s, cfg->extra[e].id);
         if (!d) { rc = BM_ERR_NOT_FOUND; goto done; }
@@ -563,13 +582,16 @@ static int open_stream(bm_audio_backend *base, const bm_audio_config *cfg,
         if (d->aggregate || !rate_matches(d, i.sample_rate)) goto done;
         for (unsigned j = 0; j < b->n_routes; ++j)
             if (!strcmp(d->info.id, b->route[j].id)) { rc = BM_ERR_INVALID; goto done; }
-        int n = channels(cfg->extra[e].in_channels, d->info.in_channels, BM_MAX_INPUTS - i.n_in);
-        if (n <= 0) goto done;
-        route_add(b, d, i.n_in, (unsigned)n);
+        int ein = channels(cfg->extra[e].in_channels, d->info.in_channels, BM_MAX_INPUTS - i.n_in);
+        int eout = channels(cfg->extra[e].out_channels, d->info.out_channels, BM_MAX_OUTPUTS - i.n_out);
+        if (ein < 0 || eout < 0 || (!ein && !eout)) goto done;
+        route_add(b, d, i.n_in, (unsigned)ein, i.n_out, (unsigned)eout);
         unsigned k = i.n_devices++;
         memcpy(i.device_ids[k], d->info.id, BM_ID_LEN);
-        inputs_add(&i, k, (unsigned)n);
-        i.in_latency_frames[k] = d->in_latency + i.block_frames;
+        inputs_add(&i, k, (unsigned)ein);
+        outputs_add(&i, k, (unsigned)eout);
+        i.in_latency_frames[k] = ein ? d->in_latency + i.block_frames : 0;
+        i.out_latency_frames[k] = eout ? d->out_latency + i.block_frames : 0;
     }
 
     b->info = i;
@@ -582,10 +604,10 @@ static int open_stream(bm_audio_backend *base, const bm_audio_config *cfg,
     for (unsigned c = 0; c < i.n_in; ++c) b->in[c] = b->audio + c * i.block_frames;
     for (unsigned c = 0; c < i.n_out; ++c) b->out[c] = b->audio + (c + i.n_in) * i.block_frames;
     ca_plan plan;
-    int map[BM_MAX_INPUTS];
+    int in_map[BM_MAX_INPUTS], out_map[BM_MAX_OUTPUTS];
     uint32_t pi, po;
-    unsigned present = make_plan(b, &s, &plan, map, &pi, &po);
-    rc = prepare(b, &plan, map, pi, po, i.n_in != 0);
+    unsigned present = make_plan(b, &s, &plan, in_map, out_map, &pi, &po);
+    rc = prepare(b, &plan, in_map, out_map, pi, po, i.n_in != 0);
     if (rc == BM_OK) {
         *info = i;
         atomic_store(&b->present, present);
@@ -620,11 +642,11 @@ static int start(bm_audio_backend *base)
         int rc = b->driver->scan(b->driver_ctx, &s);
         if (rc == BM_OK) {
             ca_plan p;
-            int map[BM_MAX_INPUTS];
+            int in_map[BM_MAX_INPUTS], out_map[BM_MAX_OUTPUTS];
             uint32_t pi, po;
-            unsigned present = make_plan(b, &s, &p, map, &pi, &po);
+            unsigned present = make_plan(b, &s, &p, in_map, out_map, &pi, &po);
             if (!p.n) rc = BM_ERR_NOT_FOUND;
-            else rc = prepare(b, &p, map, pi, po, false);
+            else rc = prepare(b, &p, in_map, out_map, pi, po, false);
             if (rc == BM_OK) atomic_store(&b->present, present);
         }
         free(s.v);

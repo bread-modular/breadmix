@@ -18,8 +18,9 @@ BM_TEST(model_defaults)
     BM_CHECK_STR(m->buses[1].name, "Bus 2");
     BM_CHECK_EQ_U(m->settings.sample_rate, 48000);
     BM_CHECK_EQ_U(m->settings.bit_depth, 24);
-    BM_CHECK_EQ_U(m->settings.out_left, 0);
-    BM_CHECK_EQ_U(m->settings.out_right, 1);
+    BM_CHECK_EQ_U(m->settings.n_devices, 0);
+    BM_CHECK_STR(m->settings.clock_master, "");
+    BM_CHECK_EQ_U(m->master.n_outputs, 0);
     BM_CHECK_NEAR(m->master.gain_db, 0.0, 0);
     BM_CHECK(m->session_dir[0] == '\0');
     BM_CHECK(m->buses[0].id != m->buses[1].id && m->buses[0].id != 0);

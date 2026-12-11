@@ -248,7 +248,7 @@ BM_TEST(output_lists_follow_their_rules)
     BM_CHECK_EQ_I(bm_output_list_set(dst, &n, src, 3, false), BM_ERR_INVALID);
     for (uint32_t i = 0; i <= BM_STRIP_OUTPUTS; i++) bm_output_ref_set(&src[i], "alsa:USB:0", (uint16_t)i);
     BM_CHECK_EQ_I(bm_output_list_set(dst, &n, src, BM_STRIP_OUTPUTS + 1, false), BM_ERR_FULL);
-    BM_CHECK_EQ_I(bm_output_list_set(dst, &n, src, BM_STRIP_OUTPUTS, true), BM_ERR_FULL);
+    BM_CHECK_EQ_I(bm_output_list_set(dst, &n, src, BM_STRIP_OUTPUTS + 1, true), BM_ERR_FULL);
     bm_output_ref_set(&src[1], "", 0);
     BM_CHECK_EQ_I(bm_output_list_set(dst, &n, src, 2, true), BM_ERR_INVALID);
     bm_output_ref_set_lr(&src[1], "alsa:USB:0", 0, BM_NO_INPUT);
@@ -422,7 +422,7 @@ BM_TEST(outputs_of_an_edited_file_are_read_with_care)
         "\"buses\":[{\"id\":1,\"name\":\"a\",\"role\":\"aux\"}]",
         "\"master\":{\"outputs\":7}",
         "\"master\":{\"outputs\":[{\"device\":\"\"}]}",
-        "\"master\":{\"outputs\":[{\"device\":\"x\"},{\"device\":\"x\"},{\"device\":\"x\"},{\"device\":\"x\"}]}",
+        "\"master\":{\"outputs\":[{\"device\":\"x\"},{\"device\":\"x\"},{\"device\":\"x\"},{\"device\":\"x\"},{\"device\":\"x\"}]}",
     };
     for (size_t i = 0; i < BM_ARRAY_LEN(bad); i++) {
         char text[512];

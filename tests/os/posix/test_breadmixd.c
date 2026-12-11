@@ -306,7 +306,8 @@ BM_TEST(api_routes)
     BM_CHECK_STR(tc_str(v, "engine.inputs.0.device"), "dummy:0");
     BM_CHECK_NEAR(tc_num(v, "engine.inputs.0.channels"), 3, 0);
     BM_CHECK_NEAR(tc_num(v, "engine.outputs"), 2, 0);
-    BM_CHECK_NEAR(tc_num(v, "engine.out.1"), 1, 0);
+    BM_CHECK_STR(tc_str(v, "engine.clock_master"), "dummy:0");
+    BM_CHECK_NEAR(tc_num(v, "master.outputs.0.right"), 1, 0);
     BM_CHECK(!bm_json_bool(tc_path(v, "session.open"), true));
     bm_json_free(v);
     tc_response_free(&r);
@@ -618,26 +619,26 @@ BM_TEST(engine_transport_midi)
 
     /* engine */
     EXPECT(w, "{\"op\":\"engine.start\"", "state");
-    EXPECT(w, "{\"op\":\"engine.set\",\"block_frames\":512,\"bit_depth\":16,\"out\":[1,0],"
-              "\"master\":{\"device\":\"dummy:0\",\"in_channels\":2},\"extra\":[]", "ack");
+    EXPECT(w, "{\"op\":\"engine.set\",\"block_frames\":512,\"bit_depth\":16,"
+              "\"clock_master\":\"dummy:0\",\"devices\":[{\"device\":\"dummy:0\",\"in_channels\":2,\"out_channels\":0}]", "ack");
     v = tc_wait(w, "state", 5000);
     BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
     BM_CHECK_NEAR(tc_num(v, "engine.block_frames"), 512, 0);
     BM_CHECK_NEAR(tc_num(v, "engine.bit_depth"), 16, 0);
     BM_CHECK_NEAR(tc_num(v, "engine.sample_rate"), 48000, 0);   /* not given: kept */
-    BM_CHECK_NEAR(tc_num(v, "engine.out.0"), 1, 0);
-    BM_CHECK_STR(tc_str(v, "engine.master.device"), "dummy:0");
+    BM_CHECK_STR(tc_str(v, "engine.clock_master"), "dummy:0");
+    BM_CHECK_STR(tc_str(v, "engine.active_clock_master"), "dummy:0");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.devices")), 1);
     bm_json_free(v);
     EXPECT(w, "{\"op\":\"engine.set\",\"bit_depth\":20", "invalid");
     EXPECT(w, "{\"op\":\"engine.set\",\"bit_depth\":\"24\"", "bad_request");
-    EXPECT(w, "{\"op\":\"engine.set\",\"out\":[0]", "bad_request");
-    EXPECT(w, "{\"op\":\"engine.set\",\"out\":[0,-1]", "invalid");
+    EXPECT(w, "{\"op\":\"engine.set\",\"devices\":{}", "bad_request");
+    EXPECT(w, "{\"op\":\"engine.set\",\"devices\":[{\"device\":\"dummy:0\"},{\"device\":\"dummy:0\"}]", "invalid");
+    EXPECT(w, "{\"op\":\"engine.set\",\"clock_master\":\"nowhere:1\"", "invalid");
     EXPECT(w, "{\"op\":\"engine.set\",\"extra\":{}", "bad_request");
-    EXPECT(w, "{\"op\":\"engine.set\",\"extra\":[{\"device\":\"nowhere:1\"}]", "not_found");
-    EXPECT(w, "{\"op\":\"engine.set\",\"master\":{\"device\":\"nowhere:1\"}", "not_found");
     v = get_state(w);   /* the old settings run on */
     BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
-    BM_CHECK_STR(tc_str(v, "engine.master.device"), "dummy:0");
+    BM_CHECK_STR(tc_str(v, "engine.clock_master"), "dummy:0");
     bm_json_free(v);
     EXPECT(w, "{\"op\":\"engine.stop\"", "ack");
     v = tc_wait(w, "state", 3000);
@@ -999,20 +1000,21 @@ BM_TEST(interactive_no_cards_and_engine_default)
     bm_json *v = get_state(w);
     BM_CHECK(!bm_json_bool(tc_path(v, "session.open"), true));
     BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
-    BM_CHECK_STR(tc_str(v, "engine.master.device"), "");
-    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.extra")), 0);
+    BM_CHECK_STR(tc_str(v, "engine.clock_master"), "");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.devices")), 0);
     BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.inputs")), 0);
     BM_CHECK_NEAR(tc_num(v, "engine.outputs"), 0, 0);
     bm_json_free(v);
 
-    /* Adding an extra input card without a clock master is rejected. */
+    /* Adding an extra input card without a clock master is rejected in legacy form. */
     EXPECT(w, "{\"op\":\"engine.set\",\"extra\":[{\"device\":\"dummy:0\"}]", "invalid");
 
     /* Selecting an audio card makes it available immediately while running. */
-    EXPECT(w, "{\"op\":\"engine.set\",\"master\":{\"device\":\"dummy:0\",\"in_channels\":0},\"extra\":[]", "ack");
+    EXPECT(w, "{\"op\":\"engine.set\",\"devices\":[{\"device\":\"dummy:0\",\"in_channels\":0,\"out_channels\":0}],\"clock_master\":\"dummy:0\"", "ack");
     v = tc_wait(w, "state", 5000);
     BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
-    BM_CHECK_STR(tc_str(v, "engine.master.device"), "dummy:0");
+    BM_CHECK_STR(tc_str(v, "engine.clock_master"), "dummy:0");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.devices")), 1);
     BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.inputs")), 1);
     bm_json_free(v);
 
@@ -1028,7 +1030,8 @@ BM_TEST(interactive_no_cards_and_engine_default)
     v = get_state(w);
     BM_CHECK(!bm_json_bool(tc_path(v, "session.open"), true));
     BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
-    BM_CHECK_STR(tc_str(v, "engine.master.device"), "");
+    BM_CHECK_STR(tc_str(v, "engine.clock_master"), "");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.devices")), 0);
     BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.inputs")), 0);
     bm_json_free(v);
 
@@ -1045,7 +1048,8 @@ BM_TEST(interactive_no_cards_and_engine_default)
     v = get_state(w);
     BM_CHECK(bm_json_bool(tc_path(v, "session.open"), false));
     BM_CHECK(bm_json_bool(tc_path(v, "engine.running"), false));
-    BM_CHECK_STR(tc_str(v, "engine.master.device"), "dummy:0");
+    BM_CHECK_STR(tc_str(v, "engine.clock_master"), "dummy:0");
+    BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.devices")), 1);
     BM_CHECK_EQ_U(bm_json_len(tc_path(v, "engine.inputs")), 1);
     bm_json_free(v);
 

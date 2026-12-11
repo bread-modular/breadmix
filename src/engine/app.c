@@ -148,6 +148,11 @@ struct bm_app {
     bm_playback         *playback;
     bm_automation       *automation;
     bm_audio_stream_info info;
+    bm_app_engine_state  eng_state;       /* configured devices' live status (lock) */
+    uint64_t             dev_probe_ns;    /* next enumerate() probe for offline/gone cards */
+    uint64_t             reconnect_backoff_ns;
+    uint32_t             reconnect_last_mask;
+    atomic_bool          dev_probe_now;   /* set by bm_app_devices_changed / list */
     /* What the realtime side was last told of the direct outs of every bus
      * slot and of the master's further outputs (vlock).  The mixer has one
      * switch per output; an output that stays keeps the switch it has
@@ -393,14 +398,17 @@ static uint16_t resolve_input_locked(const bm_app *a, const bm_input_ref *in, ui
     return BM_NO_INPUT;
 }
 
-/* (device id, channel) -> output channel of the open stream.  The stream
- * plays on the clock master only (device_ids[0]): the direct out of any
- * other card resolves to nothing and is silent. */
+/* (device id, channel) -> flat output channel of the open stream. */
 static uint16_t resolve_output_locked(const bm_app *a, const bm_output_ref *out, uint16_t channel)
 {
-    if (out->device[0] == '\0' || a->info.n_devices == 0) return BM_NO_INPUT;
-    if (strcmp(a->info.device_ids[0], out->device) != 0) return BM_NO_INPUT;
-    return channel < a->info.n_out ? channel : BM_NO_INPUT;
+    if (out->device[0] == '\0') return BM_NO_INPUT;
+    for (uint32_t i = 0; i < a->info.n_out; i++) {
+        uint8_t dev = a->info.out_map[i].device;
+        if (a->info.out_map[i].channel == channel &&
+            strcmp(a->info.device_ids[dev], out->device) == 0)
+            return (uint16_t)i;
+    }
+    return BM_NO_INPUT;
 }
 
 static void push_output_v(bm_app *a, bm_strip_kind kind, uint16_t slot, uint8_t index, bool on,
@@ -589,11 +597,12 @@ static void copy_model_locked(bm_app *a, bm_model *out)
 /* Sends the whole model to a freshly prepared engine. */
 static void sync_all_v(bm_app *a)
 {
+    /* Master outputs are managed exclusively via BM_CTL_BUS_OUTPUT below. */
     bm_ctl_msg m;
     memset(&m, 0, sizeof m);
     m.frame = BM_FRAME_NOW;
     m.type = BM_CTL_OUTPUT_CONFIG;
-    m.aux = (uint32_t)a->model.settings.out_left | ((uint32_t)a->model.settings.out_right << 16);
+    m.aux = (uint32_t)BM_NO_INPUT | ((uint32_t)BM_NO_INPUT << 16);
     push_v(a, &m);
 
     for (uint32_t i = 0; i < a->model.n_buses; i++)
@@ -2180,15 +2189,17 @@ static void watch_devices_locked(bm_app *a)
         const bool was_gone = (a->dev_gone >> k) & 1u;
         if (st.dev[k].present == !was_gone) continue;
         a->dev_gone ^= 1u << k;
-        const char *role = k == 0 ? "the clock master" : "an input card";
-        if (!st.dev[k].present)
+        const char *role = k == 0 ? "the clock master" : "an audio interface";
+        if (!st.dev[k].present) {
             notice_locked(a, BM_LOG_ERROR,
                           "Sound card %s (%s) stopped responding: %s%s", a->info.device_ids[k], role,
-                          k == 0 ? "nothing is heard and its inputs are silent"
-                                 : "its inputs are silent",
+                          k == 0 ? "its clock and I/O are interrupted"
+                                 : "its inputs and outputs are silent",
                           a->rec_take ? "; the take goes on" : "");
-        else
+            if (k == 0) atomic_store_explicit(&a->dev_probe_now, true, memory_order_release);
+        } else {
             notice_locked(a, BM_LOG_INFO, "Sound card %s is back", a->info.device_ids[k]);
+        }
     }
 }
 
@@ -2321,48 +2332,263 @@ static void idle_clock_thread(void *arg)
     }
 }
 
+static int validate_settings(const bm_settings *s)
+{
+    if (!s) return BM_ERR_INVALID;
+    if (s->bit_depth != 16 && s->bit_depth != 24) return BM_ERR_INVALID;
+    if (s->n_devices > BM_MAX_DEVICES) return BM_ERR_INVALID;
+    if (!memchr(s->clock_master, 0, sizeof s->clock_master)) return BM_ERR_INVALID;
+    if (s->n_devices == 0)
+        return s->clock_master[0] == '\0' ? BM_OK : BM_ERR_INVALID;
+    bool master_found = s->clock_master[0] == '\0';
+    for (uint32_t i = 0; i < s->n_devices; i++) {
+        if (!memchr(s->devices[i].id, 0, sizeof s->devices[i].id) || s->devices[i].id[0] == '\0')
+            return BM_ERR_INVALID;
+        if (!memchr(s->devices[i].name, 0, sizeof s->devices[i].name)) return BM_ERR_INVALID;
+        for (uint32_t j = 0; j < i; j++)
+            if (strcmp(s->devices[i].id, s->devices[j].id) == 0) return BM_ERR_INVALID;
+        if (s->clock_master[0] && strcmp(s->devices[i].id, s->clock_master) == 0)
+            master_found = true;
+    }
+    return master_found ? BM_OK : BM_ERR_INVALID;
+}
+
+static void normalize_settings(bm_settings *s)
+{
+    bm_settings clean;
+    memset(&clean, 0, sizeof clean);
+    clean.sample_rate = s->sample_rate;
+    clean.bit_depth = s->bit_depth;
+    clean.block_frames = s->block_frames;
+    clean.n_devices = s->n_devices < BM_MAX_DEVICES ? s->n_devices : BM_MAX_DEVICES;
+    for (uint32_t i = 0; i < clean.n_devices; i++) {
+        bm_strlcpy(clean.devices[i].id, s->devices[i].id, sizeof clean.devices[i].id);
+        bm_strlcpy(clean.devices[i].name, s->devices[i].name, sizeof clean.devices[i].name);
+        clean.devices[i].in_channels = s->devices[i].in_channels;
+        clean.devices[i].out_channels = s->devices[i].out_channels;
+    }
+    bm_strlcpy(clean.clock_master, s->clock_master, sizeof clean.clock_master);
+    *s = clean;
+}
+
+static void sync_stopped_engine_state_locked(bm_app *a)
+{
+    const bm_settings *s = &a->model.settings;
+    memset(&a->eng_state, 0, sizeof a->eng_state);
+    a->eng_state.n_devices = s->n_devices;
+    for (uint32_t i = 0; i < s->n_devices && i < BM_MAX_DEVICES; i++) {
+        bm_strlcpy(a->eng_state.devices[i].id, s->devices[i].id, sizeof a->eng_state.devices[i].id);
+        bm_strlcpy(a->eng_state.devices[i].name,
+                   s->devices[i].name[0] ? s->devices[i].name : s->devices[i].id,
+                   sizeof a->eng_state.devices[i].name);
+        a->eng_state.devices[i].status = BM_DEV_STOPPED;
+        a->eng_state.devices[i].role = BM_DEV_ROLE_NONE;
+    }
+}
+
+static bool dev_supports_rate(const bm_audio_device_info *d, uint32_t rate)
+{
+    if (d->n_rates == 0) return false;
+    for (uint32_t i = 0; i < d->n_rates && i < BM_MAX_RATES; i++)
+        if (d->rates[i] == rate) return true;
+    return false;
+}
+
+static const char *dev_status_word(uint8_t st)
+{
+    switch (st) {
+    case BM_DEV_OFFLINE:       return "offline";
+    case BM_DEV_BUSY:          return "in use by another program";
+    case BM_DEV_RATE_MISMATCH: return "at a different sample rate";
+    case BM_DEV_UNSUPPORTED:   return "incompatible with this configuration";
+    default:                   return "unavailable";
+    }
+}
+
+static const char *dev_label(const bm_device_model *d)
+{
+    return d->name[0] ? d->name : d->id;
+}
+
+static void classify_configured_devices(const bm_settings *s, uint32_t want_rate,
+                                        const bm_audio_device_info *found, int n_found,
+                                        uint8_t status[BM_MAX_DEVICES], int found_idx[BM_MAX_DEVICES])
+{
+    for (uint32_t i = 0; i < s->n_devices && i < BM_MAX_DEVICES; i++) {
+        int match = -1;
+        for (int f = 0; f < n_found; f++)
+            if (strcmp(found[f].id, s->devices[i].id) == 0) { match = f; break; }
+        found_idx[i] = match;
+        if (match < 0) {
+            status[i] = BM_DEV_OFFLINE;
+        } else if (found[match].flags & BM_AUDIO_DEV_BUSY) {
+            status[i] = BM_DEV_BUSY;
+        } else if (!dev_supports_rate(&found[match], want_rate)) {
+            status[i] = BM_DEV_RATE_MISMATCH;
+        } else if ((s->devices[i].in_channels && s->devices[i].in_channels > found[match].in_channels) ||
+                   (s->devices[i].out_channels && s->devices[i].out_channels > found[match].out_channels) ||
+                   (!found[match].in_channels && !found[match].out_channels)) {
+            status[i] = BM_DEV_UNSUPPORTED;
+        } else {
+            status[i] = BM_DEV_ACTIVE;
+        }
+    }
+}
+
 static int engine_start_locked(bm_app *a)
 {
     if (a->running) return BM_ERR_STATE;
     bm_audio_backend *b = a->cfg.audio;
-    const bm_settings *s = &a->model.settings;
-    if (s->master.id[0] == '\0' && s->n_extra > 0) return BM_ERR_INVALID;
-    const bool no_cards = s->master.id[0] == '\0' && s->n_extra == 0;
+    bm_settings *s = &a->model.settings;
+    if (validate_settings(s) != BM_OK) return BM_ERR_INVALID;
+
+    const uint32_t want_rate = s->sample_rate ? s->sample_rate : BM_DEFAULT_SAMPLE_RATE;
+    const uint32_t want_block = s->block_frames ? s->block_frames : BM_DEFAULT_BLOCK_FRAMES;
+    if (want_block > BM_MAX_BLOCK || want_rate < 1000 || want_rate > 768000)
+        return BM_ERR_UNSUPPORTED;
 
     a->engine = bm_engine_create();
     if (!a->engine) return BM_ERR_NOMEM;
 
-    int rc = BM_OK;
-    if (no_cards) {
-        const uint32_t rate = s->sample_rate ? s->sample_rate : BM_DEFAULT_SAMPLE_RATE;
-        const uint32_t block = s->block_frames ? s->block_frames : BM_DEFAULT_BLOCK_FRAMES;
-        if (block > BM_MAX_BLOCK || rate < 1000 || rate > 768000) {
-            free_modules_locked(a);
-            return BM_ERR_UNSUPPORTED;
-        }
-        memset(&a->info, 0, sizeof a->info);
-        a->info.sample_rate = rate;
-        a->info.block_frames = block;
-    } else {
-        bm_audio_config cfg;
-        memset(&cfg, 0, sizeof cfg);
-        cfg.sample_rate = s->sample_rate;
-        cfg.block_frames = s->block_frames;
-        bm_strlcpy(cfg.master.id, s->master.id, sizeof cfg.master.id);
-        cfg.master.in_channels = s->master.in_channels;
-        cfg.n_extra = s->n_extra < BM_MAX_DEVICES - 1 ? s->n_extra : BM_MAX_DEVICES - 1;
-        for (uint32_t i = 0; i < cfg.n_extra; i++) {
-            bm_strlcpy(cfg.extra[i].id, s->extra[i].id, sizeof cfg.extra[i].id);
-            cfg.extra[i].in_channels = s->extra[i].in_channels;
-        }
-        cfg.process = bm_engine_process;
-        cfg.user = a->engine;
+    bm_app_engine_state es;
+    memset(&es, 0, sizeof es);
+    es.n_devices = s->n_devices;
+    for (uint32_t i = 0; i < s->n_devices; i++) {
+        bm_strlcpy(es.devices[i].id, s->devices[i].id, sizeof es.devices[i].id);
+        bm_strlcpy(es.devices[i].name, dev_label(&s->devices[i]), sizeof es.devices[i].name);
+    }
 
-        rc = b->vt->open(b, &cfg, &a->info);
-        if (rc != BM_OK) {
+    int rc = BM_OK;
+    bool use_idle = s->n_devices == 0;
+    bool all_offline_notice = false;
+    bool promoted = false;
+    int pref_idx = -1, master_idx = -1;
+    uint8_t status[BM_MAX_DEVICES];
+    memset(status, 0, sizeof status);
+
+    if (!use_idle) {
+        bm_audio_device_info *found = calloc(64, sizeof *found);
+        if (!found) {
             free_modules_locked(a);
-            return rc;
+            return BM_ERR_NOMEM;
         }
+        int n_found = b->vt->enumerate(b, found, 64);
+        if (n_found < 0) {
+            free(found);
+            free_modules_locked(a);
+            return n_found;
+        }
+        if (n_found > 64) n_found = 64;
+
+        int found_idx[BM_MAX_DEVICES];
+        classify_configured_devices(s, want_rate, found, n_found, status, found_idx);
+        for (uint32_t i = 0; i < s->n_devices; i++) {
+            if (found_idx[i] >= 0 && found[found_idx[i]].name[0]) {
+                bm_strlcpy(s->devices[i].name, found[found_idx[i]].name, sizeof s->devices[i].name);
+                bm_strlcpy(es.devices[i].name, found[found_idx[i]].name, sizeof es.devices[i].name);
+            }
+            es.devices[i].status = status[i];
+        }
+        free(found);
+
+        pref_idx = 0;
+        if (s->clock_master[0]) {
+            for (uint32_t i = 0; i < s->n_devices; i++)
+                if (strcmp(s->devices[i].id, s->clock_master) == 0) { pref_idx = (int)i; break; }
+        }
+        if (status[pref_idx] == BM_DEV_ACTIVE) {
+            master_idx = pref_idx;
+        } else {
+            for (uint32_t i = 0; i < s->n_devices; i++)
+                if (status[i] == BM_DEV_ACTIVE) { master_idx = (int)i; promoted = true; break; }
+        }
+
+        if (master_idx < 0) {
+            /* Zero usable devices: if any device is physically present but busy
+             * or rate-mismatched/incompatible, fail loudly so settings edits
+             * report the problem; if every configured device is offline, run on
+             * the software clock and wait for one to come back. */
+            bool any_busy = false, any_present = false;
+            for (uint32_t i = 0; i < s->n_devices; i++) {
+                if (status[i] == BM_DEV_BUSY) any_busy = true;
+                if (status[i] != BM_DEV_OFFLINE) any_present = true;
+            }
+            if (any_busy) {
+                free_modules_locked(a);
+                return BM_ERR_BUSY;
+            }
+            if (any_present) {
+                free_modules_locked(a);
+                return BM_ERR_UNSUPPORTED;
+            }
+            use_idle = true;
+            all_offline_notice = true;
+        } else {
+            bm_audio_config cfg;
+            uint32_t cfg_to_set[BM_MAX_DEVICES];
+            memset(&cfg, 0, sizeof cfg);
+            cfg.sample_rate = want_rate;
+            cfg.block_frames = want_block;
+            bm_strlcpy(cfg.master.id, s->devices[master_idx].id, sizeof cfg.master.id);
+            cfg.master.in_channels = s->devices[master_idx].in_channels;
+            cfg.master.out_channels = s->devices[master_idx].out_channels;
+            cfg_to_set[0] = (uint32_t)master_idx;
+            for (uint32_t i = 0; i < s->n_devices && cfg.n_extra < BM_MAX_DEVICES - 1; i++) {
+                if ((int)i == master_idx || status[i] != BM_DEV_ACTIVE) continue;
+                uint32_t e = cfg.n_extra++;
+                bm_strlcpy(cfg.extra[e].id, s->devices[i].id, sizeof cfg.extra[e].id);
+                cfg.extra[e].in_channels = s->devices[i].in_channels;
+                cfg.extra[e].out_channels = s->devices[i].out_channels;
+                cfg_to_set[1 + e] = i;
+            }
+            cfg.process = bm_engine_process;
+            cfg.user = a->engine;
+
+            rc = b->vt->open(b, &cfg, &a->info);
+            if (rc != BM_OK && rc != BM_ERR_ACCESS && cfg.n_extra > 0) {
+                /* E.g. master is a CoreAudio Aggregate Device (no extras allowed)
+                 * or an extra device failed mid-open: keep the master running. */
+                for (uint32_t e = 0; e < cfg.n_extra; e++)
+                    es.devices[cfg_to_set[1 + e]].status = BM_DEV_UNSUPPORTED;
+                cfg.n_extra = 0;
+                rc = b->vt->open(b, &cfg, &a->info);
+            }
+            if (rc != BM_OK) {
+                free_modules_locked(a);
+                return rc;
+            }
+
+            /* Record active roles, open channel counts, and latencies. */
+            for (uint32_t i = 0; i < s->n_devices; i++) {
+                if (es.devices[i].status == BM_DEV_ACTIVE) es.devices[i].status = BM_DEV_UNSUPPORTED;
+                es.devices[i].role = BM_DEV_ROLE_NONE;
+            }
+            for (uint32_t k = 0; k < a->info.n_devices; k++) {
+                const uint32_t idx = cfg_to_set[k];
+                es.devices[idx].status = BM_DEV_ACTIVE;
+                es.devices[idx].role = k == 0
+                    ? (promoted ? BM_DEV_ROLE_FALLBACK_MASTER : BM_DEV_ROLE_MASTER)
+                    : BM_DEV_ROLE_EXTRA;
+                es.devices[idx].in_latency_frames = a->info.in_latency_frames[k];
+                es.devices[idx].out_latency_frames = a->info.out_latency_frames[k];
+            }
+            for (uint32_t c = 0; c < a->info.n_in; c++) {
+                const uint8_t k = a->info.in_map[c].device;
+                if (k < a->info.n_devices) es.devices[cfg_to_set[k]].open_in++;
+            }
+            for (uint32_t c = 0; c < a->info.n_out; c++) {
+                const uint8_t k = a->info.out_map[c].device;
+                if (k < a->info.n_devices) es.devices[cfg_to_set[k]].open_out++;
+            }
+            bm_strlcpy(es.active_clock_master, a->info.device_ids[0],
+                       sizeof es.active_clock_master);
+        }
+    }
+
+    if (use_idle) {
+        memset(&a->info, 0, sizeof a->info);
+        a->info.sample_rate = want_rate;
+        a->info.block_frames = want_block;
     }
 
     bm_mixer_config mc = { a->info.sample_rate, a->info.block_frames };
@@ -2396,7 +2622,7 @@ static int engine_start_locked(bm_app *a)
         a->rt_open = true;
         bm_mutex_unlock(a->vlock);
         fx_commit_locked(a, &a->model);
-        if (no_cards) {
+        if (use_idle) {
             atomic_store_explicit(&a->idle_frames, 0, memory_order_relaxed);
             atomic_store_explicit(&a->idle_run, true, memory_order_release);
             a->idle_thread = bm_thread_create("bm-idle", BM_PRIO_NORMAL, idle_clock_thread, a);
@@ -2408,13 +2634,14 @@ static int engine_start_locked(bm_app *a)
     }
     if (rc != BM_OK) {
         close_rt_locked(a);
-        if (!no_cards) b->vt->close(b);
+        if (!use_idle) b->vt->close(b);
         fx_release_all_locked(a);       /* no block ran: they are all unused */
         free_modules_locked(a);
         return rc;
     }
 
-    a->idle_stream = no_cards;
+    a->idle_stream = use_idle;
+    a->eng_state = es;
     /* The settings now say what is really running. */
     bm_mutex_lock(a->vlock);
     if (a->model.settings.sample_rate != a->info.sample_rate ||
@@ -2425,6 +2652,7 @@ static int engine_start_locked(bm_app *a)
     bm_mutex_unlock(a->vlock);
     a->dev_gone = 0;
     a->dev_watch_ns = 0;
+    a->dev_probe_ns = bm_time_ns() + 1500ull * 1000000u;
     a->take_kept = false;
     const uint32_t take = a->tp.take;        /* the selection survives a restart */
     const bm_frames_t frame = a->tp.frame;
@@ -2436,6 +2664,27 @@ static int engine_start_locked(bm_app *a)
     timeline_rebuild_locked(a);
     a->model.revision++;
     emit_type_locked(a, BM_APP_EVT_STATE);
+
+    if (all_offline_notice) {
+        if (s->n_devices == 1)
+            notice_locked(a, BM_LOG_WARN, "%s is offline; running without audio hardware",
+                          dev_label(&s->devices[0]));
+        else
+            notice_locked(a, BM_LOG_WARN,
+                          "Configured audio interfaces are offline; running without audio hardware");
+    } else if (promoted && pref_idx >= 0 && master_idx >= 0) {
+        notice_locked(a, BM_LOG_WARN, "%s is %s; using %s as clock master",
+                      dev_label(&s->devices[pref_idx]), dev_status_word(es.devices[pref_idx].status),
+                      dev_label(&s->devices[master_idx]));
+    }
+    if (!all_offline_notice) {
+        for (uint32_t i = 0; i < s->n_devices; i++) {
+            if ((int)i == pref_idx && promoted) continue;
+            if (es.devices[i].status != BM_DEV_ACTIVE)
+                notice_locked(a, BM_LOG_WARN, "%s is %s",
+                              dev_label(&s->devices[i]), dev_status_word(es.devices[i].status));
+        }
+    }
     return BM_OK;
 }
 
@@ -2490,6 +2739,7 @@ static void engine_stop_locked(bm_app *a)
     free_modules_locked(a);
     a->idle_stream = false;
     a->running = false;
+    sync_stopped_engine_state_locked(a);
     /* The position survives an engine restart; what was under way does not. */
     const uint32_t take = a->tp.take;
     const bm_frames_t frame = a->tp.frame;
@@ -2692,6 +2942,7 @@ bm_app *bm_app_create(const bm_app_config *cfg)
     atomic_init(&a->midi_off, false);
     atomic_init(&a->idle_run, false);
     atomic_init(&a->idle_frames, 0);
+    atomic_init(&a->dev_probe_now, false);
     a->group = malloc(GROUP_MAX * sizeof *a->group);    /* without it: one by one */
     a->fx_live = calloc(BM_INSERT_CAPACITY, sizeof *a->fx_live);
     a->fx_plan = calloc(1, sizeof *a->fx_plan);
@@ -2763,6 +3014,7 @@ void bm_app_destroy(bm_app *a)
 
 void bm_app_devices_changed(bm_app *a)
 {
+    atomic_store_explicit(&a->dev_probe_now, true, memory_order_release);
     emit_type_locked(a, BM_APP_EVT_DEVICES);
 }
 
@@ -2770,6 +3022,7 @@ int bm_app_list_audio_devices(bm_app *a, bm_audio_device_info *out, int max)
 {
     bm_mutex_lock(a->lock);
     int n = a->cfg.audio->vt->enumerate(a->cfg.audio, out, max);
+    atomic_store_explicit(&a->dev_probe_now, true, memory_order_release);
     bm_mutex_unlock(a->lock);
     return n;
 }
@@ -2816,6 +3069,107 @@ void bm_app_get_stream_info(bm_app *a, bm_audio_stream_info *out)
     bm_mutex_unlock(a->lock);
 }
 
+void bm_app_get_engine_state(bm_app *a, bm_app_engine_state *out)
+{
+    bm_mutex_lock(a->lock);
+    *out = a->eng_state;
+    bm_mutex_unlock(a->lock);
+}
+
+/* Re-evaluates configured devices while running: auto-reconnects an offline
+ * device that came back, or promotes a fallback clock master when the current
+ * clock master disappears.  Never interrupts playing or recording transport.
+ * Called only from bm_app_poll under a->lock (never from inside engine_stop). */
+static void reconnect_devices_locked(bm_app *a)
+{
+    if (!a->running || a->model.settings.n_devices == 0) return;
+    const bm_settings *s = &a->model.settings;
+    bool any_inactive = false;
+    uint32_t active_mask = 0;
+    int active_master_idx = -1;
+    for (uint32_t i = 0; i < s->n_devices && i < BM_MAX_DEVICES; i++) {
+        if (a->eng_state.devices[i].status == BM_DEV_ACTIVE) active_mask |= 1u << i;
+        else any_inactive = true;
+        if (a->eng_state.active_clock_master[0] &&
+            strcmp(s->devices[i].id, a->eng_state.active_clock_master) == 0)
+            active_master_idx = (int)i;
+    }
+    const bool master_gone = !a->idle_stream && (a->dev_gone & 1u) != 0;
+    const bool pending = a->eng_state.reconnect_pending;
+    if (!any_inactive && !master_gone && !pending) {
+        atomic_store_explicit(&a->dev_probe_now, false, memory_order_relaxed);
+        return;
+    }
+    const uint64_t now = bm_time_ns();
+    const bool forced = atomic_exchange_explicit(&a->dev_probe_now, false, memory_order_acq_rel);
+    if (!forced && !pending && now < a->dev_probe_ns) return;
+    if (forced || now >= a->dev_probe_ns) a->dev_probe_ns = now + 1500ull * 1000000u;
+
+    bm_audio_device_info *found = calloc(64, sizeof *found);
+    if (!found) return;
+    int n_found = a->cfg.audio->vt->enumerate(a->cfg.audio, found, 64);
+    if (n_found < 0) { free(found); return; }
+    if (n_found > 64) n_found = 64;
+
+    const uint32_t want_rate = s->sample_rate ? s->sample_rate : BM_DEFAULT_SAMPLE_RATE;
+    uint8_t status[BM_MAX_DEVICES];
+    int found_idx[BM_MAX_DEVICES];
+    classify_configured_devices(s, want_rate, found, n_found, status, found_idx);
+    free(found);
+
+    uint32_t usable_mask = 0;
+    for (uint32_t i = 0; i < s->n_devices && i < BM_MAX_DEVICES; i++)
+        if (status[i] == BM_DEV_ACTIVE) usable_mask |= 1u << i;
+
+    const bool returned = (usable_mask & ~active_mask) != 0;
+    const bool master_dropped = !a->idle_stream && active_master_idx >= 0 &&
+                                status[active_master_idx] != BM_DEV_ACTIVE;
+    const bool want_reconnect = returned || master_dropped;
+
+    if (!want_reconnect) {
+        if (a->eng_state.reconnect_pending) {
+            a->eng_state.reconnect_pending = false;
+            a->model.revision++;
+            emit_type_locked(a, BM_APP_EVT_STATE);
+        }
+        return;
+    }
+    if (usable_mask == a->reconnect_last_mask && now < a->reconnect_backoff_ns) return;
+
+    if (!bm_tp_idle(&a->tp)) {
+        if (!a->eng_state.reconnect_pending) {
+            a->eng_state.reconnect_pending = true;
+            a->model.revision++;
+            emit_type_locked(a, BM_APP_EVT_STATE);
+            notice_locked(a, BM_LOG_INFO, returned
+                          ? "Audio interface returned — will reconnect when transport stops"
+                          : "Clock master offline — will switch clock master when transport stops");
+        }
+        return;
+    }
+
+    a->eng_state.reconnect_pending = false;
+    a->reconnect_last_mask = usable_mask;
+    engine_stop_locked(a);
+    int rc = engine_start_locked(a);
+    if (rc != BM_OK) {
+        a->reconnect_backoff_ns = now + 5000ull * 1000000u;
+        notice_locked(a, BM_LOG_ERROR, "Audio reconnect failed: %s", bm_strerror(rc));
+        return;
+    }
+    uint32_t new_active_mask = 0;
+    for (uint32_t i = 0; i < s->n_devices && i < BM_MAX_DEVICES; i++)
+        if (a->eng_state.devices[i].status == BM_DEV_ACTIVE) new_active_mask |= 1u << i;
+    if (new_active_mask == active_mask) {
+        a->reconnect_backoff_ns = now + 5000ull * 1000000u;
+    } else {
+        a->reconnect_backoff_ns = 0;
+        emit_type_locked(a, BM_APP_EVT_DEVICES);
+        if (new_active_mask & ~active_mask)
+            notice_locked(a, BM_LOG_INFO, "Audio interface reconnected");
+    }
+}
+
 /* Shared by Apply and history. The caller holds lock, not vlock. */
 static int apply_settings_locked(bm_app *a, const bm_settings *settings)
 {
@@ -2824,11 +3178,14 @@ static int apply_settings_locked(bm_app *a, const bm_settings *settings)
     const bool want_running = was_running || a->engine_enabled;
     if (was_running) engine_stop_locked(a);
     a->model.settings = *settings;
+    normalize_settings(&a->model.settings);
+    sync_stopped_engine_state_locked(a);
     int rc = BM_OK;
     if (want_running) {
         rc = engine_start_locked(a);
         if (rc != BM_OK) {
             a->model.settings = old;
+            sync_stopped_engine_state_locked(a);
             if (was_running) {
                 int back = engine_start_locked(a);
                 if (back != BM_OK)
@@ -2842,12 +3199,53 @@ static int apply_settings_locked(bm_app *a, const bm_settings *settings)
     return rc;
 }
 
+/* When going from 0 configured devices to >=1 with no master outputs yet,
+ * auto-populate Master's first stereo (or mono) output on the first
+ * output-capable device as a convenient default. */
+static void auto_populate_master_output_locked(bm_app *a)
+{
+    if (a->model.master.n_outputs > 0 || a->model.settings.n_devices == 0) return;
+    char dev_id[BM_ID_LEN] = "";
+    uint16_t n_out = 0;
+    if (a->running && a->info.n_out > 0) {
+        const uint8_t d = a->info.out_map[0].device;
+        bm_strlcpy(dev_id, a->info.device_ids[d], sizeof dev_id);
+        for (uint32_t i = 0; i < a->info.n_out; i++)
+            if (a->info.out_map[i].device == d) n_out++;
+    } else {
+        bm_audio_device_info *found = calloc(64, sizeof *found);
+        int n_found = found ? a->cfg.audio->vt->enumerate(a->cfg.audio, found, 64) : 0;
+        if (n_found > 64) n_found = 64;
+        for (uint32_t i = 0; i < a->model.settings.n_devices && !dev_id[0]; i++) {
+            for (int f = 0; f < n_found; f++) {
+                if (strcmp(found[f].id, a->model.settings.devices[i].id) == 0 &&
+                    found[f].out_channels > 0) {
+                    bm_strlcpy(dev_id, found[f].id, sizeof dev_id);
+                    n_out = found[f].out_channels;
+                    break;
+                }
+            }
+        }
+        free(found);
+    }
+    if (!dev_id[0] || n_out == 0) return;
+    bm_output_ref ref;
+    bm_output_ref_set_lr(&ref, dev_id, 0, n_out > 1 ? 1 : 0);
+    bm_mutex_lock(a->vlock);
+    a->model.master.outputs[0] = ref;
+    a->model.master.n_outputs = 1;
+    if (a->running) sync_master_outs_v(a);
+    session_dirty_v(a);
+    bm_mutex_unlock(a->vlock);
+    a->model.revision++;
+    emit_type_locked(a, BM_APP_EVT_STATE);
+}
+
 int bm_app_set_settings(bm_app *a, const bm_settings *settings)
 {
-    if (!settings) return BM_ERR_INVALID;
-    if (settings->bit_depth != 16 && settings->bit_depth != 24) return BM_ERR_INVALID;
-    if (settings->n_extra > BM_MAX_DEVICES - 1) return BM_ERR_INVALID;
-    if (settings->master.id[0] == '\0' && settings->n_extra > 0) return BM_ERR_INVALID;
+    if (validate_settings(settings) != BM_OK) return BM_ERR_INVALID;
+    bm_settings clean = *settings;
+    normalize_settings(&clean);
 
     bm_mutex_lock(a->lock);
     drain_engine_events_locked(a);
@@ -2855,13 +3253,17 @@ int bm_app_set_settings(bm_app *a, const bm_settings *settings)
     int rc = BM_OK;
     if (!bm_tp_idle(&a->tp)) {
         rc = BM_ERR_STATE;
-    } else if (memcmp(&a->model.settings, settings, sizeof *settings) != 0) {
+    } else if (memcmp(&a->model.settings, &clean, sizeof clean) != 0) {
+        const bool had_devices = a->model.settings.n_devices > 0;
         bm_settings *old = malloc(sizeof *old);
         if (!old) rc = BM_ERR_NOMEM;
         else {
             *old = a->model.settings;
-            rc = apply_settings_locked(a, settings);
+            rc = apply_settings_locked(a, &clean);
             if (rc == BM_OK && memcmp(old, &a->model.settings, sizeof *old) != 0) {
+                a->reconnect_backoff_ns = 0;
+                if (!had_devices && a->model.settings.n_devices > 0)
+                    auto_populate_master_output_locked(a);
                 bm_mutex_lock(a->vlock);
                 history_append_v(a, (history_edit){ .settings = old });
                 session_dirty_v(a);
@@ -4959,6 +5361,7 @@ int bm_app_session_open(bm_app *a, const char *dir)
             refresh_insert_instances(a, NULL);
             history_reset_v(a);
             bm_mutex_unlock(a->vlock);
+            sync_stopped_engine_state_locked(a);
             tp_reset_locked(a);
             if (a->midi) {
                 bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
@@ -5082,6 +5485,7 @@ int bm_app_session_close(bm_app *a)
         a->model = *fresh;
         history_reset_v(a);
         bm_mutex_unlock(a->vlock);
+        sync_stopped_engine_state_locked(a);
         tp_reset_locked(a);
         if (a->midi) {
             bm_midi_control_set_mappings(a->midi, a->model.mappings, a->model.n_mappings);
@@ -5204,6 +5608,7 @@ int bm_app_poll(bm_app *a, bm_app_event *out, int max)
     bm_mutex_lock(a->lock);
     clone_busy_locked(a, false);
     drain_engine_events_locked(a);
+    reconnect_devices_locked(a);
     mix_follow_locked(a);
     midi_gate_locked(a);            /* also after a change that told nobody */
     if (a->mix_unsaved && bm_time_ns() >= a->mix_save_ns) mix_save_locked(a);

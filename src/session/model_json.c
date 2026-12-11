@@ -112,7 +112,9 @@ void bm_json_put_device(bm_json_out *o, const bm_device_model *d)
 {
     bm_json_begin_object(o);
     put_key_str(o, "device", d->id);
+    if (d->name[0]) put_key_str(o, "name", d->name);
     put_key_uint(o, "in_channels", d->in_channels);
+    put_key_uint(o, "out_channels", d->out_channels);
     bm_json_end_object(o);
 }
 
@@ -194,10 +196,9 @@ void bm_json_put_master(bm_json_out *o, const bm_model *m, bool wire)
     bm_json_begin_object(o);
     put_key_float(o, "gain", master->gain_db);
     put_key_bool(o, "mute", master->mute);
-    /* its further outputs, besides the two of the settings */
     bm_json_key(o, "outputs");
     put_outputs(o, master->outputs,
-                master->n_outputs < BM_STRIP_OUTPUTS - 1 ? master->n_outputs : BM_STRIP_OUTPUTS - 1);
+                master->n_outputs < BM_STRIP_OUTPUTS ? master->n_outputs : BM_STRIP_OUTPUTS);
     bm_json_key(o, "inserts");
     put_inserts(o, m, BM_STRIP_MASTER, 0, wire);
     bm_json_end_object(o);

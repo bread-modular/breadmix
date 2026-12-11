@@ -88,7 +88,9 @@ static bool afix_open(afix *f, bm_dummy_pace pace)
     f->model = malloc(sizeof *f->model);
     if (!f->audio || !f->app || !f->model) return false;
     bm_app_get_model(f->app, f->model);
-    bm_strlcpy(f->model->settings.master.id, "dummy:0", sizeof f->model->settings.master.id);
+    f->model->settings.n_devices = 1;
+    bm_strlcpy(f->model->settings.devices[0].id, "dummy:0", sizeof f->model->settings.devices[0].id);
+    bm_strlcpy(f->model->settings.clock_master, "dummy:0", sizeof f->model->settings.clock_master);
     if (bm_app_set_settings(f->app, &f->model->settings) != BM_OK) return false;
     if (bm_app_session_new(f->app, "s", RATE, 24) != BM_OK) return false;
     if (!bm_path_join(f->session, sizeof f->session, f->root, "s")) return false;

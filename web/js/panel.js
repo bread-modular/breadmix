@@ -276,26 +276,49 @@ export class Panel {
 
   #audioForm() {
     const edit = (f) => () => { this.draft = this.draft || this.#settings(); f(this.draft); this.audio(); };
+    this.addDev = el("select", "vsel");
+    this.addDev.setAttribute("aria-label", "Add audio interface");
+    this.addBtn = btn("btn", "Add", () => {
+      const id = this.addDev.value;
+      if (!id) return;
+      const dev = this.app.store.devices.audio.find((x) => x.id === id);
+      edit((d) => {
+        if (d.devices.some((x) => x.device === id)) return;
+        d.devices.push({ device: id, name: dev?.name || id, in_channels: 0, out_channels: 0 });
+        if (!d.clock_master) d.clock_master = id;
+      })();
+    }, "Add this audio interface");
+    $("cardAdd").append(this.addDev, this.addBtn);
+
     this.rate = select([], undefined, () => edit((d) => { d.sample_rate = Number(this.rate.value); })(), "Sample rate");
     this.depth = select([[16, "16 bit"], [24, "24 bit"]], 24, () => edit((d) => { d.bit_depth = Number(this.depth.value); })(), "Bit depth");
     this.block = select([], undefined, () => edit((d) => { d.block_frames = Number(this.block.value); })(), "Block size");
-    this.outL = select([], undefined, () => edit((d) => { d.out = [Number(this.outL.value), d.out[1]]; })(), "Master left output");
-    this.outR = select([], undefined, () => edit((d) => { d.out = [d.out[0], Number(this.outR.value)]; })(), "Master right output");
-    $("aFormat").append(el("label", "fld", "Sample rate", this.rate), el("label", "fld", "Recorded files", this.depth), el("label", "fld", "Block", this.block),
-      el("label", "fld", "Master out L", this.outL), el("label", "fld", "Master out R", this.outR));
+    $("aFormat").append(el("label", "fld", "Sample rate", this.rate), el("label", "fld", "Recorded files", this.depth), el("label", "fld", "Block", this.block));
     this.edit = edit;
   }
 
   #settings() {
     const e = this.app.store.state.engine;
-    return JSON.parse(JSON.stringify({ sample_rate: e.sample_rate, bit_depth: e.bit_depth, block_frames: e.block_frames, master: e.master, extra: e.extra, out: e.out }));
+    const devices = (e.devices ?? []).map((x) => ({
+      device: x.device,
+      name: x.name ?? "",
+      in_channels: x.in_channels ?? 0,
+      out_channels: x.out_channels ?? 0,
+    }));
+    return JSON.parse(JSON.stringify({
+      sample_rate: e.sample_rate,
+      bit_depth: e.bit_depth,
+      block_frames: e.block_frames,
+      clock_master: e.clock_master ?? "",
+      devices,
+    }));
   }
 
   audio() {
     const { store } = this.app, e = store.state.engine, busy = store.transport.state !== "stopped", now = this.#settings();
     if (this.draft && JSON.stringify(this.draft) === JSON.stringify(now)) this.draft = null;
     const d = this.draft || now;
-    const master = d.master.device;
+    const maxDevs = store.limits.devices ?? 8;
 
     setText($("aBackend"), e.backend || "–");
     $("engBadge").className = `badge ${e.running ? "on" : "warn"}`;
@@ -309,75 +332,108 @@ export class Panel {
     $("aApply").classList.toggle("primary", !!this.draft);
     setText($("aApply"), e.running ? "Apply (restarts)" : "Apply");
     setTitle($("aApply"), busy ? "Stop the transport first" : "");
-    for (const n of [this.rate, this.depth, this.block, this.outL, this.outR]) n.disabled = busy;
+    for (const n of [this.rate, this.depth, this.block]) n.disabled = busy;
 
-    const dev = store.devices.audio.find((x) => x.id === master);
-    const ok = (r) => !dev || !dev.rates.length || dev.rates.includes(r);
-    fillSelect(this.rate, [...new Set([...RATES, d.sample_rate])].sort((a, b) => a - b).map((r) => [r, `${fmtRate(r)}${ok(r) ? "" : " (not on this card)"}`]), d.sample_rate);
+    $("aReconnect").hidden = !e.reconnect_pending;
+    if (e.reconnect_pending) setText($("aReconnect"), "Audio interface state changed — will reconnect when transport stops.");
+
+    const activeDevs = d.devices.map((x) => store.devices.audio.find((a) => a.id === x.device)).filter(Boolean);
+    const rateOk = (r) => !activeDevs.length || activeDevs.every((dev) => !dev.rates.length || dev.rates.includes(r));
+    fillSelect(this.rate, [...new Set([...RATES, d.sample_rate])].sort((a, b) => a - b).map((r) => [r, `${fmtRate(r)}${rateOk(r) ? "" : " (not on all interfaces)"}`]), d.sample_rate);
     fillSelect(this.depth, [[16, "16 bit"], [24, "24 bit"]], d.bit_depth);
     fillSelect(this.block, [...new Set([...BLOCKS, d.block_frames])].sort((a, b) => a - b).map((b) => [b, `${b} · ${((b / d.sample_rate) * 1000).toFixed(1)} ms`]), d.block_frames);
-    const outs = Math.max(dev?.out ?? e.outputs ?? 0, d.out[0] + 1, d.out[1] + 1), list = Array.from({ length: outs }, (_, i) => [i, `Output ${i + 1}`]);
-    fillSelect(this.outL, list, d.out[0]);
-    fillSelect(this.outR, list, d.out[1]);
 
-    // the cards: one clock master, any number of further inputs
-    const cards = store.devices.audio.map((x) => ({ ...x }));
-    for (const s of [d.master, ...d.extra]) if (s.device && !cards.some((c) => c.id === s.device)) cards.push({ id: s.device, name: s.device, in: 0, out: 0, rates: [], missing: true });
-    const sig = JSON.stringify([cards, d.master, d.extra, busy, e.inputs]);
+    // Add-interface dropdown: OS devices not yet added
+    const avail = store.devices.audio.filter((c) => !d.devices.some((x) => x.device === c.id));
+    const addOpts = avail.length
+      ? avail.map((c) => {
+        const flags = [c.busy ? "in use" : "", c.rates.length && !c.rates.includes(d.sample_rate) ? "other rate" : ""].filter(Boolean);
+        return [c.id, `${c.name} (${c.in} in / ${c.out} out${flags.length ? ` · ${flags.join(", ")}` : ""})`];
+      })
+      : [["", store.devices.audio.length ? "All detected interfaces added" : "No audio interface found"]];
+    const prevSel = avail.some((c) => c.id === this.addDev.value) ? this.addDev.value : addOpts[0][0];
+    fillSelect(this.addDev, addOpts, prevSel);
+    const canAdd = !busy && avail.length > 0 && d.devices.length < maxDevs;
+    this.addDev.disabled = !canAdd;
+    this.addBtn.disabled = !canAdd;
+
+    // Configured interfaces list
+    const sig = JSON.stringify([store.devices.audio, d.devices, d.clock_master, busy, e.devices, e.active_clock_master, e.running]);
     if (sig === this.cardsSig) return;
     this.cardsSig = sig;
     const box = $("cardList");
-    if (!cards.length) { box.replaceChildren(el("div", "pempty", "No audio device found.")); return; }
-    box.replaceChildren(...cards.map((c) => {
-      const isMaster = master !== "" && c.id === master, extra = d.extra.find((x) => x.device === c.id), role = isMaster ? "master" : extra ? "input" : "off";
-      const open = e.inputs.some((i) => i.device === c.id), card = el("div", `card devcard${role === "off" ? "" : " sel"}`);
-      const head = el("div", "devname", c.name);
-      head.title = c.id;
-      const facts = c.missing ? "not connected" : `${c.in} in · ${c.out} out${c.default ? " · default" : ""}`;
-      card.append(head, el("div", `slotsum${c.missing || (c.busy && !open) ? " warn" : ""}`, c.busy && !open ? `${facts} · in use by another program` : facts));
-      const seg = el("div", "seg"), roleBtn = (r, text, title, off) => {
-        const b = btn(role === r ? "sel" : "", text, this.edit((s) => this.#setRole(s, c.id, r)), title);
-        b.disabled = busy || off;
-        b.setAttribute("aria-pressed", role === r);
-        seg.append(b);
-      };
-      roleBtn("off", "Off", isMaster && d.extra.length ? "Choose another clock master or turn off input cards first" : "Not used", isMaster && d.extra.length > 0);
-      roleBtn("input", "Input", isMaster ? "Choose another clock master first" : !master ? "Choose a clock master first" : "Use its inputs; its clock is matched to the master's", isMaster || !master || (!c.in && !c.missing));
-      roleBtn("master", "Clock master", "Its clock drives everything, and it plays the master output", !c.out && !c.missing);
-      card.append(seg);
-      if (role !== "off" && c.in > 0) {
-        const cur = isMaster ? d.master.in_channels : extra.in_channels;
-        const n = select([[0, `All ${c.in} inputs`], ...Array.from({ length: c.in }, (_, i) => [i + 1, `First ${i + 1}`])], cur, (v) => this.edit((s) => {
-          (isMaster ? s.master : s.extra.find((x) => x.device === c.id)).in_channels = Number(v);
-        })(), `Input channels of ${c.name}`);
-        n.disabled = busy;
-        card.append(n);
+    if (!d.devices.length) {
+      box.replaceChildren(el("div", "pempty", "No audio interfaces added. Pick one above and click Add."));
+      return;
+    }
+    const STAT_LABEL = {
+      active: ["Active", "ok"],
+      offline: ["Offline", "warn"],
+      busy: ["In use", "warn"],
+      rate_mismatch: ["Rate mismatch", "warn"],
+      unsupported: ["Unavailable", "warn"],
+      stopped: ["Stopped", ""],
+    };
+    box.replaceChildren(...d.devices.map((cfg) => {
+      const osDev = store.devices.audio.find((x) => x.id === cfg.device);
+      const live = (e.devices ?? []).find((x) => x.device === cfg.device);
+      const isPrefMaster = d.clock_master === cfg.device;
+      const isFallback = e.running && live?.role === "fallback_master";
+      const label = osDev?.name || live?.name || cfg.name || cfg.device;
+      const [statText, statCls] = live
+        ? (STAT_LABEL[live.status] ?? ["Stopped", ""])
+        : (osDev ? ["Pending", ""] : ["Offline", "warn"]);
+      const card = el("div", `card devcard${isPrefMaster || isFallback ? " sel" : ""}`);
+      const nameNode = el("div", "devname", label);
+      nameNode.title = cfg.device;
+      const pill = el("span", `devstat${statCls ? " " + statCls : ""}`, statText);
+      card.append(el("div", "devhead", nameNode, pill));
+
+      const parts = [];
+      if (osDev) parts.push(`${osDev.in} in · ${osDev.out} out`);
+      else parts.push("not connected");
+      if (isFallback) parts.push("temporary clock master");
+      else if (isPrefMaster && live && live.status !== "active" && e.running) parts.push("preferred master");
+      else if (osDev?.busy && live?.status !== "active") parts.push("in use by another program");
+      const sum = el("div", `slotsum${!osDev || statCls === "warn" ? " warn" : ""}`, parts.join(" · "));
+      card.append(sum);
+
+      const cmBtn = btn(`mini${isPrefMaster ? " sel" : ""}`, isPrefMaster ? "Clock master" : "Set clock master",
+        this.edit((s) => { s.clock_master = cfg.device; }),
+        isPrefMaster ? "Preferred clock master: drives the sample clock when connected" : "Make this interface the preferred clock master");
+      cmBtn.disabled = busy;
+      cmBtn.setAttribute("aria-pressed", isPrefMaster);
+      const remBtn = btn("mini devrem", "Remove", this.edit((s) => {
+        s.devices = s.devices.filter((x) => x.device !== cfg.device);
+        if (s.clock_master === cfg.device) s.clock_master = s.devices[0]?.device ?? "";
+      }), `Remove ${label} from this session`);
+      remBtn.disabled = busy;
+      card.append(el("div", "devacts", cmBtn, remBtn));
+
+      if (osDev && (osDev.in > 0 || osDev.out > 0)) {
+        const caps = el("div", "devcaps");
+        if (osDev.in > 0) {
+          const selIn = select([[0, `All ${osDev.in} inputs`], ...Array.from({ length: osDev.in }, (_, i) => [i + 1, `First ${i + 1} in`])],
+            cfg.in_channels, (v) => this.edit((s) => {
+              const target = s.devices.find((x) => x.device === cfg.device);
+              if (target) target.in_channels = Number(v);
+            })(), `Input channels of ${label}`);
+          selIn.disabled = busy;
+          caps.append(selIn);
+        }
+        if (osDev.out > 0) {
+          const selOut = select([[0, `All ${osDev.out} outputs`], ...Array.from({ length: osDev.out }, (_, i) => [i + 1, `First ${i + 1} out`])],
+            cfg.out_channels, (v) => this.edit((s) => {
+              const target = s.devices.find((x) => x.device === cfg.device);
+              if (target) target.out_channels = Number(v);
+            })(), `Output channels of ${label}`);
+          selOut.disabled = busy;
+          caps.append(selOut);
+        }
+        card.append(caps);
       }
       return card;
     }));
-  }
-
-  #setRole(s, id, role) {
-    const old = { ...s.master };
-    if (role === "master") {
-      if (old.device === id) return;
-      const was = s.extra.find((x) => x.device === id);
-      s.extra = s.extra.filter((x) => x.device !== id);
-      s.master = { device: id, in_channels: was?.in_channels ?? 0 };
-      const maxExtra = (this.app.store.limits.devices ?? 8) - 1;
-      if (old.device && !old.device.startsWith("coreaudio-pair:") && this.app.store.devices.audio.find((x) => x.id === old.device)?.in
-          && !s.extra.some((x) => x.device === old.device) && s.extra.length < maxExtra)
-        s.extra.push(old);       // the old master goes on as an input
-      const n = this.app.store.devices.audio.find((x) => x.id === id)?.out ?? 2;
-      s.out = [0, n > 1 ? 1 : 0];
-    } else {
-      if (role === "off" && old.device === id) {
-        s.master = { device: "", in_channels: 0 };
-        s.out = [0, 1];
-      }
-      s.extra = s.extra.filter((x) => x.device !== id);
-      if (role === "input") s.extra.push({ device: id, in_channels: 0 });
-    }
   }
 
   async #apply() {
@@ -437,9 +493,12 @@ export class Panel {
     put("Disk time left", fmtLeft(s.disk.seconds_left), s.disk.seconds_left != null && s.disk.seconds_left < 600);
     put("Play underruns", s.play.underruns, s.play.underruns > 0);
     put("Lost commands", q.commands_dropped + q.events_dropped + q.automation_dropped, q.commands_dropped + q.events_dropped + q.automation_dropped > 0, "Control, event and automation queues");
-    const name = (id) => this.app.store.devices.audio.find((d) => d.id === id)?.name ?? id;
+    const eng = this.app.store.state?.engine;
+    const name = (id) => this.app.store.deviceName(id);
     s.devices.forEach((d, i) => {
-      put(name(d.id), !d.present ? "GONE" : i ? `${d.drift_ppm > 0 ? "+" : d.drift_ppm < 0 ? "−" : ""}${Math.abs(d.drift_ppm).toFixed(1)} ppm` : "clock master", !d.present, i ? `Drift against the clock master; ${d.buffer} frames buffered` : d.id);
+      const masterTag = eng?.clock_master && eng.active_clock_master && eng.active_clock_master !== eng.clock_master
+        ? "temp clock master" : "clock master";
+      put(name(d.id), !d.present ? "GONE" : i ? `${d.drift_ppm > 0 ? "+" : d.drift_ppm < 0 ? "−" : ""}${Math.abs(d.drift_ppm).toFixed(1)} ppm` : masterTag, !d.present, i ? `Drift against the clock master; ${d.buffer} frames buffered` : d.id);
       if (i || d.resyncs) put("└ resyncs", d.resyncs, d.resyncs > 0, "Times its drift buffer had to be re-centred: a glitch on its tracks");
     });
     put("Round trip", this.app.client.rtt == null ? "–" : `${this.app.client.rtt.toFixed(0)} ms`);

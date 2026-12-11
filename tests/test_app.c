@@ -34,7 +34,9 @@ static bool fixture_open(fixture *f, bm_dummy_pace pace)
     f->model = malloc(sizeof *f->model);
     if (!f->audio || !f->app || !f->model) return false;
     bm_app_get_model(f->app, f->model);
-    bm_strlcpy(f->model->settings.master.id, "dummy:0", sizeof f->model->settings.master.id);
+    f->model->settings.n_devices = 1;
+    bm_strlcpy(f->model->settings.devices[0].id, "dummy:0", sizeof f->model->settings.devices[0].id);
+    bm_strlcpy(f->model->settings.clock_master, "dummy:0", sizeof f->model->settings.clock_master);
     if (bm_app_set_settings(f->app, &f->model->settings) != BM_OK) return false;
     bm_app_event ev[8];
     while (bm_app_poll(f->app, ev, 8) > 0) {}
@@ -359,16 +361,38 @@ BM_TEST(app_settings)
     BM_CHECK_EQ_U(info.block_frames, 512);
     BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 3), 3);
 
-    /* A device that is not there: the error comes back and the engine runs
-     * on with the old settings. */
+    /* An unsupported sample rate on a present card: the error comes back and
+     * the engine runs on with the old settings. */
     bm_settings bad = s;
-    snprintf(bad.master.id, sizeof bad.master.id, "dummy:9");
-    BM_CHECK_EQ_I(bm_app_set_settings(f.app, &bad), BM_ERR_NOT_FOUND);
+    bad.sample_rate = 12345;
+    BM_CHECK_EQ_I(bm_app_set_settings(f.app, &bad), BM_ERR_UNSUPPORTED);
     BM_CHECK(bm_app_engine_running(f.app));
     bm_app_get_model(f.app, f.model);
-    BM_CHECK_STR(f.model->settings.master.id, "dummy:0");
+    BM_CHECK_EQ_U(f.model->settings.n_devices, 1);
+    BM_CHECK_STR(f.model->settings.devices[0].id, "dummy:0");
     BM_CHECK_EQ_U(f.model->settings.block_frames, 512);
     BM_CHECK_EQ_I(bm_audio_dummy_step(f.audio, 3), 3);
+
+    /* A busy card: BM_ERR_BUSY and rollback. */
+    bm_audio_dummy_set_flags(f.audio, 0, BM_AUDIO_DEV_BUSY);
+    bad = s;
+    bad.block_frames = 256;
+    BM_CHECK_EQ_I(bm_app_set_settings(f.app, &bad), BM_ERR_BUSY);
+    bm_audio_dummy_set_flags(f.audio, 0, 0);
+    BM_CHECK_EQ_I(bm_app_engine_start(f.app), BM_OK);
+    BM_CHECK(bm_app_engine_running(f.app));
+
+    /* Invalid clock_master not in devices[], duplicate device, empty device id. */
+    bad = s;
+    bm_strlcpy(bad.clock_master, "dummy:9", sizeof bad.clock_master);
+    BM_CHECK_EQ_I(bm_app_set_settings(f.app, &bad), BM_ERR_INVALID);
+    bad = s;
+    bad.n_devices = 2;
+    bad.devices[1] = bad.devices[0];
+    BM_CHECK_EQ_I(bm_app_set_settings(f.app, &bad), BM_ERR_INVALID);
+    bad = s;
+    bad.devices[0].id[0] = '\0';
+    BM_CHECK_EQ_I(bm_app_set_settings(f.app, &bad), BM_ERR_INVALID);
 
     bad = s;
     bad.bit_depth = 20;
@@ -662,8 +686,9 @@ BM_TEST(app_no_cards_and_session_engine_lifecycle)
 
     /* Fresh app has no audio cards selected and runs on the idle clock. */
     bm_app_get_model(app, model);
-    BM_CHECK_STR(model->settings.master.id, "");
-    BM_CHECK_EQ_U(model->settings.n_extra, 0);
+    BM_CHECK_EQ_U(model->settings.n_devices, 0);
+    BM_CHECK_STR(model->settings.clock_master, "");
+    BM_CHECK_EQ_U(model->master.n_outputs, 0);
     BM_CHECK_EQ_I(bm_app_engine_start(app), BM_OK);
     BM_CHECK(bm_app_engine_running(app));
     bm_audio_stream_info info;
@@ -674,21 +699,26 @@ BM_TEST(app_no_cards_and_session_engine_lifecycle)
     /* Dummy backend was not opened while no cards are selected. */
     BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 1), BM_ERR_STATE);
 
-    /* Extra input cards require a clock master. */
-    bm_settings bad_extra = model->settings;
-    bad_extra.n_extra = 1;
-    bm_strlcpy(bad_extra.extra[0].id, "dummy:0", sizeof bad_extra.extra[0].id);
-    BM_CHECK_EQ_I(bm_app_set_settings(app, &bad_extra), BM_ERR_INVALID);
+    /* clock_master without any devices is invalid. */
+    bm_settings bad_cm = model->settings;
+    bm_strlcpy(bad_cm.clock_master, "dummy:0", sizeof bad_cm.clock_master);
+    BM_CHECK_EQ_I(bm_app_set_settings(app, &bad_cm), BM_ERR_INVALID);
     BM_CHECK(bm_app_engine_running(app));
 
-    /* Selecting an audio card switches the running engine onto it immediately. */
+    /* Selecting an audio card switches the running engine onto it immediately
+     * and auto-populates Master's default output. */
     bm_settings with_card = model->settings;
-    bm_strlcpy(with_card.master.id, "dummy:0", sizeof with_card.master.id);
+    with_card.n_devices = 1;
+    bm_strlcpy(with_card.devices[0].id, "dummy:0", sizeof with_card.devices[0].id);
+    bm_strlcpy(with_card.clock_master, "dummy:0", sizeof with_card.clock_master);
     BM_CHECK_EQ_I(bm_app_set_settings(app, &with_card), BM_OK);
     BM_CHECK(bm_app_engine_running(app));
     bm_app_get_stream_info(app, &info);
     BM_CHECK_EQ_U(info.n_devices, 1);
     BM_CHECK_STR(info.device_ids[0], "dummy:0");
+    bm_app_get_model(app, model);
+    BM_CHECK_EQ_U(model->master.n_outputs, 1);
+    BM_CHECK_STR(model->master.outputs[0].device, "dummy:0");
     BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 2), 2);
 
     /* Save a session with dummy:0, then close: closing clears selected cards
@@ -697,32 +727,42 @@ BM_TEST(app_no_cards_and_session_engine_lifecycle)
     BM_REQUIRE(bm_app_session_close(app) == BM_OK);
     bm_app_get_model(app, model);
     BM_CHECK_STR(model->session_dir, "");
-    BM_CHECK_STR(model->settings.master.id, "");
-    BM_CHECK_EQ_U(model->settings.n_extra, 0);
+    BM_CHECK_EQ_U(model->settings.n_devices, 0);
+    BM_CHECK_STR(model->settings.clock_master, "");
+    BM_CHECK_EQ_U(model->master.n_outputs, 0);
     BM_CHECK(bm_app_engine_running(app));
     bm_app_get_stream_info(app, &info);
     BM_CHECK_EQ_U(info.n_devices, 0);
 
-    /* Save a session pointing at a missing card. */
+    /* Save a session pointing at an offline card. */
     BM_REQUIRE(bm_app_engine_stop(app) == BM_OK);
     bm_settings missing = model->settings;
-    bm_strlcpy(missing.master.id, "dummy:9", sizeof missing.master.id);
+    missing.n_devices = 1;
+    bm_strlcpy(missing.devices[0].id, "dummy:9", sizeof missing.devices[0].id);
+    bm_strlcpy(missing.clock_master, "dummy:9", sizeof missing.clock_master);
     BM_REQUIRE(bm_app_set_settings(app, &missing) == BM_OK);
     BM_REQUIRE(bm_app_session_new(app, s_bad, 48000, 24) == BM_OK);
     BM_REQUIRE(bm_app_session_close(app) == BM_OK);
 
-    /* Opening a session with a missing card reports a notice and leaves the
-     * engine stopped; opening a valid session right after starts it by default. */
+    /* Opening a session whose configured card is offline falls back to the
+     * software idle clock with a warning notice and marks the card offline. */
     bm_app_event ev[32];
     while (bm_app_poll(app, ev, 32) > 0) {}
     BM_REQUIRE(bm_app_session_open(app, s_bad) == BM_OK);
-    BM_CHECK(!bm_app_engine_running(app));
-    int n = bm_app_poll(app, ev, 32), err_notices = 0;
+    BM_CHECK(bm_app_engine_running(app));
+    bm_app_get_stream_info(app, &info);
+    BM_CHECK_EQ_U(info.n_devices, 0);
+    bm_app_engine_state es;
+    bm_app_get_engine_state(app, &es);
+    BM_CHECK_EQ_U(es.n_devices, 1);
+    BM_CHECK_EQ_U(es.devices[0].status, BM_DEV_OFFLINE);
+    BM_CHECK_STR(es.active_clock_master, "");
+    int n = bm_app_poll(app, ev, 32), warn_notices = 0;
     for (int i = 0; i < n; i++)
-        if (ev[i].type == BM_APP_EVT_NOTICE && ev[i].level == BM_LOG_ERROR) err_notices++;
-    BM_CHECK_EQ_I(err_notices, 1);
+        if (ev[i].type == BM_APP_EVT_NOTICE && ev[i].level == BM_LOG_WARN) warn_notices++;
+    BM_CHECK(warn_notices >= 1);
 
-    /* Opening s_ok enables the engine by default even though it was stopped. */
+    /* Opening s_ok opens dummy:0. */
     BM_REQUIRE(bm_app_session_open(app, s_ok) == BM_OK);
     BM_CHECK(bm_app_engine_running(app));
     bm_app_get_stream_info(app, &info);
@@ -736,20 +776,155 @@ BM_TEST(app_no_cards_and_session_engine_lifecycle)
     BM_REQUIRE(bm_app_session_open(app, s_ok) == BM_OK);
     BM_CHECK(bm_app_engine_running(app));
 
-    /* Fixing a missing card via set_settings starts the engine automatically. */
-    BM_REQUIRE(bm_app_session_open(app, s_bad) == BM_OK);
-    BM_CHECK(!bm_app_engine_running(app));
-    BM_CHECK_EQ_I(bm_app_set_settings(app, &with_card), BM_OK);
-    BM_CHECK(bm_app_engine_running(app));
-
     /* Deselecting all cards keeps the engine running with 0 devices. */
     bm_settings empty = with_card;
-    empty.master.id[0] = '\0';
-    empty.n_extra = 0;
+    empty.n_devices = 0;
+    empty.clock_master[0] = '\0';
     BM_CHECK_EQ_I(bm_app_set_settings(app, &empty), BM_OK);
     BM_CHECK(bm_app_engine_running(app));
     bm_app_get_stream_info(app, &info);
     BM_CHECK_EQ_U(info.n_devices, 0);
+
+    bm_app_destroy(app);
+    audio->vt->destroy(audio);
+    free(model);
+    bm_test_rmtree(dir);
+}
+
+/* Eurorack (preferred master, inputs + outputs) + Headphone DAC (outputs only):
+ * multi-card outputs, fallback clock master when Eurorack powers off, playback
+ * through Headphones while offline, deferred reconnect while playing, and
+ * automatic reconnect once transport stops. */
+BM_TEST(app_resilient_clock_and_reconnect)
+{
+    char dir[BM_PATH_LEN];
+    BM_REQUIRE(bm_test_tmpdir(dir, sizeof dir, "app-resilient"));
+
+    bm_dummy_options opt = { 0 };
+    opt.pace = BM_DUMMY_PACE_MANUAL;
+    opt.signal = BM_DUMMY_SIG_SINE;
+    opt.n_devices = 2;
+    opt.in_channels[0] = 4;       /* dummy:0 = Eurorack (4 in, 2 out) */
+    opt.dev_out_channels[0] = 2;
+    opt.in_channels[1] = 0;       /* dummy:1 = Headphones DAC (0 in, 2 out) */
+    opt.dev_out_channels[1] = 2;
+    opt.capture_frames = 4096;
+    bm_audio_backend *audio = bm_audio_dummy_create(&opt);
+    BM_REQUIRE(audio != NULL);
+
+    bm_app_config cfg = { audio, NULL, dir, NULL };
+    bm_app *app = bm_app_create(&cfg);
+    bm_model *model = malloc(sizeof *model);
+    BM_REQUIRE(app && model);
+
+    /* Configure both interfaces with Eurorack as preferred clock master. */
+    bm_app_get_model(app, model);
+    bm_settings set = model->settings;
+    set.n_devices = 2;
+    bm_strlcpy(set.devices[0].id, "dummy:0", sizeof set.devices[0].id);
+    bm_strlcpy(set.devices[1].id, "dummy:1", sizeof set.devices[1].id);
+    bm_strlcpy(set.clock_master, "dummy:0", sizeof set.clock_master);
+    BM_REQUIRE(bm_app_set_settings(app, &set) == BM_OK);
+
+    /* Route Master to Headphones DAC (dummy:1) outputs 0+1. */
+    bm_output_ref hp = { 0 };
+    BM_REQUIRE(bm_output_ref_set_lr(&hp, "dummy:1", 0, 1));
+    BM_REQUIRE(bm_app_master_set_outputs(app, &hp, 1) == BM_OK);
+
+    /* Add a track on Eurorack input 0, create a session, and start the engine. */
+    bm_input_ref in = { "dummy:0", 0 };
+    uint32_t track_id = 0;
+    BM_REQUIRE(bm_app_track_add(app, "Modular", 1, &in, &track_id) == BM_OK);
+    BM_REQUIRE(bm_app_session_new(app, "jam", 48000, 24) == BM_OK);
+    BM_REQUIRE(bm_app_engine_start(app) == BM_OK);
+
+    bm_audio_stream_info info;
+    bm_app_engine_state es;
+    bm_app_get_stream_info(app, &info);
+    bm_app_get_engine_state(app, &es);
+    BM_CHECK_EQ_U(info.n_devices, 2);
+    BM_CHECK_EQ_U(info.n_out, 4);
+    BM_CHECK_STR(es.active_clock_master, "dummy:0");
+    BM_CHECK_EQ_U(es.devices[0].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[0].role, BM_DEV_ROLE_MASTER);
+    BM_CHECK_EQ_U(es.devices[1].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[1].role, BM_DEV_ROLE_EXTRA);
+    BM_CHECK_EQ_U(es.devices[1].open_out, 2);
+
+    /* Live audio from Eurorack plays through Headphones DAC (flat channels 2+3). */
+    BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 16), 16);
+    BM_CHECK(bm_audio_dummy_output_peak(audio, 0) == 0.0f);
+    BM_CHECK(bm_audio_dummy_output_peak(audio, 2) > 0.1f);
+    BM_CHECK(bm_audio_dummy_output_peak(audio, 3) > 0.1f);
+
+    /* Record a short take on Eurorack, then stop. */
+    BM_REQUIRE(bm_app_record(app) == BM_OK);
+    bm_app_event ev[32];
+    for (int i = 0; i < 16; i++) {
+        BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 1), 1);
+        bm_app_poll(app, ev, 32);
+    }
+    BM_REQUIRE(bm_app_stop(app) == BM_OK);
+    for (int i = 0; i < 16; i++) {
+        BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 1), 1);
+        bm_app_poll(app, ev, 32);
+    }
+    bm_transport_info tp;
+    bm_app_get_transport(app, &tp);
+    BM_REQUIRE(tp.state == BM_TRANSPORT_STOPPED && tp.take == 1 && tp.take_length > 0);
+
+    /* Eurorack powers OFF while stopped -> Headphones DAC is promoted to fallback master! */
+    bm_audio_dummy_set_present(audio, 0, false);
+    bm_app_devices_changed(app);
+    /* Wait 110ms so watch_devices_locked polls get_stats and sees master gone. */
+    bm_sleep_ns(110ull * 1000000u);
+    bm_app_poll(app, ev, 32);
+
+    bm_app_get_stream_info(app, &info);
+    bm_app_get_engine_state(app, &es);
+    BM_CHECK_EQ_U(info.n_devices, 1);
+    BM_CHECK_STR(info.device_ids[0], "dummy:1");
+    BM_CHECK_STR(es.active_clock_master, "dummy:1");
+    BM_CHECK_EQ_U(es.devices[0].status, BM_DEV_OFFLINE);
+    BM_CHECK_EQ_U(es.devices[1].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[1].role, BM_DEV_ROLE_FALLBACK_MASTER);
+
+    /* Play back the recorded take while Eurorack is OFF -> heard on Headphones (channels 0+1 now)! */
+    BM_REQUIRE(bm_app_play(app, 0) == BM_OK);
+    for (int i = 0; i < 200; i++) {
+        bm_app_poll(app, ev, 32);
+        bm_app_get_transport(app, &tp);
+        if (tp.state == BM_TRANSPORT_PLAYING) break;
+        BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 1), 1);
+        bm_sleep_ns(1000000u);
+    }
+    BM_REQUIRE(tp.state == BM_TRANSPORT_PLAYING);
+    BM_CHECK_EQ_I(bm_audio_dummy_step(audio, 10), 10);
+    BM_CHECK(bm_audio_dummy_output_peak(audio, 0) > 0.1f);
+
+    /* Eurorack turns back ON while playing -> playback is NOT interrupted; reconnect is pending! */
+    bm_audio_dummy_set_present(audio, 0, true);
+    bm_app_devices_changed(app);
+    bm_app_poll(app, ev, 32);
+    bm_app_get_engine_state(app, &es);
+    BM_CHECK(es.reconnect_pending);
+    BM_CHECK_STR(es.active_clock_master, "dummy:1");
+
+    /* Stop playback -> next poll automatically reconnects Eurorack as clock master! */
+    BM_REQUIRE(bm_app_stop(app) == BM_OK);
+    for (int i = 0; i < 32; i++) {
+        bm_app_poll(app, ev, 32);
+        bm_app_get_engine_state(app, &es);
+        if (!strcmp(es.active_clock_master, "dummy:0")) break;
+        if (bm_audio_dummy_step(audio, 1) < 0) break;
+    }
+    bm_app_get_engine_state(app, &es);
+    BM_CHECK(!es.reconnect_pending);
+    BM_CHECK_STR(es.active_clock_master, "dummy:0");
+    BM_CHECK_EQ_U(es.devices[0].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[0].role, BM_DEV_ROLE_MASTER);
+    BM_CHECK_EQ_U(es.devices[1].status, BM_DEV_ACTIVE);
+    BM_CHECK_EQ_U(es.devices[1].role, BM_DEV_ROLE_EXTRA);
 
     bm_app_destroy(app);
     audio->vt->destroy(audio);
@@ -766,6 +941,7 @@ BM_TEST_MAIN("app",
              BM_CASE(app_meter_rate),
              BM_CASE(app_settings),
              BM_CASE(app_no_cards_and_session_engine_lifecycle),
+             BM_CASE(app_resilient_clock_and_reconnect),
              BM_CASE(app_transport_preconditions),
              BM_CASE(app_with_midi_backend),
              BM_CASE(app_event_overflow),

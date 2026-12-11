@@ -115,8 +115,8 @@
     </div>
     <div class="tabbody" id="tab-audio" role="tabpanel" hidden>
       <div class="sgroup"><h4>Backend</h4><div class="status"><span title="Chosen when the daemon is started (--backend)">Audio backend</span><b id="aBackend">&ndash;</b></div></div>
-      <div class="sgroup"><h4>Sound cards <button class="mini" id="aScan" title="Look again: a card plugged in later is found this way">Rescan</button></h4><div id="cardList"></div></div>
-      <div class="sgroup" id="aFormat"><h4>Format and output</h4></div>
+      <div class="sgroup"><h4>Audio interfaces <button class="mini" id="aScan" title="Look again: a card plugged in later is found this way">Rescan</button></h4><div class="devadd" id="cardAdd"></div><div class="note" id="aReconnect" hidden></div><div id="cardList"></div></div>
+      <div class="sgroup" id="aFormat"><h4>Format</h4></div>
       <div class="applybar"><span class="badge warn" id="aDirty" hidden><span class="dot"></span>Not applied yet</span><div class="two"><button class="btn" id="aRevert">Revert</button><button class="btn" id="aApply">Apply</button></div></div>
     </div>
     <div class="tabbody" id="tab-midi" role="tabpanel" hidden>

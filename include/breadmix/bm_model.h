@@ -35,10 +35,10 @@
  *
  * Bus width and outputs.  A bus or group is stereo (the default) or mono
  * (`channels`), and plays to each of its `outputs`, up to BM_STRIP_OUTPUTS:
- * the master (the default, and the only one of a new bus) or outputs of a
+ * the master (the default, and the only one of a new bus) or outputs of any
  * sound card, a "direct out".  A bus without the master among them is not
- * in the master at all; one with no output plays nowhere.  The master goes
- * to the two outputs of the settings and to its own further `outputs`.
+ * in the master at all; one with no output plays nowhere.  The master plays
+ * to its own `outputs`, up to BM_STRIP_OUTPUTS direct outs on any card.
  * docs/ARCHITECTURE.md, section 5.4.
  */
 #ifndef BREADMIX_BM_MODEL_H
@@ -63,10 +63,9 @@ typedef struct bm_input_ref {
  * bus only; left and right are then 0).  Otherwise a direct out: output
  * `left` of that sound card for its left (or only) channel and output
  * `right` for its right one, any two channels of the card (a mono bus
- * uses `left` alone).  Only a card whose outputs the engine has open can
- * play (the clock master); the direct out of any other card is kept and
- * silent.  Zero-filled after the id, so that two of them compare with
- * memcmp.
+ * uses `left` alone).  Any card whose outputs the engine has open can
+ * play; the direct out of an offline or closed card is kept and silent.
+ * Zero-filled after the id, so that two of them compare with memcmp.
  */
 typedef struct bm_output_ref {
     char     device[BM_ID_LEN];   /* audio device id; "" = the master */
@@ -155,10 +154,10 @@ typedef struct bm_bus_model {
 typedef struct bm_master_model {
     float gain_db;
     bool  mute;
-    /* Where it plays besides out_left / out_right of the settings: direct
-     * outs only (no device ""), the rest zero-filled. */
+    /* Where the master plays: direct outs only (no device ""), up to
+     * BM_STRIP_OUTPUTS, the rest zero-filled. */
     uint8_t n_outputs;
-    bm_output_ref outputs[BM_STRIP_OUTPUTS - 1];
+    bm_output_ref outputs[BM_STRIP_OUTPUTS];
     bm_fx_slot_model inserts[BM_INLINE_INSERTS];
 } bm_master_model;
 
@@ -174,8 +173,10 @@ typedef struct bm_midi_mapping {
 } bm_midi_mapping;
 
 typedef struct bm_device_model {
-    char     id[BM_ID_LEN];       /* "" = the backend's default */
+    char     id[BM_ID_LEN];       /* stable OS device id */
+    char     name[BM_NAME_LEN];   /* last-known display name (for offline display) */
     uint16_t in_channels;         /* 0 = all */
+    uint16_t out_channels;        /* 0 = all */
 } bm_device_model;
 
 /* Audio settings; they take effect when the engine is (re)started. */
@@ -183,11 +184,9 @@ typedef struct bm_settings {
     uint32_t        sample_rate;      /* per session; default 48000 */
     uint8_t         bit_depth;        /* of recorded files: 16 or 24 */
     uint32_t        block_frames;
-    bm_device_model master;           /* clock master, drives the outputs */
-    uint32_t        n_extra;
-    bm_device_model extra[BM_MAX_DEVICES - 1];   /* further input cards */
-    uint16_t        out_left;         /* master device output channels */
-    uint16_t        out_right;
+    uint32_t        n_devices;        /* 0..BM_MAX_DEVICES */
+    bm_device_model devices[BM_MAX_DEVICES];
+    char            clock_master[BM_ID_LEN]; /* preferred clock master id; "" = first present */
 } bm_settings;
 
 /*
@@ -261,11 +260,11 @@ bool bm_output_ref_set_lr(bm_output_ref *out, const char *device, uint16_t left,
 bool bm_output_ref_set(bm_output_ref *out, const char *device, uint16_t channel);
 
 /*
- * Checks a list of outputs for a bus (`master` false) or for the master's
- * further outputs (`master` true) and copies it to `dst`, zero-filled:
- * at most BM_STRIP_OUTPUTS (the master: one less), the master at most once
- * among a bus's and never among the master's own.  BM_ERR_FULL for too
- * many, BM_ERR_INVALID otherwise; `dst` is then untouched.
+ * Checks a list of outputs for a bus (`master` false) or for the master
+ * (`master` true) and copies it to `dst`, zero-filled: at most
+ * BM_STRIP_OUTPUTS, the master at most once among a bus's and never among
+ * the master's own.  BM_ERR_FULL for too many, BM_ERR_INVALID otherwise;
+ * `dst` is then untouched.
  */
 int bm_output_list_set(bm_output_ref *dst, uint8_t *n_dst, const bm_output_ref *src,
                        uint32_t n, bool master);

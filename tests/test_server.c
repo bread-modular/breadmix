@@ -42,8 +42,8 @@ static bool setup(fixture *f, uint32_t ping_ms, uint32_t silence_ms, uint32_t re
     f->app = bm_app_create(&ac);
     if (!f->app) return false;
     bm_settings set = { .sample_rate = BM_DEFAULT_SAMPLE_RATE, .bit_depth = BM_DEFAULT_BIT_DEPTH,
-                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .master = { "dummy:0", 0 },
-                        .out_left = 0, .out_right = 1 };
+                        .block_frames = BM_DEFAULT_BLOCK_FRAMES, .n_devices = 1,
+                        .devices = { { .id = "dummy:0" } }, .clock_master = "dummy:0" };
     if (bm_app_set_settings(f->app, &set) != BM_OK) return false;
     for (int i = 0; i < TRACKS; i++) {
         bm_input_ref in = { "dummy:0", (uint16_t)i };

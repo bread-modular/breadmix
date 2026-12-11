@@ -357,7 +357,7 @@ class Strip {
   #updateInput(m) {
     const dev = this.app.store.inputs().find((i) => i.device === m.input.device), ch = m.channels === 2 ? `${m.input.channel + 1}+${m.input.channel + 2}` : `${m.input.channel + 1}`;
     const missing = m.input.device && (!dev || m.input.channel + m.channels > dev.channels);
-    const name = dev?.name ?? this.app.store.devices.audio.find((d) => d.id === m.input.device)?.name ?? m.input.device;
+    const name = dev?.name ?? this.app.store.deviceName(m.input.device);
     setText(this.subNode, m.input.device ? `${ch} ${name}` : "no input");
     this.inputBtn.classList.toggle("missing", !!missing);
     this.inputBtn.classList.toggle("none", !m.input.device);
@@ -597,7 +597,7 @@ class Strip {
     popover(this.inputBtn, (box) => {
       box.append(el("div", "mhead", `${m.name}: input`));
       const chan = el("select", "vsel"), options = inputs.map((i) => [i.device, i.name]);
-      if (m.input.device && !inputs.some((i) => i.device === m.input.device)) options.push([m.input.device, `${m.input.device} (not available)`]);
+      if (m.input.device && !inputs.some((i) => i.device === m.input.device)) options.push([m.input.device, `${store.deviceName(m.input.device)} (not available)`]);
       const fill = () => {
         const n = inputs.find((i) => i.device === device)?.channels ?? 0, list = [];
         for (let c = 0; c + channels <= n; c++) list.push([c, channels === 2 ? `${c + 1} + ${c + 2}` : `${c + 1}`]);

@@ -18,8 +18,6 @@ void bm_model_init(bm_model *m)
     m->settings.sample_rate = BM_DEFAULT_SAMPLE_RATE;
     m->settings.bit_depth = BM_DEFAULT_BIT_DEPTH;
     m->settings.block_frames = BM_DEFAULT_BLOCK_FRAMES;
-    m->settings.out_left = 0;
-    m->settings.out_right = 1;
     m->master.gain_db = 0.0f;
     for (int i = 0; i < BM_DEFAULT_BUSES; i++) bm_model_add_bus(m, NULL);
 }
@@ -129,7 +127,7 @@ bool bm_output_ref_set(bm_output_ref *out, const char *device, uint16_t channel)
 int bm_output_list_set(bm_output_ref *dst, uint8_t *n_dst, const bm_output_ref *src,
                        uint32_t n, bool master)
 {
-    const uint32_t max = master ? BM_STRIP_OUTPUTS - 1 : BM_STRIP_OUTPUTS;
+    const uint32_t max = BM_STRIP_OUTPUTS;
     if (n > max) return BM_ERR_FULL;
     if (n && !src) return BM_ERR_INVALID;
     bm_output_ref list[BM_STRIP_OUTPUTS];

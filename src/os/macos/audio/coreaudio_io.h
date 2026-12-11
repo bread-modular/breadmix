@@ -28,6 +28,7 @@ typedef struct ca_devices {
 
 typedef struct ca_plan {
     ca_device endpoint[CA_MAX_ENDPOINTS]; /* clock first; HAL stream order */
+    uint16_t out_used[CA_MAX_ENDPOINTS];  /* engine outputs used per endpoint */
     unsigned n;
     uint32_t rate;
 } ca_plan;

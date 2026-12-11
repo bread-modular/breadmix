@@ -1321,7 +1321,7 @@ BM_TEST(kernel_playback_master_wakeups)
     run_ms(300);
     const uint64_t calm = atomic_load(&cards[0].play_queue_max);
     /* the queue: the prefill, and the block just written */
-    BM_CHECK(calm <= info.out_latency_frames + 256u);
+    BM_CHECK(calm <= info.out_latency_frames[0] + 256u);
     for (int burst = 0; burst < 8; burst++) {
         fk_fail(&cards[0], FK_POLL, EINTR, 5);
         run_ms(40);
@@ -1329,9 +1329,9 @@ BM_TEST(kernel_playback_master_wakeups)
     run_ms(200);
     b->vt->stop(b);
     const uint64_t after = atomic_load(&cards[0].play_queue_max);
-    if (after > info.out_latency_frames + 256u + 64u)
+    if (after > info.out_latency_frames[0] + 256u + 64u)
         BM_FAIL_("the playback queue grew to %llu frames (prefill %u)", (unsigned long long)after,
-                 (unsigned)info.out_latency_frames);
+                 (unsigned)info.out_latency_frames[0]);
     BM_CHECK(atomic_load(&p.blocks) > 100);
     BM_CHECK_EQ_U(atomic_load(&p.bad_frame), 0);
     if (!SLOW_BUILD) BM_CHECK_EQ_U(xruns(b), 0);
@@ -1461,11 +1461,11 @@ static bool take_start(take_rig *r)
     free(m);
     set.sample_rate = 48000;
     set.block_frames = 256;
-    memset(&set.master, 0, sizeof set.master);
-    bm_strlcpy(set.master.id, "alsa:M:0", sizeof set.master.id);
-    set.n_extra = 1;
-    memset(&set.extra[0], 0, sizeof set.extra[0]);
-    bm_strlcpy(set.extra[0].id, "alsa:S:0", sizeof set.extra[0].id);
+    set.n_devices = 2;
+    memset(set.devices, 0, sizeof set.devices);
+    bm_strlcpy(set.devices[0].id, "alsa:M:0", sizeof set.devices[0].id);
+    bm_strlcpy(set.devices[1].id, "alsa:S:0", sizeof set.devices[1].id);
+    bm_strlcpy(set.clock_master, "alsa:M:0", sizeof set.clock_master);
     if (bm_app_set_settings(r->app, &set) != BM_OK) return false;
     for (int i = 0; i < 4; i++) {
         bm_input_ref in;

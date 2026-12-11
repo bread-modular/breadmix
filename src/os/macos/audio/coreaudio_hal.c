@@ -409,8 +409,19 @@ bool ca_hal_float_format(const AudioStreamBasicDescription *f, uint32_t rate)
            f->mFramesPerPacket == 1 && f->mBytesPerPacket == f->mBytesPerFrame;
 }
 
+static bool stream_out_used(const ca_plan *p, unsigned lo, unsigned hi)
+{
+    unsigned base = 0;
+    for (unsigned i = 0; i < p->n; ++i) {
+        unsigned used_hi = base + p->out_used[i];
+        if (p->out_used[i] && lo < used_hi && hi > base) return true;
+        base += p->endpoint[i].info.out_channels;
+    }
+    return false;
+}
+
 static bool verify_streams(hal_io *h, AudioObjectPropertyScope scope, unsigned nch,
-                           unsigned master_out, uint32_t rate)
+                           const ca_plan *p)
 {
     AudioObjectPropertyAddress streams = ADDRESS(kAudioDevicePropertyStreams, scope);
     if (AudioObjectHasProperty(h->device, &streams)) {
@@ -423,17 +434,22 @@ static bool verify_streams(hal_io *h, AudioObjectPropertyScope scope, unsigned n
     unsigned seen = 0;
     AudioHardwareIOProcStreamUsage *usage = NULL;
     UInt32 usage_size = (UInt32)(offsetof(AudioHardwareIOProcStreamUsage, mStreamIsOn) + n * sizeof(UInt32));
-    if (scope == OUT && master_out < nch) usage = calloc(1, usage_size);
+    if (scope == OUT && nch) usage = calloc(1, usage_size);
+    bool any_off = false;
     bool ok = true;
     for (unsigned i = 0; i < n; ++i) {
         AudioStreamBasicDescription f;
         AudioObjectPropertyAddress a = ADDRESS(kAudioStreamPropertyVirtualFormat, GLOBAL);
-        if (!watch(h, ids[i], a) || get(ids[i], a, sizeof f, &f) || !ca_hal_float_format(&f, rate) ||
+        if (!watch(h, ids[i], a) || get(ids[i], a, sizeof f, &f) || !ca_hal_float_format(&f, p->rate) ||
             f.mChannelsPerFrame > nch - seen) { ok = false; break; }
-        if (usage) usage->mStreamIsOn[i] = seen < master_out;
+        if (usage) {
+            bool on = stream_out_used(p, seen, seen + f.mChannelsPerFrame);
+            usage->mStreamIsOn[i] = on;
+            if (!on) any_off = true;
+        }
         seen += f.mChannelsPerFrame;
     }
-    if (usage && ok && seen == nch) {
+    if (usage && any_off && ok && seen == nch) {
         /* IOProcID is declared as a function pointer, but this HAL
          * property stores its opaque pointer representation. */
         _Static_assert(sizeof usage->mIOProc == sizeof h->proc, "HAL IOProc identity");
@@ -531,8 +547,8 @@ static int prepare(void *ctx, const ca_plan *p, ca_io_fn fn, void *user, atomic_
         rc = BM_ERR_UNSUPPORTED;
         goto fail;
     }
-    if (!verify_streams(h, IN, in, 0, p->rate) ||
-        !verify_streams(h, OUT, out, p->endpoint[0].info.out_channels, p->rate) || !valid(ctx, h)) {
+    if (!verify_streams(h, IN, in, p) ||
+        !verify_streams(h, OUT, out, p) || !valid(ctx, h)) {
         rc = BM_ERR_UNSUPPORTED;
         goto fail;
     }

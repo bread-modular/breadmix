@@ -1144,7 +1144,9 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
         }
         b->n_dev = k + 1;
 
-        rc = dev_open_streams(d, sel->in_channels, k == 0 ? cfg->out_channels : 0);
+        /* TODO(linux): add reverse drift-corrected playback threads for extra
+         * output devices (k > 0) once tested on Linux hardware. */
+        rc = dev_open_streams(d, sel->in_channels, k == 0 ? sel->out_channels : 0);
         if (rc != BM_OK) {
             log_open_failure(b, d, rc);
             break;
@@ -1165,7 +1167,7 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
 
         d->in_ch = d->cap ? (sel->in_channels ? sel->in_channels : d->cap_ch) : 0;
         if (d->in_ch > d->cap_ch) d->in_ch = d->cap_ch;
-        d->out_ch = d->play ? (k == 0 && cfg->out_channels ? cfg->out_channels : d->play_ch) : 0;
+        d->out_ch = d->play ? (k == 0 && sel->out_channels ? sel->out_channels : d->play_ch) : 0;
         if (d->out_ch > d->play_ch) d->out_ch = d->play_ch;
         /* a card with more runs with all of them; the rest stay silent */
         if (d->out_ch > BM_MAX_OUTPUTS) d->out_ch = BM_MAX_OUTPUTS;
@@ -1234,7 +1236,11 @@ static int alsa_open(bm_audio_backend *base, const bm_audio_config *cfg,
                (unsigned)(d->cap ? d->cap_hw.buffer : d->play_hw.buffer),
                d->cap && d->play ? (d->linked ? ", linked" : ", not linked") : "");
     }
-    si->out_latency_frames = b->dev[0].play ? b->prefill_blocks * block : 0;
+    for (uint32_t c = 0; c < si->n_out; c++) {
+        si->out_map[c].device = 0;
+        si->out_map[c].channel = (uint16_t)c;
+    }
+    si->out_latency_frames[0] = b->dev[0].play ? b->prefill_blocks * block : 0;
 
     b->in_buf = calloc((size_t)(n_in ? n_in : 1) * block, sizeof(bm_sample_t));
     b->out_buf = calloc((size_t)(si->n_out ? si->n_out : 1) * block, sizeof(bm_sample_t));
